@@ -94,7 +94,35 @@ def _cmd_batch(
     return 0 if not summary.aborted else 2
 
 
+def _resolve_rust_cli_binary() -> str | None:
+    """Find the native Rust `hssk` binary if present via HSSK_RUST_CLI or repo target/."""
+    import os
+    from pathlib import Path
+
+    env_path = os.environ.get("HSSK_RUST_CLI", "").strip()
+    if env_path:
+        candidate = Path(env_path)
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+
+    exe_name = "hssk.exe" if os.name == "nt" else "hssk"
+    repo_root = Path(__file__).resolve().parents[2]
+    for profile in ("release", "debug"):
+        candidate = repo_root / "target" / profile / exe_name
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
+
+
 def cmd_login(args: argparse.Namespace) -> int:
+    import subprocess
+
+    if not getattr(args, "browser", False):
+        rust_bin = _resolve_rust_cli_binary()
+        if rust_bin is not None:
+            proc = subprocess.run([rust_bin, "login"], check=False)
+            return int(proc.returncode)
+
     from .auth.browser_login import capture_token
     from .auth.profile import load_profile
     from .auth.token_store import mask
@@ -173,31 +201,17 @@ def cmd_delete(args: argparse.Namespace) -> int:
     )
 
 
-def cmd_license(args: argparse.Namespace) -> int:
-    from .licensing import check_license, save_key
-
-    if args.set is not None:
-        save_key(args.set)
-        check = check_license(force_refresh=True)
-    else:
-        check = check_license()
-
-    if check.ok:
-        who = check.customer_email or check.display_key or "?"
-        expiry = "perpetual" if check.expires_at is None else check.expires_at.isoformat()
-        print(f"✓ Licensed to {who} — expires: {expiry} (source: {check.source})")
-        return 0
-    print(f"✗ Not licensed ({check.reason}).")
-    return 1
-
-
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="hssk", description="Push health-checkup data to hososuckhoe")
     sub = p.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("login", help="Open the website and capture the API token").set_defaults(
-        func=cmd_login
+    lg = sub.add_parser("login", help="Sign in and capture the API token")
+    lg.add_argument(
+        "--browser",
+        action="store_true",
+        help="Force legacy browser login instead of native Rust CLI",
     )
+    lg.set_defaults(func=cmd_login)
 
     t = sub.add_parser("template", help="Generate a blank Excel template matching the mapping")
     t.add_argument("-o", "--output", default="hssk_template.xlsx", help="Output .xlsx path")
@@ -267,10 +281,6 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--yes", action="store_true", help="Skip the production confirmation prompt")
     d.set_defaults(func=cmd_delete)
 
-    lic = sub.add_parser("license", help="Show license status, or install a purchased key")
-    lic.add_argument("--set", metavar="KEY", help="Save a Polar license key and validate it")
-    lic.set_defaults(func=cmd_license, requires_license=False)
-
     return p
 
 
@@ -279,17 +289,6 @@ def main(argv: list[str] | None = None) -> int:
 
     configure_logging()
     args = build_parser().parse_args(argv)
-    if getattr(args, "requires_license", True):
-        from .licensing import check_license
-
-        check = check_license()
-        if not check.ok:
-            print(f"✋ HSSK Tools requires a license ({check.reason}).", file=sys.stderr)
-            print(
-                "   Buy: see README → License. Install: hssk license --set <KEY>",
-                file=sys.stderr,
-            )
-            return 1
     try:
         return args.func(args)
     except (HsskError, ConfigError) as exc:

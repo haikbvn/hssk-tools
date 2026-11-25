@@ -30,3 +30,6 @@ Thumbs.db
 # Dev artifacts (smoke-test screenshots, promo-video workspace)
 smoke_*.png
 media/
+
+# Rust / Cargo
+/target/

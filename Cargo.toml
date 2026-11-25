@@ -1,0 +1,39 @@
+[workspace]
+members = [
+    "crates/hssk-core",
+    "crates/hssk-cli",
+    "crates/hssk-gui",
+]
+resolver = "2"
+
+[workspace.package]
+version = "2.0.0-alpha.1"
+edition = "2024"
+license = "MIT"
+rust-version = "1.100"
+
+[workspace.dependencies]
+anyhow = "1"
+base64 = "0.22"
+clap = { version = "4", features = ["derive"] }
+dirs = "6"
+dotenvy = "0.15"
+fs4 = "1.1"
+gpui-kit = "0.11"
+keyring = "4.2"
+keyring-core = "1.1"
+open = "5.4"
+plist = "1"
+regex = "1"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "stream", "charset", "http2", "system-proxy"] }
+rpassword = "7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+winreg = "0.56"
+wiremock = "0.6"
+zeroize = { version = "1.9", features = ["derive"] }

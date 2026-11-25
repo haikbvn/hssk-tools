@@ -53,18 +53,6 @@ class Settings(BaseSettings):
     data_dir: Path | None = None
     config_dir: Path | None = None
 
-    # Licensing (Polar merchant-of-record; see licensing.py)
-    polar_api_base: str = "https://api.polar.sh"  # sandbox: https://sandbox-api.polar.sh
-    # Polar organization ID (public identifier, sent in the unauthenticated validate request)
-    polar_organization_id: str = "abfabddd-8ceb-42aa-9587-51302d6defe3"
-    # Buy-page URL — opened by the License dialog's Buy button
-    polar_checkout_url: str = (
-        "https://buy.polar.sh/polar_cl_hT1JCRbSguMuSHy3HrBcs4gDBdO9hi1XZWTrX0FBwAX"
-    )
-    license_refresh_hours: int = 24  # cache age before revalidating online
-    license_grace_days: int = 14  # offline tolerance after last successful check
-    license_timeout: float = 8.0  # seconds, single attempt, no retries
-
 
 @lru_cache(maxsize=1)
 def settings() -> Settings:
@@ -104,16 +92,6 @@ def token_path() -> Path:
 
 def profile_path() -> Path:
     return secrets_dir() / "profile.json"
-
-
-def license_path() -> Path:
-    """Purchased Polar license key (a credential — lives in secrets/, excluded from bundles)."""
-    return secrets_dir() / "license.key"
-
-
-def license_cache_path() -> Path:
-    """Last successful license validation (non-secret snapshot for the offline grace window)."""
-    return data_dir() / "license-cache.json"
 
 
 def auth_profile_dir() -> Path:

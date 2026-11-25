@@ -1,0 +1,23 @@
+[package]
+name = "hssk-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "hssk-gui"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+gpui-kit.workspace = true
+hssk-core = { path = "../hssk-core" }
+open.workspace = true
+regex.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

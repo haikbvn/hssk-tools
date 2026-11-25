@@ -1,0 +1,19 @@
+[package]
+name = "hssk-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "hssk"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+hssk-core = { path = "../hssk-core" }
+rpassword.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+zeroize.workspace = true
