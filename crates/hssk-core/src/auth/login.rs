@@ -181,12 +181,32 @@ impl AuthClient {
                 headers.insert(USER_AGENT, ua_val);
             }
             AuthHeaderProfile::Browser => {
-                headers.insert(
-                    USER_AGENT,
-                    HeaderValue::from_static(
-                        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
-                    ),
-                );
+                #[cfg(target_os = "windows")]
+                {
+                    headers.insert(
+                        USER_AGENT,
+                        HeaderValue::from_static(
+                            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+                        ),
+                    );
+                    headers.insert(
+                        HeaderName::from_static("sec-ch-ua-platform"),
+                        HeaderValue::from_static("\"Windows\""),
+                    );
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    headers.insert(
+                        USER_AGENT,
+                        HeaderValue::from_static(
+                            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+                        ),
+                    );
+                    headers.insert(
+                        HeaderName::from_static("sec-ch-ua-platform"),
+                        HeaderValue::from_static("\"macOS\""),
+                    );
+                }
                 headers.insert(
                     HeaderName::from_static("sec-ch-ua"),
                     HeaderValue::from_static(
@@ -196,10 +216,6 @@ impl AuthClient {
                 headers.insert(
                     HeaderName::from_static("sec-ch-ua-mobile"),
                     HeaderValue::from_static("?0"),
-                );
-                headers.insert(
-                    HeaderName::from_static("sec-ch-ua-platform"),
-                    HeaderValue::from_static("\"macOS\""),
                 );
             }
         }
@@ -283,7 +299,7 @@ impl AuthClient {
             });
         }
 
-        let masked_phone = env
+        let raw_phone = env
             .data
             .as_ref()
             .and_then(|v| v.as_str())
@@ -291,8 +307,8 @@ impl AuthClient {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| AuthError::MalformedResponse {
                 detail: "signin_v2 response missing masked phone string in data".to_string(),
-            })?
-            .to_string();
+            })?;
+        let masked_phone = mask_phone_defensively(raw_phone);
 
         Ok(SigninChallenge {
             masked_phone,
@@ -555,8 +571,27 @@ fn non_empty_or(value: String, fallback: impl Into<String>) -> String {
     }
 }
 
+/// Defensively mask phone numbers returned by `signin_v2` if the server didn't already mask them.
+pub fn mask_phone_defensively(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "***".to_string();
+    }
+    if trimmed.contains('x') || trimmed.contains('X') || trimmed.contains('*') {
+        return trimmed.to_string();
+    }
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() < 6 {
+        return "***".to_string();
+    }
+    let prefix: String = chars[..3].iter().collect();
+    let masked_mid: String = std::iter::repeat_n('x', chars.len() - 5).collect();
+    let suffix: String = chars[chars.len() - 2..].iter().collect();
+    format!("{prefix}{masked_mid}{suffix}")
+}
+
 fn looks_like_bad_credentials(msg: &str) -> bool {
-    let lower = msg.to_ascii_lowercase();
+    let lower = msg.to_lowercase();
     lower.contains("mật khẩu")
         || lower.contains("tài khoản")
         || lower.contains("invalid")
@@ -567,7 +602,7 @@ fn looks_like_bad_credentials(msg: &str) -> bool {
 }
 
 fn classify_otp_failure(msg: &str) -> AuthError {
-    let lower = msg.to_ascii_lowercase();
+    let lower = msg.to_lowercase();
     if lower.contains("hết hạn") || lower.contains("expired") || lower.contains("timeout") {
         AuthError::OtpExpired {
             message: msg.to_string(),

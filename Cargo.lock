@@ -3393,7 +3393,6 @@ dependencies = [
  "gpui-kit",
  "hssk-core",
  "open",
- "regex",
  "serde_json",
  "tokio",
  "tracing",

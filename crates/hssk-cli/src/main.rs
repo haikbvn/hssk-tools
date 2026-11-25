@@ -101,22 +101,38 @@ async fn cmd_login(settings: &Settings, username_arg: Option<String>) -> Result<
     };
 
     println!("  OTP sent to {}.", challenge.masked_phone);
-    let mut otp_raw = match prompt_otp("OTP code: ")? {
-        Some(code) => code,
-        None => {
-            creds.password.zeroize();
-            eprintln!("Cancelled.");
-            return Ok(ExitCode::from(130));
+    const MAX_OTP_ATTEMPTS: usize = 3;
+    let mut attempt = 1;
+    let token_data = loop {
+        let mut otp_raw = match prompt_otp("OTP code: ")? {
+            Some(code) => code,
+            None => {
+                creds.password.zeroize();
+                eprintln!("Cancelled.");
+                return Ok(ExitCode::from(130));
+            }
+        };
+        let mut otp = OtpCode::new(otp_raw.as_str());
+        otp_raw.zeroize();
+
+        println!("  Verifying OTP...");
+        let token_res = client.verify_otp(&creds, &otp).await;
+        otp.zeroize();
+        match token_res {
+            Ok(token_data) => break token_data,
+            Err(AuthError::OtpRejected { .. }) if attempt < MAX_OTP_ATTEMPTS => {
+                attempt += 1;
+                eprintln!(
+                    "  OTP incorrect — check SMS (keep leading zeros). Attempt {attempt}/{MAX_OTP_ATTEMPTS}"
+                );
+            }
+            Err(err) => {
+                creds.password.zeroize();
+                return Err(anyhow::anyhow!(format_auth_err(&err)));
+            }
         }
     };
-    let mut otp = OtpCode::new(otp_raw.as_str());
-    otp_raw.zeroize();
-
-    println!("  Verifying OTP...");
-    let token_res = client.verify_otp(&creds, &otp).await;
     creds.password.zeroize();
-    otp.zeroize();
-    let token_data = token_res.map_err(|err| anyhow::anyhow!(format_auth_err(&err)))?;
 
     let store = TokenStore::os_default(settings);
     let session = client

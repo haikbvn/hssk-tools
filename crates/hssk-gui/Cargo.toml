@@ -14,7 +14,6 @@ anyhow.workspace = true
 gpui-kit.workspace = true
 hssk-core = { path = "../hssk-core" }
 open.workspace = true
-regex.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 zeroize.workspace = true

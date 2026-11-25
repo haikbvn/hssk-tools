@@ -7,7 +7,10 @@ use tempfile::tempdir;
 use wiremock::matchers::{body_json, header, headers, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use hssk_core::auth::login::{AuthClient, Credentials, OtpCode, ProfileOutcome};
+use hssk_core::auth::login::{
+    AuthClient, Credentials, OtpCode, ProfileOutcome, mask_phone_defensively,
+};
+use hssk_core::auth::profile::{ProfileData, load_profile, parse_profile, save_profile};
 use hssk_core::auth::token_store::{InMemorySecretStore, TokenData, TokenStore};
 use hssk_core::config::{AuthHeaderProfile, Settings};
 use hssk_core::errors::AuthError;
@@ -74,9 +77,20 @@ async fn signin_v2_browser_header_profile_matches_browser_headers() {
     let server = MockServer::start().await;
     let dir = tempdir().unwrap();
 
+    let expected_platform = if cfg!(target_os = "windows") {
+        "\"Windows\""
+    } else {
+        "\"macOS\""
+    };
+    let expected_ua_substr = if cfg!(target_os = "windows") {
+        "Windows NT 10.0"
+    } else {
+        "Macintosh"
+    };
+
     Mock::given(method("POST"))
         .and(path("/api/v1/resource/authentication/signin_v2"))
-        .and(header("sec-ch-ua-platform", "\"macOS\""))
+        .and(header("sec-ch-ua-platform", expected_platform))
         .and(header("sec-ch-ua-mobile", "?0"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "code": 200,
@@ -90,11 +104,84 @@ async fn signin_v2_browser_header_profile_matches_browser_headers() {
     let mut s = test_settings(&server.uri(), &dir);
     s.auth_header_profile = AuthHeaderProfile::Browser;
     let client = AuthClient::new(s).unwrap();
+    let built_headers = client.build_headers().unwrap();
+    assert!(
+        built_headers["user-agent"]
+            .to_str()
+            .unwrap()
+            .contains(expected_ua_substr)
+    );
     let challenge = client
         .initiate_signin(&Credentials::new("u_01", "pw"))
         .await
         .unwrap();
     assert_eq!(challenge.masked_phone, "0976xxxxxx");
+}
+
+#[tokio::test]
+async fn signin_v2_defensively_masks_unmasked_phone_and_classifies_uppercase_vietnamese() {
+    assert_eq!(mask_phone_defensively("0976123456"), "097xxxxx56");
+    assert_eq!(mask_phone_defensively("0976xxxxxx"), "0976xxxxxx");
+    assert_eq!(mask_phone_defensively("097***456"), "097***456");
+    assert_eq!(mask_phone_defensively("12345"), "***");
+    assert_eq!(mask_phone_defensively("   "), "***");
+
+    let server = MockServer::start().await;
+    let dir = tempdir().unwrap();
+    let client = AuthClient::new(test_settings(&server.uri(), &dir)).unwrap();
+
+    // Unmasked phone in signin_v2 data gets masked defensively
+    Mock::given(method("POST"))
+        .and(path("/api/v1/resource/authentication/signin_v2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "code": 200,
+            "data": "0976123456",
+            "message": "OK"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let ch = client
+        .initiate_signin(&Credentials::new("u_01", "pw"))
+        .await
+        .unwrap();
+    assert_eq!(ch.masked_phone, "097xxxxx56");
+
+    // Uppercase Vietnamese bad credentials (even with business code 500/422)
+    server.reset().await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/resource/authentication/signin_v2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "code": 422,
+            "data": null,
+            "message": "TÀI KHOẢN HOẶC MẬT KHẨU KHÔNG ĐÚNG"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let err_creds = client
+        .initiate_signin(&Credentials::new("u_01", "bad"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err_creds, AuthError::InvalidCredentials { .. }));
+
+    // Uppercase Vietnamese expired OTP
+    server.reset().await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/resource/authentication/check-otp"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "code": 400,
+            "data": null,
+            "message": "MÃ OTP ĐÃ HẾT HẠN"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let err_otp = client
+        .verify_otp(&Credentials::new("u_01", "pw"), &OtpCode::new("123456"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err_otp, AuthError::OtpExpired { .. }));
 }
 
 #[tokio::test]
@@ -408,4 +495,35 @@ async fn commit_session_hydrates_profile_and_account_switch_clears_stale_profile
         !settings.profile_file().unwrap().exists(),
         "stale profile.json from account A must not remain after switching to account B"
     );
+}
+
+#[test]
+fn profile_schema_writes_non_null_strings_and_reads_legacy_nulls() {
+    let dir = tempdir().unwrap();
+    let settings = test_settings("https://api.hososuckhoe.com.vn", &dir);
+
+    // Unwrapped payload with missing fullname -> display_name is "" (never null in JSON)
+    let p = parse_profile(&json!({"username": "bnh_27084_lienbao"})).unwrap();
+    assert_eq!(p.display_name, "");
+    assert_eq!(p.username, "bnh_27084_lienbao");
+    assert_eq!(p.healthfacilities_id.as_deref(), Some("27084"));
+    assert_eq!(p.identity_label(), "CSYT 27084");
+
+    save_profile(&settings, &p).unwrap();
+    let saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(settings.profile_file().unwrap()).unwrap())
+            .unwrap();
+    assert_eq!(saved["display_name"], json!(""));
+    assert_eq!(saved["username"], json!("bnh_27084_lienbao"));
+
+    // Earlier Rust scaffold could have written null for display_name/username -> still loads
+    std::fs::write(
+        settings.profile_file().unwrap(),
+        r#"{"display_name":null,"username":null,"healthfacilities_id":"100","captured_at":1.0}"#,
+    )
+    .unwrap();
+    let loaded: ProfileData = load_profile(&settings).unwrap();
+    assert_eq!(loaded.display_name, "");
+    assert_eq!(loaded.username, "");
+    assert_eq!(loaded.identity_label(), "CSYT 100");
 }

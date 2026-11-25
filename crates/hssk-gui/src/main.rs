@@ -402,7 +402,6 @@ fn main() {
     };
 
     let ui_settings_initial = UiSettings::load(&settings).unwrap_or_default();
-    let _ = ui_settings_initial.save(&settings);
     let initial_geom = ui_settings_initial.window;
     let ui_settings = Arc::new(Mutex::new(ui_settings_initial));
 
@@ -453,17 +452,16 @@ fn main() {
                     let settings_close = settings_for_win.clone();
                     let ui_close = ui_for_win.clone();
                     window.on_window_should_close(cx, move |window, _cx| {
-                        let bounds = match window.window_bounds() {
-                            WindowBounds::Windowed(b)
-                            | WindowBounds::Maximized(b)
-                            | WindowBounds::Fullscreen(b) => b,
-                        };
                         if let Ok(mut ui) = ui_close.lock() {
-                            ui.window.width = f32::from(bounds.size.width);
-                            ui.window.height = f32::from(bounds.size.height);
-                            ui.window.x = Some(f32::from(bounds.origin.x));
-                            ui.window.y = Some(f32::from(bounds.origin.y));
-                            let _ = ui.save(&settings_close);
+                            if let WindowBounds::Windowed(bounds) = window.window_bounds() {
+                                ui.window.width = f32::from(bounds.size.width);
+                                ui.window.height = f32::from(bounds.size.height);
+                                ui.window.x = Some(f32::from(bounds.origin.x));
+                                ui.window.y = Some(f32::from(bounds.origin.y));
+                            }
+                            if ui.terms_accepted {
+                                let _ = ui.save(&settings_close);
+                            }
                         }
                         true
                     });

@@ -9,6 +9,10 @@ pub const APP_NAME: &str = "hssk-tools";
 pub const DEFAULT_BASE_URL: &str = "https://api.hososuckhoe.com.vn";
 pub const DEFAULT_LOGIN_URL: &str = "https://hososuckhoe.com.vn";
 
+pub const EXAMPLE_MAPPING_YAML: &str = include_str!("../../../config/mapping.example.yaml");
+pub const EXAMPLE_UPDATE_MAPPING_YAML: &str =
+    include_str!("../../../config/mapping.update.example.yaml");
+
 /// HTTP header profile for authentication requests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AuthHeaderProfile {
@@ -199,9 +203,32 @@ impl Settings {
         Ok(self.config_dir()?.join("ui-settings.json"))
     }
 
+    pub fn mapping_file(&self) -> Result<PathBuf, HsskError> {
+        Ok(self.config_dir()?.join("mapping.yaml"))
+    }
+
+    pub fn update_overlay_file(&self) -> Result<PathBuf, HsskError> {
+        Ok(self.config_dir()?.join("mapping.update.yaml"))
+    }
+
+    pub fn ensure_mapping_file(&self) -> Result<PathBuf, HsskError> {
+        ensure_seeded_file(self.mapping_file()?, EXAMPLE_MAPPING_YAML)
+    }
+
+    pub fn ensure_update_overlay_file(&self) -> Result<PathBuf, HsskError> {
+        ensure_seeded_file(self.update_overlay_file()?, EXAMPLE_UPDATE_MAPPING_YAML)
+    }
+
     pub fn gui_lock_file(&self) -> Result<PathBuf, HsskError> {
         Ok(self.data_dir()?.join("hssk-gui.lock"))
     }
+}
+
+fn ensure_seeded_file(target: PathBuf, contents: &str) -> Result<PathBuf, HsskError> {
+    if !target.exists() {
+        write_atomic(&target, contents.as_bytes(), false)?;
+    }
+    Ok(target)
 }
 
 fn env_non_empty(key: &str) -> Option<String> {

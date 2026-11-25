@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use regex::Regex;
 use reqwest::header::HeaderMap;
 use reqwest::{Client, redirect};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::config::{Settings, write_atomic};
@@ -15,28 +15,35 @@ use crate::errors::AuthError;
 static FACILITY_ID_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"_(\d+)_").expect("valid facility id regex"));
 
+fn deserialize_null_or_string<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 /// Non-secret authenticated facility profile cached alongside the token.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProfileData {
-    #[serde(default)]
-    pub display_name: Option<String>,
-    #[serde(default)]
-    pub username: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_null_or_string")]
+    pub display_name: String,
+    #[serde(default, deserialize_with = "deserialize_null_or_string")]
+    pub username: String,
     #[serde(default)]
     pub healthfacilities_id: Option<String>,
     pub captured_at: f64,
 }
 
 impl ProfileData {
-    /// Human-readable label for display in CLI/GUI headers, matching Python `identity_label()`.
+    /// Human-readable label for display in CLI/GUI headers.
     pub fn identity_label(&self) -> String {
-        let name = self.display_name.as_deref().unwrap_or("").trim();
+        let name = self.display_name.trim();
         let fid = self.healthfacilities_id.as_deref().unwrap_or("").trim();
         match (name.is_empty(), fid.is_empty()) {
             (false, false) => format!("{name} (CSYT {fid})"),
             (false, true) => name.to_string(),
             (true, false) => format!("CSYT {fid}"),
-            (true, true) => self.username.clone().unwrap_or_default(),
+            (true, true) => self.username.clone(),
         }
     }
 }
@@ -51,27 +58,30 @@ pub fn extract_facility_id(username: &str) -> Option<String> {
 
 /// Parse profile fields from `GET /api/v1/resource/sys-users/?isLogin=true` JSON response.
 pub fn parse_profile(payload: &Value) -> Option<ProfileData> {
-    let data = payload.get("data")?.as_object()?;
+    let data = payload
+        .get("data")
+        .and_then(Value::as_object)
+        .or_else(|| payload.as_object())?;
     let display_name = data
         .get("fullname")
         .or_else(|| data.get("fullName"))
         .and_then(|v| v.as_str())
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned);
+        .unwrap_or("")
+        .to_string();
     let username = data
         .get("username")
         .or_else(|| data.get("userName"))
         .and_then(|v| v.as_str())
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned);
-    let healthfacilities_id = username.as_deref().and_then(extract_facility_id);
+        .unwrap_or("")
+        .to_string();
 
-    if display_name.is_none() && username.is_none() && healthfacilities_id.is_none() {
+    if display_name.is_empty() && username.is_empty() {
         return None;
     }
 
+    let healthfacilities_id = extract_facility_id(&username);
     let captured_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs_f64())

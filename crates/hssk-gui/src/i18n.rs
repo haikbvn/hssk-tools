@@ -1,13 +1,11 @@
 #![allow(dead_code)] // Phase 2-4 results/batch renderers live here alongside active Phase 1 strings.
 
-use std::sync::LazyLock;
-
 use hssk_core::errors::AuthError;
 use hssk_core::events::{
-    LogEvent, LogStatus, MessageCode, Msg, RowStatus, render_en, render_log_en, render_status_en,
+    EventParams, LogEvent, MessageCode, Msg, RowStatus, param_is_truthy, param_joined_repr,
+    param_text, render_en_parts, render_status_en,
 };
 use hssk_core::ui_settings::Language;
-use regex::Regex;
 
 /// Translates static UI strings across Vietnamese (`Language::Vi`) and English (`Language::En`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -435,139 +433,276 @@ pub fn format_ttl(lang: Language, rem_secs: Option<i64>) -> String {
     }
 }
 
-/// Bilingual renderer for `hssk_core::events::Msg`, matching `tests/golden/vi_messages_golden.json`.
+/// Bilingual renderer for `hssk_core::events::Msg`, matching `src/hssk_gui/render.py`.
 pub fn render_msg(msg: &Msg, lang: Language) -> String {
-    if lang == Language::En {
-        return render_en(msg);
-    }
-
-    match msg.code {
-        MessageCode::ReadingFile => format!("Đang đọc tệp {}...", msg.str_param("path")),
-        MessageCode::RowsLoaded => format!("Đã nạp {} dòng.", msg.num_param("count")),
-        MessageCode::RowsLimited => format!("Giới hạn {} dòng đầu.", msg.num_param("limit")),
-        MessageCode::StopOnErrorBanner => {
-            "Chế độ dừng khi gặp lỗi: sẽ dừng ngay ở lỗi đầu tiên.".to_string()
-        }
-        MessageCode::ConfirmProceed => format!(
-            "Tiếp tục thực hiện {} trên {} dòng?",
-            msg.str_param("action"),
-            msg.num_param("count")
-        ),
-        MessageCode::Cancelled => "Người dùng đã hủy.".to_string(),
-        MessageCode::NothingToExecute => "Không có dữ liệu cần thực hiện.".to_string(),
-        MessageCode::SavedResults => format!("Đã lưu kết quả vào {}.", msg.str_param("path")),
-
-        MessageCode::DryRunBanner => {
-            "CHẠY THỬ — chỉ xem trước dữ liệu, KHÔNG gửi yêu cầu lên máy chủ.".to_string()
-        }
-        MessageCode::NoValidRows => "Không có dòng hợp lệ để xử lý.".to_string(),
-        MessageCode::RowWillSend => {
-            format!(
-                "Dòng {}: sẽ gửi {}.",
-                msg.num_param("row"),
-                msg.str_param("summary")
-            )
-        }
-        MessageCode::RowSkipped => {
-            format!(
-                "Dòng {}: bỏ qua ({}).",
-                msg.num_param("row"),
-                msg.str_param("reason")
-            )
-        }
-        MessageCode::RowError => {
-            format!(
-                "Dòng {}: lỗi ({}).",
-                msg.num_param("row"),
-                msg.str_param("detail")
-            )
-        }
-
-        MessageCode::PromptBrowserLogin => {
-            "Cần đăng nhập trình duyệt để lấy token xác thực.".to_string()
-        }
-        MessageCode::OpeningPortal => format!("Đang mở {}...", msg.str_param("url")),
-        MessageCode::PortalOpened => {
-            "Vui lòng đăng nhập trên cổng và nhập OTP nếu được yêu cầu.".to_string()
-        }
-        MessageCode::BrowserLoginWaiting => "Đang chờ hoàn tất đăng nhập...".to_string(),
-        MessageCode::TokenCaptured => "Đã lưu token xác thực.".to_string(),
-
-        MessageCode::AuthSigningIn => "Đang đăng nhập...".to_string(),
-        MessageCode::AuthOtpSent => format!(
-            "Đã gửi mã OTP tới số {}. Vui lòng nhập mã xác thực.",
-            msg.str_param("phone")
-        ),
-        MessageCode::AuthVerifyingOtp => "Đang xác thực mã OTP...".to_string(),
-        MessageCode::AuthFetchingProfile => "Đang tải hồ sơ cơ sở y tế...".to_string(),
-        MessageCode::AuthLoggedIn => format!("Đã đăng nhập: {}.", msg.str_param("identity")),
-        MessageCode::AuthProfileUnavailable => {
-            "Đã đăng nhập; tạm thời chưa tải được hồ sơ cơ sở y tế.".to_string()
-        }
-        MessageCode::AuthLoggedOut => "Đã đăng xuất và xóa thông tin xác thực cục bộ.".to_string(),
-
-        MessageCode::PrecheckTokenValid => format!(
-            "Phiên đăng nhập hợp lệ (còn ~{} phút).",
-            msg.num_param("minutes")
-        ),
-        MessageCode::PrecheckTokenExpiring => format!(
-            "Phiên đăng nhập sắp hết hạn (còn ~{} phút).",
-            msg.num_param("minutes")
-        ),
-        MessageCode::PrecheckTokenMissing => {
-            "Chưa có token đăng nhập. Vui lòng đăng nhập trước.".to_string()
-        }
-        MessageCode::PrecheckTokenExpired => {
-            "Token đăng nhập đã hết hạn. Vui lòng đăng nhập lại.".to_string()
-        }
-        MessageCode::PrecheckDryRunOk => {
-            "Sẵn sàng chạy thử (không phát sinh yêu cầu mạng).".to_string()
-        }
-
-        MessageCode::ErrorNetwork => format!("Lỗi kết nối mạng: {}", msg.str_param("detail")),
-        MessageCode::ErrorAuthExpired => {
-            "Phiên đăng nhập đã hết hạn hoặc bị máy chủ từ chối (401/403).".to_string()
-        }
-        MessageCode::ErrorServerRejected => {
-            format!("Máy chủ từ chối yêu cầu: {}", msg.str_param("detail"))
-        }
-        MessageCode::ErrorRateLimited => {
-            "Máy chủ giới hạn tần suất (429). Vui lòng đợi trước khi thử lại.".to_string()
-        }
-        MessageCode::ErrorCircuitBreaker => {
-            format!("Đã dừng do gặp {} lỗi liên tiếp.", msg.num_param("count"))
-        }
-        MessageCode::ErrorExcelInvalid => {
-            format!("Tệp Excel không hợp lệ: {}", msg.str_param("detail"))
-        }
-        MessageCode::ErrorInvalidRowsAbort => format!(
-            "Có {} dòng không hợp lệ; đã hủy trước khi gửi dữ liệu.",
-            msg.num_param("count")
-        ),
-        MessageCode::ErrorConfig => {
-            format!("Lỗi cấu hình: {}", msg.str_param("detail"))
-        }
-        MessageCode::ErrorUnknown => format!("Lỗi không mong muốn: {}", msg.str_param("detail")),
-    }
+    render_parts(Some(msg.code), &msg.params, msg.detail.as_deref(), lang)
 }
 
+/// Bilingual renderer for `hssk_core::events::LogEvent`, matching `src/hssk_gui/render.py`.
 pub fn render_log(ev: &LogEvent, lang: Language) -> String {
-    if lang == Language::En {
-        return render_log_en(ev);
-    }
-    let status = match ev.status {
-        LogStatus::Ok => "THÀNH CÔNG",
-        LogStatus::Skipped => "BỎ QUA",
-        LogStatus::Error => "LỖI",
-        LogStatus::DryRun => "CHẠY THỬ",
+    render_parts(ev.code, &ev.params, ev.detail.as_deref(), lang)
+}
+
+/// Join multiple row outcome messages with `"; "`, matching `src/hssk_gui/render.py:render_all`.
+pub fn render_all(msgs: &[Msg], lang: Language) -> String {
+    msgs.iter()
+        .map(|m| render_msg(m, lang))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// Render a validation row's combined errors + warnings (`"⚠ "` prefix on warnings).
+pub fn render_validation_row(errors: &[Msg], warnings: &[Msg], lang: Language) -> String {
+    errors
+        .iter()
+        .map(|e| render_msg(e, lang))
+        .chain(
+            warnings
+                .iter()
+                .map(|w| format!("⚠ {}", render_msg(w, lang))),
+        )
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn render_parts(
+    code: Option<MessageCode>,
+    params: &EventParams,
+    detail: Option<&str>,
+    lang: Language,
+) -> String {
+    let d = detail.unwrap_or("");
+    let Some(c) = code else {
+        return render_en_parts(None, params, detail);
     };
-    let detail = ev
-        .detail
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .map(|s| format!(" - {s}"))
-        .unwrap_or_default();
-    format!("[{} dòng {}] {}{}", ev.sheet, ev.row, status, detail)
+
+    if matches!(c, MessageCode::RowSearchFailed | MessageCode::Passthrough) {
+        return render_en_parts(Some(c), params, detail);
+    }
+
+    match c {
+        MessageCode::RowCreated
+        | MessageCode::RowUpdated
+        | MessageCode::RowDeleted
+        | MessageCode::RowDryRun => {
+            let verb = match (c, lang) {
+                (MessageCode::RowCreated, Language::Vi) => "Đã tạo",
+                (MessageCode::RowCreated, Language::En) => "Created",
+                (MessageCode::RowUpdated, Language::Vi) => "Đã cập nhật",
+                (MessageCode::RowUpdated, Language::En) => "Updated",
+                (MessageCode::RowDeleted, Language::Vi) => "Đã xoá",
+                (MessageCode::RowDeleted, Language::En) => "Deleted",
+                (MessageCode::RowDryRun, Language::Vi) => "Đã dựng dữ liệu (chưa gửi)",
+                (MessageCode::RowDryRun, Language::En) => "Payload built (not sent)",
+                _ => unreachable!(),
+            };
+            let mut out = verb.to_string();
+            let who = param_text(params, "who");
+            if !who.is_empty() {
+                out = format!("{out} — {who}");
+            }
+            if param_is_truthy(params, "no_record_id") {
+                let suffix = match lang {
+                    Language::Vi => "không nhận được mã hồ sơ",
+                    Language::En => "no record id returned",
+                };
+                out = format!("{out} ({suffix})");
+            }
+            out
+        }
+        MessageCode::RowAlreadyProcessed => match lang {
+            Language::Vi => "Đã xử lý trước đó".to_string(),
+            Language::En => "Already processed".to_string(),
+        },
+        MessageCode::RowPendingVerify => match lang {
+            Language::Vi => "Lần gửi trước bị gián đoạn — kiểm tra trên website xem hồ sơ đã tồn tại chưa trước khi gửi lại".to_string(),
+            Language::En => "Interrupted while sending previously — check on the website whether the record exists before re-sending".to_string(),
+        },
+        MessageCode::RowIdBlank => match lang {
+            Language::Vi => "Mã định danh trống".to_string(),
+            Language::En => "Identifier is blank".to_string(),
+        },
+        MessageCode::RowRecordIdBlank => match lang {
+            Language::Vi => "medicalRecordId trống".to_string(),
+            Language::En => "medicalRecordId is blank".to_string(),
+        },
+        MessageCode::RowCoerceError => match lang {
+            Language::Vi => format!("Lỗi chuyển đổi: {d}"),
+            Language::En => format!("Coercion error: {d}"),
+        },
+        MessageCode::RowFetchDetailFailed => match lang {
+            Language::Vi => format!("Lỗi lấy chi tiết: {d}"),
+            Language::En => format!("Fetch detail: {d}"),
+        },
+        MessageCode::RowPayloadInvalid => match lang {
+            Language::Vi => format!("Dữ liệu gửi không hợp lệ: {d}"),
+            Language::En => format!("Payload failed validation: {d}"),
+        },
+        MessageCode::RowNoPatient => {
+            let query = param_text(params, "query");
+            match lang {
+                Language::Vi => format!("không tìm thấy bệnh nhân với {query}"),
+                Language::En => format!("no patient found for {query}"),
+            }
+        }
+        MessageCode::RowMultiMatch => {
+            let count = param_text(params, "count");
+            let query = param_text(params, "query");
+            let base = match lang {
+                Language::Vi => format!("{count} bệnh nhân khớp với {query}"),
+                Language::En => format!("{count} patients match {query}"),
+            };
+            if param_is_truthy(params, "skipping") {
+                match lang {
+                    Language::Vi => format!("{base}; bỏ qua"),
+                    Language::En => format!("{base}; skipping"),
+                }
+            } else {
+                base
+            }
+        }
+        MessageCode::RowMatchNoPatientId => {
+            let query = param_text(params, "query");
+            match lang {
+                Language::Vi => format!("khớp với {query} không có trường patientId"),
+                Language::En => format!("match for {query} has no patientId field"),
+            }
+        }
+        MessageCode::CoerceCannotParse => {
+            let col = param_text(params, "col");
+            let value = param_text(params, "value");
+            let ty = param_text(params, "type");
+            match lang {
+                Language::Vi => format!("{col}: không thể đọc {value} thành {ty} ({d})"),
+                Language::En => format!("{col}: cannot parse {value} as {ty} ({d})"),
+            }
+        }
+        MessageCode::CoerceMissingRequired => {
+            let col = param_text(params, "col");
+            match lang {
+                Language::Vi => format!("thiếu cột bắt buộc {col}"),
+                Language::En => format!("missing required column {col}"),
+            }
+        }
+        MessageCode::CoerceRange => {
+            let target = param_text(params, "target");
+            let value = param_text(params, "value");
+            let lo = param_text(params, "lo");
+            let hi = param_text(params, "hi");
+            match lang {
+                Language::Vi => format!("{target}={value} nằm ngoài phạm vi {lo}–{hi}"),
+                Language::En => format!("{target}={value} outside expected range {lo}–{hi}"),
+            }
+        }
+        MessageCode::CoerceDateBefore => {
+            let finish = param_text(params, "finish");
+            let start = param_text(params, "start");
+            match lang {
+                Language::Vi => format!("finishExaminationDate ({finish}) trước examinationDate ({start})"),
+                Language::En => format!("finishExaminationDate ({finish}) is before examinationDate ({start})"),
+            }
+        }
+        MessageCode::FileMissingColumns => {
+            let name = param_text(params, "name");
+            let cols = param_joined_repr(params, "missing");
+            match lang {
+                Language::Vi => format!(
+                    "File {name} thiếu cột bắt buộc: {cols} — dùng nút 'Mẫu Excel…' để tạo file đúng chế độ đã chọn."
+                ),
+                Language::En => format!(
+                    "Excel {name} is missing required column(s): {cols} — use the Template button to generate a file for the selected mode."
+                ),
+            }
+        }
+        MessageCode::FileDuplicateColumns => {
+            let name = param_text(params, "name");
+            let cols = param_joined_repr(params, "dups");
+            match lang {
+                Language::Vi => format!(
+                    "File {name} có tiêu đề cột bị trùng: {cols} — chỉ cột ngoài cùng bên phải được đọc; hãy đổi tên hoặc xoá cột trùng."
+                ),
+                Language::En => format!(
+                    "Excel {name} has duplicate column header(s): {cols} — only the right-most copy would be read; rename or remove the duplicates."
+                ),
+            }
+        }
+        MessageCode::LogUnmappedColumns => {
+            let n = param_text(params, "n");
+            let cols = param_text(params, "cols");
+            match lang {
+                Language::Vi => format!("bỏ qua {n} cột Excel không có trong file mapping: {cols}"),
+                Language::En => format!("ignoring {n} unmapped Excel column(s): {cols}"),
+            }
+        }
+        MessageCode::LogFirstSearchSaved => match lang {
+            Language::Vi => "Đã ghi phản hồi tìm kiếm đầu tiên để kiểm tra.".to_string(),
+            Language::En => "Logged first search response for inspection.".to_string(),
+        },
+        MessageCode::LogRetry => {
+            let delay = param_text(params, "delay");
+            let attempt = param_text(params, "attempt");
+            match lang {
+                Language::Vi => format!("thử lại sau {delay}s (lần {attempt})"),
+                Language::En => format!("retry in {delay}s (attempt {attempt})"),
+            }
+        }
+        MessageCode::LogNoRecordId => {
+            let row = param_text(params, "row");
+            match lang {
+                Language::Vi => format!("dòng {row}: máy chủ không trả về mã hồ sơ"),
+                Language::En => format!("row {row}: no record id in server response"),
+            }
+        }
+        MessageCode::LogLedgerCorrupt => {
+            let n = param_text(params, "n");
+            match lang {
+                Language::Vi => {
+                    format!("{n} dòng nhật ký gửi (ledger) không đọc được — các hàng đó có thể bị gửi lại")
+                }
+                Language::En => format!("{n} unreadable ledger line(s) — those rows may be re-sent"),
+            }
+        }
+        MessageCode::LogSearchSavedRow => {
+            let row = param_text(params, "row");
+            let filename = param_text(params, "filename");
+            match lang {
+                Language::Vi => format!("đã lưu phản hồi tìm kiếm cho dòng {row} ({filename})"),
+                Language::En => format!("saved search response for row {row} ({filename})"),
+            }
+        }
+        MessageCode::LogTokenShort => {
+            let needed = param_text(params, "needed");
+            let left = param_text(params, "left");
+            match lang {
+                Language::Vi => format!(
+                    "⚠ Token có thể hết hạn trước khi chạy xong lô này (cần ~{needed} phút, còn ~{left} phút) — nên đăng nhập lại trước khi chạy"
+                ),
+                Language::En => format!(
+                    "token may expire before this batch finishes (~{needed} min needed, ~{left} min left) — consider logging in again first"
+                ),
+            }
+        }
+        MessageCode::LogDrift => {
+            let endpoint = param_text(params, "endpoint");
+            match lang {
+                Language::Vi => format!(
+                    "⚠ Phản hồi máy chủ từ {endpoint} không nhận dạng được — API của website có thể đã thay đổi. Hãy chạy thử và kiểm tra kết quả trước khi gửi thật."
+                ),
+                Language::En => format!(
+                    "⚠ Server response from {endpoint} was not recognised — the website's API may have changed. Dry-run and check the results before committing."
+                ),
+            }
+        }
+        MessageCode::LoginWaiting => match lang {
+            Language::Vi => "Vui lòng đăng nhập trong cửa sổ trình duyệt…".to_string(),
+            Language::En => "Please log in in the browser window…".to_string(),
+        },
+        MessageCode::LoginTokenCaptured => match lang {
+            Language::Vi => "Đã lấy token.".to_string(),
+            Language::En => "Token captured.".to_string(),
+        },
+        MessageCode::RowSearchFailed | MessageCode::Passthrough => unreachable!(),
+    }
 }
 
 /// Bilingual status label matching `src/hssk_gui/render.py` and `tests/golden/vi_messages_golden.json`.
@@ -581,6 +716,7 @@ pub fn translate_status(status: RowStatus, lang: Language) -> &'static str {
         RowStatus::Deleted => "Đã xoá",
         RowStatus::DryRunOk => "Chạy thử OK",
         RowStatus::SkippedAlready => "Bỏ qua (đã gửi)",
+        RowStatus::PendingVerify => "Cần kiểm tra lại",
         RowStatus::Invalid => "Không hợp lệ",
         RowStatus::NoPatient => "Không thấy bệnh nhân",
         RowStatus::MultiMatch => "Trùng nhiều bệnh nhân",
@@ -590,271 +726,11 @@ pub fn translate_status(status: RowStatus, lang: Language) -> &'static str {
     }
 }
 
-static RE_MULTI_MATCH: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(\d+) patients match '([^']+)'(; skipping)?$").unwrap());
-static RE_NO_PATIENT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^no patient found for '([^']+)'$").unwrap());
-static RE_MATCH_NO_PID: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^match for '([^']+)' has no patientId field$").unwrap());
-static RE_CANNOT_PARSE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^'([^']+)': cannot parse '([^']+)' as ([^ ]+) \(([^)]+)\)$").unwrap()
-});
-static RE_RANGE_WARN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^⚠ ([^=]+)=([^ ]+) outside expected range (.+)$").unwrap());
-static RE_DATE_BEFORE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^([^ ]+) \(([^)]+)\) is before ([^ ]+) \(([^)]+)\)$").unwrap());
-static RE_MISSING_REQ: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^missing required column '([^']+)'$").unwrap());
-static RE_MISSING_COLS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^Excel (.+?) is missing mapped column\(s\): \[(.+?)\]\.").unwrap()
-});
-static RE_DUP_COLS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^Excel (.+?) has duplicate mapped column header\(s\): \[(.+?)\]\.").unwrap()
-});
-static RE_UNMAPPED: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^ignoring (\d+) unmapped Excel column\(s\): (.+)$").unwrap());
-static RE_RETRY: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^retry in ([^ ]+) \(attempt (\d+)\)$").unwrap());
-static RE_NO_RID: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^row (\d+): no record id in server response$").unwrap());
-static RE_LEDGER_CORRUPT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(\d+) unreadable ledger line\(s\) — those rows may be re-sent$").unwrap()
-});
-static RE_SAVED_SEARCH: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^saved search response for row (\d+) \(([^)]+)\)$").unwrap());
-static RE_TOKEN_SHORT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"^token may expire before this batch finishes \(~(\d+) min needed, ~(\d+) min left\) — consider logging in again first$",
-    )
-    .unwrap()
-});
-
-/// Translate raw engine messages/coercion warnings/log lines to VI or EN,
-/// matching `tests/golden/vi_messages_golden.json`.
-pub fn translate_raw_message(kind: &str, raw: &str, lang: Language) -> String {
-    let trimmed = raw.trim();
-    match (kind, lang) {
-        ("message", _) => translate_row_message(trimmed, lang),
-        ("coerce", _) => translate_coerce_message(trimmed, lang),
-        ("log", _) => translate_log_message(trimmed, lang),
-        ("login", _) => translate_login_message(trimmed, lang),
-        _ => translate_row_message(trimmed, lang),
-    }
-}
-
-fn translate_row_message(raw: &str, lang: Language) -> String {
-    if let Some(rest) = raw.strip_prefix("created — ") {
-        if let Some(who) = rest.strip_suffix(" (no record id returned)") {
-            return match lang {
-                Language::Vi => format!("Đã tạo — {who} (không nhận được mã hồ sơ)"),
-                Language::En => format!("Created — {who} (no record id returned)"),
-            };
-        }
-        return match lang {
-            Language::Vi => format!("Đã tạo — {rest}"),
-            Language::En => format!("Created — {rest}"),
-        };
-    }
-    if raw == "created (no record id returned)" {
-        return match lang {
-            Language::Vi => "Đã tạo (không nhận được mã hồ sơ)".to_string(),
-            Language::En => "Created (no record id returned)".to_string(),
-        };
-    }
-    if raw == "created" {
-        return match lang {
-            Language::Vi => "Đã tạo".to_string(),
-            Language::En => "Created".to_string(),
-        };
-    }
-    if let Some(who) = raw.strip_prefix("updated — ") {
-        return match lang {
-            Language::Vi => format!("Đã cập nhật — {who}"),
-            Language::En => format!("Updated — {who}"),
-        };
-    }
-    if raw == "updated" {
-        return match lang {
-            Language::Vi => "Đã cập nhật".to_string(),
-            Language::En => "Updated".to_string(),
-        };
-    }
-    if let Some(who) = raw.strip_prefix("deleted — ") {
-        return match lang {
-            Language::Vi => format!("Đã xoá — {who}"),
-            Language::En => format!("Deleted — {who}"),
-        };
-    }
-    if raw == "deleted" {
-        return match lang {
-            Language::Vi => "Đã xoá".to_string(),
-            Language::En => "Deleted".to_string(),
-        };
-    }
-    if let Some(who) = raw.strip_prefix("payload built (not sent) — ") {
-        return match lang {
-            Language::Vi => format!("Đã dựng dữ liệu (chưa gửi) — {who}"),
-            Language::En => format!("Payload built (not sent) — {who}"),
-        };
-    }
-    if raw == "payload built (not sent)" {
-        return match lang {
-            Language::Vi => "Đã dựng dữ liệu (chưa gửi)".to_string(),
-            Language::En => "Payload built (not sent)".to_string(),
-        };
-    }
-    if raw == "already processed" {
-        return match lang {
-            Language::Vi => "Đã xử lý trước đó".to_string(),
-            Language::En => "Already processed".to_string(),
-        };
-    }
-    if raw == "identifier is blank" {
-        return match lang {
-            Language::Vi => "Mã định danh trống".to_string(),
-            Language::En => "Identifier is blank".to_string(),
-        };
-    }
-    if raw == "medicalRecordId is blank" {
-        return match lang {
-            Language::Vi => "medicalRecordId trống".to_string(),
-            Language::En => "medicalRecordId is blank".to_string(),
-        };
-    }
-    if let Some(rest) = raw.strip_prefix("coercion error: ") {
-        return match lang {
-            Language::Vi => format!("Lỗi chuyển đổi: {rest}"),
-            Language::En => format!("Coercion error: {rest}"),
-        };
-    }
-    if let Some(rest) = raw.strip_prefix("fetch detail: ") {
-        return match lang {
-            Language::Vi => format!("Lỗi lấy chi tiết: {rest}"),
-            Language::En => format!("Fetch detail: {rest}"),
-        };
-    }
-    if lang == Language::En {
-        return raw.to_string();
-    }
-    if let Some(c) = RE_NO_PATIENT.captures(raw) {
-        return format!("không tìm thấy bệnh nhân với '{}'", &c[1]);
-    }
-    if let Some(c) = RE_MULTI_MATCH.captures(raw) {
-        let suffix = if c.get(3).is_some() { "; bỏ qua" } else { "" };
-        return format!("{} bệnh nhân khớp với '{}'{}", &c[1], &c[2], suffix);
-    }
-    if let Some(c) = RE_MATCH_NO_PID.captures(raw) {
-        return format!("khớp với '{}' không có trường patientId", &c[1]);
-    }
-    raw.to_string()
-}
-
-fn translate_coerce_message(raw: &str, lang: Language) -> String {
-    if let Some(c) = RE_MISSING_COLS.captures(raw) {
-        let file = &c[1];
-        let cols = &c[2];
-        return match lang {
-            Language::Vi => format!(
-                "File {file} thiếu cột bắt buộc: {cols} — dùng nút 'Mẫu Excel…' để tạo file đúng chế độ đã chọn."
-            ),
-            Language::En => format!(
-                "Excel {file} is missing required column(s): {cols} — use the Template button to generate a file for the selected mode."
-            ),
-        };
-    }
-    if let Some(c) = RE_DUP_COLS.captures(raw) {
-        let file = &c[1];
-        let cols = &c[2];
-        return match lang {
-            Language::Vi => format!(
-                "File {file} có tiêu đề cột bị trùng: {cols} — chỉ cột ngoài cùng bên phải được đọc; hãy đổi tên hoặc xoá cột trùng."
-            ),
-            Language::En => format!(
-                "Excel {file} has duplicate column header(s): {cols} — only the right-most copy would be read; rename or remove the duplicates."
-            ),
-        };
-    }
-    if lang == Language::En {
-        return raw.to_string();
-    }
-    if let Some(c) = RE_CANNOT_PARSE.captures(raw) {
-        return format!(
-            "'{}': không thể đọc '{}' thành {} ({})",
-            &c[1], &c[2], &c[3], &c[4]
-        );
-    }
-    if let Some(c) = RE_RANGE_WARN.captures(raw) {
-        return format!("⚠ {}={} nằm ngoài phạm vi {}", &c[1], &c[2], &c[3]);
-    }
-    if let Some(c) = RE_DATE_BEFORE.captures(raw) {
-        return format!("{} ({}) trước {} ({})", &c[1], &c[2], &c[3], &c[4]);
-    }
-    if let Some(c) = RE_MISSING_REQ.captures(raw) {
-        return format!("thiếu cột bắt buộc '{}'", &c[1]);
-    }
-    if let Some(c) = RE_UNMAPPED.captures(raw) {
-        return format!(
-            "bỏ qua {} cột Excel không có trong file mapping: {}",
-            &c[1], &c[2]
-        );
-    }
-    raw.to_string()
-}
-
-fn translate_log_message(raw: &str, lang: Language) -> String {
-    if lang == Language::En {
-        return raw.to_string();
-    }
-    if raw == "Logged first search response for inspection." {
-        return "Đã ghi phản hồi tìm kiếm đầu tiên để kiểm tra.".to_string();
-    }
-    if let Some(c) = RE_RETRY.captures(raw) {
-        return format!("thử lại sau {} (lần {})", &c[1], &c[2]);
-    }
-    if let Some(c) = RE_NO_RID.captures(raw) {
-        return format!("dòng {}: máy chủ không trả về mã hồ sơ", &c[1]);
-    }
-    if let Some(c) = RE_LEDGER_CORRUPT.captures(raw) {
-        return format!(
-            "{} dòng nhật ký gửi (ledger) không đọc được — các hàng đó có thể bị gửi lại",
-            &c[1]
-        );
-    }
-    if let Some(c) = RE_SAVED_SEARCH.captures(raw) {
-        return format!("đã lưu phản hồi tìm kiếm cho dòng {} ({})", &c[1], &c[2]);
-    }
-    if let Some(c) = RE_UNMAPPED.captures(raw) {
-        return format!(
-            "bỏ qua {} cột Excel không có trong file mapping: {}",
-            &c[1], &c[2]
-        );
-    }
-    if let Some(c) = RE_TOKEN_SHORT.captures(raw) {
-        return format!(
-            "⚠ Token có thể hết hạn trước khi chạy xong lô này (cần ~{} phút, còn ~{} phút) — nên đăng nhập lại trước khi chạy",
-            &c[1], &c[2]
-        );
-    }
-    raw.to_string()
-}
-
-fn translate_login_message(raw: &str, lang: Language) -> String {
-    if lang == Language::En {
-        return raw.to_string();
-    }
-    match raw {
-        "Please log in in the browser window…" => {
-            "Vui lòng đăng nhập trong cửa sổ trình duyệt…".to_string()
-        }
-        "Token captured." => "Đã lấy token.".to_string(),
-        other => other.to_string(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::Value;
+    use hssk_core::events::render_en;
+    use serde_json::{Value, json};
     use std::fs;
     use std::path::PathBuf;
 
@@ -932,31 +808,271 @@ mod tests {
     }
 
     #[test]
-    fn golden_vi_messages_match_fixture() {
+    fn golden_vi_messages_and_typed_events_match_fixture() {
         let golden_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../tests/golden/vi_messages_golden.json");
         let raw = fs::read_to_string(&golden_path).expect("golden fixture must exist");
         let doc: Value = serde_json::from_str(&raw).expect("valid golden json");
 
+        let who = "Nguyễn Thị Hoa";
+        let q = "'027148003240'";
+        let cases: Vec<(&str, Msg)> = vec![
+            ("row_created_bare", Msg::new(MessageCode::RowCreated)),
+            (
+                "row_created_who",
+                Msg::new(MessageCode::RowCreated).with("who", who),
+            ),
+            ("row_updated_bare", Msg::new(MessageCode::RowUpdated)),
+            (
+                "row_updated_who",
+                Msg::new(MessageCode::RowUpdated).with("who", who),
+            ),
+            ("row_deleted_bare", Msg::new(MessageCode::RowDeleted)),
+            (
+                "row_deleted_who",
+                Msg::new(MessageCode::RowDeleted).with("who", who),
+            ),
+            ("row_dryrun_bare", Msg::new(MessageCode::RowDryRun)),
+            (
+                "row_dryrun_who",
+                Msg::new(MessageCode::RowDryRun).with("who", who),
+            ),
+            (
+                "row_created_no_rid",
+                Msg::new(MessageCode::RowCreated)
+                    .with("who", who)
+                    .with("no_record_id", true),
+            ),
+            (
+                "row_created_bare_no_rid",
+                Msg::new(MessageCode::RowCreated).with("no_record_id", true),
+            ),
+            ("row_already", Msg::new(MessageCode::RowAlreadyProcessed)),
+            ("row_id_blank", Msg::new(MessageCode::RowIdBlank)),
+            (
+                "row_recordid_blank",
+                Msg::new(MessageCode::RowRecordIdBlank),
+            ),
+            (
+                "row_fetch_detail",
+                Msg::new(MessageCode::RowFetchDetailFailed).with_detail("HTTP 404"),
+            ),
+            (
+                "row_no_patient",
+                Msg::new(MessageCode::RowNoPatient).with("query", q),
+            ),
+            (
+                "row_multi_match",
+                Msg::new(MessageCode::RowMultiMatch)
+                    .with("count", 2)
+                    .with("query", q),
+            ),
+            (
+                "row_multi_match_skip",
+                Msg::new(MessageCode::RowMultiMatch)
+                    .with("count", 2)
+                    .with("query", q)
+                    .with("skipping", true),
+            ),
+            (
+                "row_match_no_pid",
+                Msg::new(MessageCode::RowMatchNoPatientId).with("query", q),
+            ),
+            (
+                "coerce_cannot_parse",
+                Msg::new(MessageCode::CoerceCannotParse)
+                    .with("col", "'Tuổi'")
+                    .with("value", "'abc'")
+                    .with("type", "int")
+                    .with_detail("invalid"),
+            ),
+            (
+                "coerce_range_warn",
+                Msg::new(MessageCode::CoerceRange)
+                    .with("target", "Mạch")
+                    .with("value", 250)
+                    .with("lo", 30)
+                    .with("hi", 200),
+            ),
+            (
+                "coerce_date_before",
+                Msg::new(MessageCode::CoerceDateBefore)
+                    .with("finish", "17/06/2026")
+                    .with("start", "18/06/2026"),
+            ),
+            (
+                "coerce_missing_required",
+                Msg::new(MessageCode::CoerceMissingRequired).with("col", "'Mã định danh'"),
+            ),
+            (
+                "file_missing_columns",
+                Msg::new(MessageCode::FileMissingColumns)
+                    .with("name", "foo.xlsx")
+                    .with("missing", json!(["Mã hồ sơ"]))
+                    .with("headers", json!(["A", "B"])),
+            ),
+            (
+                "file_duplicate_columns",
+                Msg::new(MessageCode::FileDuplicateColumns)
+                    .with("name", "foo.xlsx")
+                    .with("dups", json!(["X"])),
+            ),
+            (
+                "coerce_unmapped",
+                Msg::new(MessageCode::LogUnmappedColumns)
+                    .with("n", 2)
+                    .with("cols", "'A', 'B'"),
+            ),
+            (
+                "log_first_search",
+                Msg::new(MessageCode::LogFirstSearchSaved),
+            ),
+            (
+                "log_retry",
+                Msg::new(MessageCode::LogRetry)
+                    .with("delay", "2.5")
+                    .with("attempt", 3),
+            ),
+            (
+                "log_no_record_id",
+                Msg::new(MessageCode::LogNoRecordId).with("row", 5),
+            ),
+            (
+                "log_ledger_corrupt",
+                Msg::new(MessageCode::LogLedgerCorrupt).with("n", 3),
+            ),
+            (
+                "log_saved_search",
+                Msg::new(MessageCode::LogSearchSavedRow)
+                    .with("row", 5)
+                    .with("filename", "search_response_row_5.json"),
+            ),
+            (
+                "log_unmapped",
+                Msg::new(MessageCode::LogUnmappedColumns)
+                    .with("n", 2)
+                    .with("cols", "'A', 'B'"),
+            ),
+            (
+                "log_token_short",
+                Msg::new(MessageCode::LogTokenShort)
+                    .with("needed", 10)
+                    .with("left", 5),
+            ),
+            ("login_waiting", Msg::new(MessageCode::LoginWaiting)),
+            ("login_captured", Msg::new(MessageCode::LoginTokenCaptured)),
+        ];
+
         let messages = doc["messages"].as_object().expect("messages map");
         assert_eq!(messages.len(), 35);
-        for (id, entry) in messages {
-            let kind = entry["kind"].as_str().unwrap();
-            let raw_text = entry["raw"].as_str().unwrap();
+        for (id, msg) in &cases {
+            let entry = &messages[*id];
+            let expected_raw = entry["raw"].as_str().unwrap().trim_start_matches("⚠ ");
             let expected_vi = entry["vi"].as_str().unwrap();
             let expected_en = entry["en"].as_str().unwrap();
-            assert_eq!(
-                translate_raw_message(kind, raw_text, Language::Vi),
-                expected_vi,
-                "VI mismatch for {id}"
-            );
-            assert_eq!(
-                translate_raw_message(kind, raw_text, Language::En),
-                expected_en,
-                "EN mismatch for {id}"
-            );
+            assert_eq!(render_en(msg), expected_raw, "raw mismatch for {id}");
+            if *id == "coerce_range_warn" {
+                assert_eq!(
+                    render_validation_row(&[], std::slice::from_ref(msg), Language::Vi),
+                    expected_vi,
+                    "VI warning mismatch for {id}"
+                );
+                assert_eq!(
+                    render_validation_row(&[], std::slice::from_ref(msg), Language::En),
+                    expected_en,
+                    "EN warning mismatch for {id}"
+                );
+            } else {
+                assert_eq!(
+                    render_msg(msg, Language::Vi),
+                    expected_vi,
+                    "VI mismatch for {id}"
+                );
+                assert_eq!(
+                    render_msg(msg, Language::En),
+                    expected_en,
+                    "EN mismatch for {id}"
+                );
+            }
         }
 
+        // row_coercion_error renders raw detail verbatim in GUI (matching test_gui_i18n.py)
+        let coerce_err = Msg::new(MessageCode::RowCoerceError)
+            .with_detail("'Tuổi': cannot parse 'abc' as int (bad)");
+        assert_eq!(
+            render_en(&coerce_err),
+            messages["row_coercion_error"]["raw"].as_str().unwrap()
+        );
+        assert_eq!(
+            render_msg(&coerce_err, Language::Vi),
+            "Lỗi chuyển đổi: 'Tuổi': cannot parse 'abc' as int (bad)"
+        );
+        assert_eq!(
+            render_msg(&coerce_err, Language::En),
+            "Coercion error: 'Tuổi': cannot parse 'abc' as int (bad)"
+        );
+
+        // Newer codes not in pre-refactor golden: ROW_PENDING_VERIFY, ROW_PAYLOAD_INVALID, LOG_DRIFT
+        let pending = Msg::new(MessageCode::RowPendingVerify);
+        assert_eq!(
+            render_msg(&pending, Language::Vi),
+            "Lần gửi trước bị gián đoạn — kiểm tra trên website xem hồ sơ đã tồn tại chưa trước khi gửi lại"
+        );
+        assert_eq!(
+            render_msg(&pending, Language::En),
+            "Interrupted while sending previously — check on the website whether the record exists before re-sending"
+        );
+
+        let invalid_payload = Msg::new(MessageCode::RowPayloadInvalid)
+            .with_detail("medicalRecordInfo.symptomss: Extra inputs");
+        assert_eq!(
+            render_msg(&invalid_payload, Language::Vi),
+            "Dữ liệu gửi không hợp lệ: medicalRecordInfo.symptomss: Extra inputs"
+        );
+        assert_eq!(
+            render_msg(&invalid_payload, Language::En),
+            "Payload failed validation: medicalRecordInfo.symptomss: Extra inputs"
+        );
+
+        let drift = LogEvent::new(Some(MessageCode::LogDrift))
+            .with("endpoint", "/api/v1/report/patient/search");
+        assert_eq!(
+            render_log(&drift, Language::Vi),
+            "⚠ Phản hồi máy chủ từ /api/v1/report/patient/search không nhận dạng được — API của website có thể đã thay đổi. Hãy chạy thử và kiểm tra kết quả trước khi gửi thật."
+        );
+        assert_eq!(
+            render_log(&drift, Language::En),
+            "⚠ Server response from /api/v1/report/patient/search was not recognised — the website's API may have changed. Dry-run and check the results before committing."
+        );
+
+        let raw_log = LogEvent::new(None).with_detail("some raw diagnostic");
+        assert_eq!(render_log(&raw_log, Language::Vi), "some raw diagnostic");
+        assert_eq!(render_log(&raw_log, Language::En), "some raw diagnostic");
+
+        let passthrough = Msg::new(MessageCode::Passthrough).with_detail("raw passthrough");
+        assert_eq!(render_msg(&passthrough, Language::Vi), "raw passthrough");
+
+        let search_failed = Msg::new(MessageCode::RowSearchFailed).with_detail("HTTP 500");
+        assert_eq!(render_msg(&search_failed, Language::Vi), "search: HTTP 500");
+        assert_eq!(render_msg(&search_failed, Language::En), "search: HTTP 500");
+
+        let all_joined = render_all(
+            &[
+                Msg::new(MessageCode::CoerceMissingRequired).with("col", "'X'"),
+                Msg::new(MessageCode::CoerceCannotParse)
+                    .with("col", "'Tuổi'")
+                    .with("value", "'a'")
+                    .with("type", "int")
+                    .with_detail("e"),
+            ],
+            Language::Vi,
+        );
+        assert_eq!(
+            all_joined,
+            "thiếu cột bắt buộc 'X'; 'Tuổi': không thể đọc 'a' thành int (e)"
+        );
+
+        // Status translations: 11 golden + PendingVerify = 12 variants
         let statuses = doc["statuses"].as_object().expect("statuses map");
         assert_eq!(statuses.len(), 11);
         for (key, entry) in statuses {
@@ -975,10 +1091,13 @@ mod tests {
                 "status EN {key}"
             );
         }
-
-        // Also smoke-check render_msg for structured events in both languages
-        let auth_msg = Msg::new(MessageCode::AuthOtpSent).with("phone", "0976xxxxxx");
-        assert!(render_msg(&auth_msg, Language::Vi).contains("0976xxxxxx"));
-        assert!(render_msg(&auth_msg, Language::En).contains("0976xxxxxx"));
+        assert_eq!(
+            translate_status(RowStatus::PendingVerify, Language::Vi),
+            "Cần kiểm tra lại"
+        );
+        assert_eq!(
+            translate_status(RowStatus::PendingVerify, Language::En),
+            "Needs verification"
+        );
     }
 }

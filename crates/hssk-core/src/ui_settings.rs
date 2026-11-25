@@ -33,6 +33,27 @@ impl Language {
     }
 }
 
+/// Pipeline execution mode persisted in UI settings (matching `src/hssk_gui/settings.py`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum RunMode {
+    #[default]
+    Create,
+    Update,
+    Delete,
+}
+
+impl RunMode {
+    pub fn from_raw(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "create" => Some(Self::Create),
+            "update" => Some(Self::Update),
+            "delete" => Some(Self::Delete),
+            _ => None,
+        }
+    }
+}
+
 /// Persisted main window geometry (logical coordinates/pixels).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -62,6 +83,8 @@ pub struct UiSettings {
     pub language: Language,
     pub last_username: Option<String>,
     pub terms_accepted: bool,
+    pub mode: RunMode,
+    pub last_file: Option<String>,
     pub delay: f64,
     pub limit: u32,
     pub dry_run: bool,
@@ -79,6 +102,8 @@ impl Default for UiSettings {
             language: Language::Vi,
             last_username: None,
             terms_accepted: false,
+            mode: RunMode::Create,
+            last_file: None,
             delay: 1.0,
             limit: 0,
             dry_run: true,
@@ -95,6 +120,7 @@ impl Default for UiSettings {
 impl UiSettings {
     /// Load UI settings from `config_dir()/ui-settings.json`.
     /// When the file does not exist yet, attempts one-time migration from legacy PySide6 QSettings.
+    /// Malformed `ui-settings.json` is preserved as `ui-settings.corrupt.json` rather than overwritten.
     pub fn load(settings: &Settings) -> Result<Self, HsskError> {
         let path = settings.ui_settings_file()?;
         if path.exists() {
@@ -105,26 +131,38 @@ impl UiSettings {
                         return Ok(parsed);
                     }
                     Err(err) => {
+                        let backup = path.with_extension("corrupt.json");
                         tracing::warn!(
                             error = %err,
                             path = %path.display(),
-                            "failed to parse ui-settings.json; falling back to defaults"
+                            backup = %backup.display(),
+                            "failed to parse ui-settings.json; backing up corrupt file and falling back to defaults"
                         );
+                        if let Err(rename_err) = fs::rename(&path, &backup) {
+                            tracing::warn!(
+                                error = %rename_err,
+                                path = %path.display(),
+                                "failed to rename corrupt ui-settings.json"
+                            );
+                        }
+                        return Ok(Self::default());
                     }
                 },
                 Err(err) => {
                     tracing::warn!(
                         error = %err,
                         path = %path.display(),
-                        "failed to read ui-settings.json; falling back to defaults"
+                        "failed to read ui-settings.json; falling back to defaults without overwriting"
                     );
+                    return Ok(Self::default());
                 }
             }
         }
 
         let mut migrated = Self::default();
-        migrate_from_legacy_qsettings(&mut migrated);
-        migrated.migrated_from_qsettings = true;
+        if migrate_from_legacy_qsettings(&mut migrated) {
+            migrated.migrated_from_qsettings = true;
+        }
         Ok(migrated)
     }
 
@@ -150,113 +188,264 @@ impl UiSettings {
     }
 }
 
-#[cfg(target_os = "macos")]
-fn migrate_from_legacy_qsettings(out: &mut UiSettings) {
-    let Some(home) = dirs::home_dir() else {
-        return;
-    };
-    let plist_path = home.join("Library/Preferences/com.hssk-tools.HSSK Tools.plist");
-    if !plist_path.exists() {
-        return;
-    }
-    let Ok(val) = plist::Value::from_file(&plist_path) else {
-        return;
-    };
-    let Some(dict) = val.as_dictionary() else {
-        return;
-    };
+/// Platform-agnostic legacy QSettings value representation for shared migration logic and testing.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LegacyVal {
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    String(String),
+    StringArray(Vec<String>),
+}
 
-    if let Some(lang) = dict.get("language").and_then(|v| v.as_string()) {
-        out.language = Language::from_raw(lang);
+impl LegacyVal {
+    fn as_bool(&self) -> Option<bool> {
+        match self {
+            Self::Bool(b) => Some(*b),
+            Self::Int(i) => Some(*i != 0),
+            Self::String(s) => match s.trim().to_ascii_lowercase().as_str() {
+                "true" | "1" | "yes" => Some(true),
+                "false" | "0" | "no" => Some(false),
+                _ => None,
+            },
+            _ => None,
+        }
     }
-    if let Some(v) = dict.get("legal.accepted").and_then(plist_bool) {
-        out.terms_accepted = v;
+
+    fn as_f64(&self) -> Option<f64> {
+        match self {
+            Self::Float(f) => Some(*f),
+            Self::Int(i) => Some(*i as f64),
+            Self::String(s) => s.trim().parse::<f64>().ok(),
+            _ => None,
+        }
     }
-    if let Some(v) = dict.get("delay").and_then(plist_f64) {
-        out.delay = v.max(0.0);
+
+    fn as_u32(&self) -> Option<u32> {
+        match self {
+            Self::Int(i) => u32::try_from(*i).ok(),
+            Self::String(s) => s.trim().parse::<u32>().ok(),
+            _ => None,
+        }
     }
-    if let Some(v) = dict.get("limit").and_then(plist_u32) {
-        out.limit = v;
-    }
-    if let Some(v) = dict.get("dry_run").and_then(plist_bool) {
-        out.dry_run = v;
-    }
-    if let Some(v) = dict.get("check_updates").and_then(plist_bool) {
-        out.check_updates = v;
-    }
-    if let Some(v) = dict.get("auto_purge").and_then(plist_bool) {
-        out.auto_purge = v;
-    }
-    if let Some(arr) = dict.get("recent_files").and_then(|v| v.as_array()) {
-        for item in arr.iter().take(RECENT_FILES_LIMIT) {
-            if let Some(s) = item.as_string()
-                && !s.trim().is_empty()
-            {
-                out.recent_files.push(s.to_string());
-            }
+
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::String(s) => Some(s.as_str()),
+            _ => None,
         }
     }
 }
 
-#[cfg(target_os = "macos")]
-fn plist_bool(v: &plist::Value) -> Option<bool> {
-    if let Some(b) = v.as_boolean() {
-        return Some(b);
+/// Tracks precedence between primary QSettings keys and deprecated fallbacks across unordered dicts.
+#[derive(Debug, Default)]
+pub struct LegacyMigrationState {
+    terms_explicit: bool,
+    mode_explicit: bool,
+}
+
+/// Apply one legacy QSettings key/value pair into [`UiSettings`].
+/// Shared by macOS plist migration, Windows registry migration, and contract tests.
+pub fn apply_legacy_kv(
+    out: &mut UiSettings,
+    state: &mut LegacyMigrationState,
+    key: &str,
+    val: &LegacyVal,
+) {
+    match key {
+        "language" => {
+            if let Some(s) = val.as_str() {
+                out.language = Language::from_raw(s);
+            }
+        }
+        "terms_accepted" => {
+            if let Some(b) = val.as_bool() {
+                out.terms_accepted = b;
+                state.terms_explicit = true;
+            }
+        }
+        "legal.accepted" => {
+            if !state.terms_explicit
+                && let Some(b) = val.as_bool()
+            {
+                out.terms_accepted = b;
+            }
+        }
+        "delay" => {
+            if let Some(v) = val.as_f64()
+                && v.is_finite()
+            {
+                out.delay = v.clamp(0.0, 60.0);
+            }
+        }
+        "limit" => {
+            if let Some(v) = val.as_u32() {
+                out.limit = v;
+            }
+        }
+        "dry_run" => {
+            if let Some(b) = val.as_bool() {
+                out.dry_run = b;
+            }
+        }
+        "check_updates" => {
+            if let Some(b) = val.as_bool() {
+                out.check_updates = b;
+            }
+        }
+        "auto_purge" => {
+            if let Some(b) = val.as_bool() {
+                out.auto_purge = b;
+            }
+        }
+        "mode" => {
+            if let Some(s) = val.as_str()
+                && let Some(m) = RunMode::from_raw(s)
+            {
+                out.mode = m;
+                state.mode_explicit = true;
+            }
+        }
+        "update_mode" => {
+            if !state.mode_explicit
+                && let Some(b) = val.as_bool()
+            {
+                out.mode = if b { RunMode::Update } else { RunMode::Create };
+            }
+        }
+        "last_file" => {
+            if let Some(s) = val.as_str() {
+                let trimmed = s.trim();
+                if !trimmed.is_empty() {
+                    out.last_file = Some(trimmed.to_string());
+                }
+            }
+        }
+        "recent_files" => {
+            let items: Vec<String> = match val {
+                LegacyVal::String(raw) => {
+                    serde_json::from_str::<Vec<String>>(raw).unwrap_or_default()
+                }
+                LegacyVal::StringArray(arr) => arr.clone(),
+                _ => Vec::new(),
+            };
+            let mut deduped = Vec::new();
+            for item in items {
+                let trimmed = item.trim();
+                if !trimmed.is_empty() && !deduped.iter().any(|existing| existing == trimmed) {
+                    deduped.push(trimmed.to_string());
+                    if deduped.len() >= RECENT_FILES_LIMIT {
+                        break;
+                    }
+                }
+            }
+            if !deduped.is_empty() {
+                out.recent_files = deduped;
+            }
+        }
+        _ => {}
     }
-    v.as_string()
-        .map(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes"))
 }
 
 #[cfg(target_os = "macos")]
-fn plist_f64(v: &plist::Value) -> Option<f64> {
-    v.as_real()
-        .or_else(|| v.as_signed_integer().map(|i| i as f64))
-        .or_else(|| v.as_string().and_then(|s| s.parse::<f64>().ok()))
+fn migrate_from_legacy_qsettings(out: &mut UiSettings) -> bool {
+    let Some(home) = dirs::home_dir() else {
+        return false;
+    };
+    let primary = home.join("Library/Preferences/com.hssk-tools.hssk-gui.plist");
+    let fallback = home.join("Library/Preferences/com.hssk-tools.HSSK Tools.plist");
+    let plist_path = if primary.exists() {
+        primary
+    } else if fallback.exists() {
+        fallback
+    } else {
+        return false;
+    };
+
+    let Ok(val) = plist::Value::from_file(&plist_path) else {
+        return false;
+    };
+    let Some(dict) = val.as_dictionary() else {
+        return false;
+    };
+
+    let mut state = LegacyMigrationState::default();
+    for (key, raw_val) in dict {
+        if let Some(legacy_val) = plist_to_legacy_val(raw_val) {
+            apply_legacy_kv(out, &mut state, key, &legacy_val);
+        }
+    }
+    true
 }
 
 #[cfg(target_os = "macos")]
-fn plist_u32(v: &plist::Value) -> Option<u32> {
-    v.as_unsigned_integer()
-        .and_then(|u| u32::try_from(u).ok())
-        .or_else(|| v.as_signed_integer().and_then(|i| u32::try_from(i).ok()))
-        .or_else(|| v.as_string().and_then(|s| s.parse::<u32>().ok()))
+fn plist_to_legacy_val(v: &plist::Value) -> Option<LegacyVal> {
+    if let Some(b) = v.as_boolean() {
+        return Some(LegacyVal::Bool(b));
+    }
+    if let Some(i) = v.as_signed_integer() {
+        return Some(LegacyVal::Int(i));
+    }
+    if let Some(u) = v.as_unsigned_integer() {
+        return i64::try_from(u).ok().map(LegacyVal::Int);
+    }
+    if let Some(f) = v.as_real() {
+        return Some(LegacyVal::Float(f));
+    }
+    if let Some(s) = v.as_string() {
+        return Some(LegacyVal::String(s.to_string()));
+    }
+    if let Some(arr) = v.as_array() {
+        let strings: Vec<String> = arr
+            .iter()
+            .filter_map(|item| item.as_string().map(ToOwned::to_owned))
+            .collect();
+        return Some(LegacyVal::StringArray(strings));
+    }
+    None
 }
 
 #[cfg(target_os = "windows")]
-fn migrate_from_legacy_qsettings(out: &mut UiSettings) {
+fn migrate_from_legacy_qsettings(out: &mut UiSettings) -> bool {
     use winreg::RegKey;
     use winreg::enums::HKEY_CURRENT_USER;
 
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    let Ok(key) = hkcu.open_subkey("Software\\hssk-tools\\HSSK Tools") else {
-        return;
+    let key = match hkcu.open_subkey("Software\\hssk-tools\\hssk-gui") {
+        Ok(k) => k,
+        Err(_) => match hkcu.open_subkey("Software\\hssk-tools\\HSSK Tools") {
+            Ok(k) => k,
+            Err(_) => return false,
+        },
     };
-    if let Ok(lang) = key.get_value::<String, _>("language") {
-        out.language = Language::from_raw(&lang);
+
+    let mut state = LegacyMigrationState::default();
+    for name in [
+        "language",
+        "terms_accepted",
+        "legal.accepted",
+        "delay",
+        "limit",
+        "dry_run",
+        "check_updates",
+        "auto_purge",
+        "mode",
+        "update_mode",
+        "last_file",
+        "recent_files",
+    ] {
+        if let Ok(s) = key.get_value::<String, _>(name) {
+            apply_legacy_kv(out, &mut state, name, &LegacyVal::String(s));
+        } else if let Ok(v) = key.get_value::<u32, _>(name) {
+            apply_legacy_kv(out, &mut state, name, &LegacyVal::Int(i64::from(v)));
+        } else if let Ok(arr) = key.get_value::<Vec<String>, _>(name) {
+            apply_legacy_kv(out, &mut state, name, &LegacyVal::StringArray(arr));
+        }
     }
-    if let Ok(raw) = key.get_value::<String, _>("legal.accepted") {
-        out.terms_accepted = matches!(raw.trim().to_ascii_lowercase().as_str(), "true" | "1");
-    } else if let Ok(v) = key.get_value::<u32, _>("legal.accepted") {
-        out.terms_accepted = v != 0;
-    }
-    if let Ok(raw) = key.get_value::<String, _>("delay")
-        && let Ok(v) = raw.parse::<f64>()
-    {
-        out.delay = v.max(0.0);
-    }
-    if let Ok(v) = key.get_value::<u32, _>("limit") {
-        out.limit = v;
-    }
-    if let Ok(raw) = key.get_value::<String, _>("dry_run") {
-        out.dry_run = matches!(raw.trim().to_ascii_lowercase().as_str(), "true" | "1");
-    }
-    if let Ok(raw) = key.get_value::<String, _>("check_updates") {
-        out.check_updates = matches!(raw.trim().to_ascii_lowercase().as_str(), "true" | "1");
-    }
-    if let Ok(raw) = key.get_value::<String, _>("auto_purge") {
-        out.auto_purge = matches!(raw.trim().to_ascii_lowercase().as_str(), "true" | "1");
-    }
+    true
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn migrate_from_legacy_qsettings(_out: &mut UiSettings) {}
+fn migrate_from_legacy_qsettings(_out: &mut UiSettings) -> bool {
+    false
+}

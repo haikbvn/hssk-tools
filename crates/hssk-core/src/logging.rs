@@ -22,7 +22,7 @@ static JWT_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static JSON_SECRET_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?i)"(password|otp|access_token|refresh_token|phoneNumber|captcha)"\s*:\s*"([^"\\]|\\.)*""#,
+        r#"(?i)"(password|otp|access_token|refresh_token|phoneNumber|phone|captcha)"\s*:\s*"([^"\\]|\\.)*""#,
     )
     .expect("valid json secret regex")
 });
@@ -30,16 +30,22 @@ static KV_SECRET_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)\b(password|otp|access_token|refresh_token)\s*[=:]\s*([^\s,&"']+)"#)
         .expect("valid kv secret regex")
 });
+static PHONE_KV_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)\b(phone|phoneNumber)\s*[=:]\s*([^\s,&"']+)"#).expect("valid phone kv regex")
+});
 
-/// Redact bearer tokens, JWTs, passwords, OTPs, and sensitive auth payload fields.
+/// Redact bearer tokens, JWTs, passwords, OTPs, phone numbers, and sensitive auth payload fields.
 pub fn redact_secrets(input: &str) -> String {
     let step1 = BEARER_RE.replace_all(input, format!("Bearer {REDACTED}"));
     let step2 = JWT_RE.replace_all(&step1, REDACTED);
     let step3 = JSON_SECRET_RE.replace_all(&step2, |caps: &regex::Captures<'_>| {
         format!("\"{}\":\"{}\"", &caps[1], REDACTED)
     });
-    KV_SECRET_RE
-        .replace_all(&step3, |caps: &regex::Captures<'_>| {
+    let step4 = KV_SECRET_RE.replace_all(&step3, |caps: &regex::Captures<'_>| {
+        format!("{}={}", &caps[1], REDACTED)
+    });
+    PHONE_KV_RE
+        .replace_all(&step4, |caps: &regex::Captures<'_>| {
             format!("{}={}", &caps[1], REDACTED)
         })
         .into_owned()

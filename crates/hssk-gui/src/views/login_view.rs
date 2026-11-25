@@ -182,6 +182,7 @@ impl LoginView {
         self.masked_phone = None;
         self.error = None;
         self.clear_ephemeral_secrets();
+        self.password_input.update(cx, |s, cx| s.clean(window, cx));
         self.otp_input.update(cx, |s, cx| s.clean(window, cx));
         self.password_input.focus_handle(cx).focus(window, cx);
         cx.notify();
@@ -255,6 +256,7 @@ impl LoginView {
                             view.masked_phone = Some(challenge.masked_phone);
                             view.error = None;
                             view.step = LoginStep::Otp;
+                            view.password_input.update(cx, |s, cx| s.clean(window, cx));
                             if advance_to_otp {
                                 view.otp_input.update(cx, |s, cx| s.clean(window, cx));
                             }
@@ -269,9 +271,12 @@ impl LoginView {
                             {
                                 view.start_cooldown_timer(Some(secs), None, cx);
                             }
+                            let is_bad_creds = matches!(err, AuthError::InvalidCredentials { .. });
                             view.error = Some(err);
-                            if matches!(view.error, Some(AuthError::InvalidCredentials { .. })) {
+                            if is_bad_creds {
                                 view.clear_ephemeral_secrets();
+                                view.password_input.update(cx, |s, cx| s.clean(window, cx));
+                                view.password_input.focus_handle(cx).focus(window, cx);
                             }
                         }
                     }
@@ -313,6 +318,7 @@ impl LoginView {
         otp.zeroize();
         cx.notify();
 
+        let win_handle = window.window_handle();
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
@@ -326,32 +332,39 @@ impl LoginView {
                 })
                 .await;
 
-            let _ = this.update(cx, |view, cx| {
-                if view.attempt_id != req_attempt {
-                    return;
-                }
-                view.busy = false;
-                match res {
-                    Ok(session) => {
-                        view.clear_ephemeral_secrets();
-                        view.error = None;
-                        cx.emit(LoginEvent::Completed {
-                            session,
-                            username: username_for_event,
-                        });
+            let _ = cx.update_window(win_handle, |_, window, cx| {
+                let _ = this.update(cx, |view, cx| {
+                    if view.attempt_id != req_attempt {
+                        return;
                     }
-                    Err(err) => {
-                        if let AuthError::RateLimited {
-                            retry_after_secs: Some(secs),
-                            ..
-                        } = err
-                        {
-                            view.start_cooldown_timer(Some(secs), None, cx);
+                    view.busy = false;
+                    match res {
+                        Ok(session) => {
+                            view.clear_ephemeral_secrets();
+                            view.error = None;
+                            cx.emit(LoginEvent::Completed {
+                                session,
+                                username: username_for_event,
+                            });
                         }
-                        view.error = Some(err);
+                        Err(err) => {
+                            if let AuthError::RateLimited {
+                                retry_after_secs: Some(secs),
+                                ..
+                            } = err
+                            {
+                                view.start_cooldown_timer(Some(secs), None, cx);
+                            }
+                            if matches!(err, AuthError::OtpExpired { .. }) {
+                                view.resend_cooldown = 0;
+                                view.otp_input.update(cx, |s, cx| s.clean(window, cx));
+                                view.otp_input.focus_handle(cx).focus(window, cx);
+                            }
+                            view.error = Some(err);
+                        }
                     }
-                }
-                cx.notify();
+                    cx.notify();
+                });
             });
         })
         .detach();
@@ -731,18 +744,22 @@ impl Render for LoginView {
                 .link()
                 .compact()
                 .label(tr(lang, TextKey::ContinueOfflineCta))
-                .on_click(cx.listener(|this, _, _window, cx| {
+                .on_click(cx.listener(|this, _, window, cx| {
                     this.attempt_id = this.attempt_id.wrapping_add(1);
                     this.clear_ephemeral_secrets();
+                    this.password_input.update(cx, |s, cx| s.clean(window, cx));
+                    this.otp_input.update(cx, |s, cx| s.clean(window, cx));
                     cx.emit(LoginEvent::SkippedOffline);
                 })),
             LoginMode::SwitchAccount => Button::new("login-cancel-switch")
                 .link()
                 .compact()
                 .label(tr(lang, TextKey::CancelSwitchCta))
-                .on_click(cx.listener(|this, _, _window, cx| {
+                .on_click(cx.listener(|this, _, window, cx| {
                     this.attempt_id = this.attempt_id.wrapping_add(1);
                     this.clear_ephemeral_secrets();
+                    this.password_input.update(cx, |s, cx| s.clean(window, cx));
+                    this.otp_input.update(cx, |s, cx| s.clean(window, cx));
                     cx.emit(LoginEvent::CancelledSwitch);
                 })),
         };
