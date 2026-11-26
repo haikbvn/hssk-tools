@@ -1,5 +1,29 @@
 # Changelog
 
+## v2.0.0 — Unreleased
+
+### Native Rust & GPUI desktop rewrite
+
+- **Rebuilt natively in Rust + GPUI (`gpui-kit`)** across three workspace crates (`hssk-core`,
+  `hssk-cli`, `hssk-gui`), replacing PySide6, Python, and PyInstaller.
+- **Direct 2-step authentication (`signin_v2` → `check-otp`)** — sign in inside the app or CLI
+  with username, password, and SMS OTP instead of launching an embedded browser, removing the
+  ~130 MB Playwright Chromium bundle from all installers.
+- **Offline mode in the GUI** — generate blank Excel templates and run offline column/cell
+  validation without signing in first.
+- **Clinical teal UI redesign** — custom clinical teal palette paired with GitHub Primer semantic
+  tokens, automatic Light/Dark OS appearance tracking, live Vietnamese/English language switching
+  (no restart required), drag-and-drop Excel loading, batch-streamed results table, and refreshed
+  Preferences, User Guide, Legal, Support Bundle, Sponsor, and About dialogs.
+- **GUI `--retry-pending` toggle** — Create mode now exposes a *Retry pending* checkbox matching
+  the CLI's `--retry-pending` flag for rows left in `pending` state after an interrupted batch.
+- **Seamless `v1.x` upgrade** — automatically migrates legacy `QSettings` preferences (macOS plist
+  and Windows `HKCU` registry) into `ui-settings.json`, preserves existing `mapping.yaml`,
+  `mapping.update.yaml`, `ledger.jsonl`, `output/` reports, and OS keychain tokens, and removes
+  obsolete `_internal\` and `ms-playwright\` directories during Windows installer upgrades.
+- **Removed Polar license gating** — HSSK Tools is free to run without a license key or online
+  license check.
+
 ## v1.18.0 — 2026-07-17
 
 ### HSSK Tools now requires a purchased license

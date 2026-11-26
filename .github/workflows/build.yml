@@ -6,16 +6,40 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "config/**"
+      - "assets/**"
+      - "packaging/**"
+      - ".github/workflows/build.yml"
       - "src/**"
       - "tests/**"
-      - "packaging/**"
       - "pyproject.toml"
       - "constraints.txt"
-      - ".github/workflows/build.yml"
 
 jobs:
   lint:
-    name: lint & type-check
+    name: rust lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Rustfmt check
+        run: cargo fmt --all -- --check
+
+      - name: Clippy check (core + cli)
+        run: cargo clippy -p hssk-core -p hssk-cli --locked --all-targets -- -D warnings
+
+  lint-python:
+    name: python lint & tests (transitional)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -40,6 +64,9 @@ jobs:
       - name: Mypy
         run: mypy
 
+      - name: Pytest
+        run: pytest -q
+
   build:
     name: build (${{ matrix.label }})
     runs-on: ${{ matrix.os }}
@@ -47,105 +74,125 @@ jobs:
       fail-fast: false
       matrix:
         # GitHub-hosted Intel macOS runners are retired, so the Intel (x86_64) DMG is
-        # cross-built on the arm64 runner under Rosetta. setup-python provides a
-        # universal2 framework Python; prefixing every Python call with `arch -x86_64`
-        # (matrix.pyrun) runs it in x86_64 mode, so pip pulls x86_64 wheels and PyInstaller
-        # emits an x86_64 app. BUT `arch -x86_64` does NOT reach Playwright's bundled Node
-        # driver, which detects the runner's real arm64 hardware and would fetch the arm64
-        # Chromium into the x64 app (login then fails: "Executable doesn't exist at
-        # .../chrome-mac-x64/..."). `pw_override` forces the driver's host platform so the
-        # Intel job downloads the x64 Chromium; a verify step below fails the build on any
-        # arch mismatch. `pw_chrome` is the chrome-mac-* dir each build must contain.
+        # cross-built on the arm64 runner under Rosetta.
         include:
           - os: windows-latest
             label: windows
-            pyrun: ""
-            pw_override: ""
-            pw_chrome: ""
-          - os: macos-14          # Apple Silicon (arm64), native
+            target: x86_64-pc-windows-msvc
+          - os: macos-14
             label: macos-arm64
-            pyrun: ""
-            pw_override: ""
-            pw_chrome: "chrome-mac-arm64"
-          - os: macos-14          # Intel (x86_64), cross-built via Rosetta
+            target: aarch64-apple-darwin
+          - os: macos-14
             label: macos-intel
-            pyrun: "arch -x86_64"
-            pw_override: "mac14"   # force Playwright's Node driver to fetch the x64 Chromium
-            pw_chrome: "chrome-mac-x64"
+            target: x86_64-apple-darwin
 
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v6
+      - uses: dtolnay/rust-toolchain@master
         with:
-          python-version: "3.12"
-          cache: "pip"
-          cache-dependency-path: constraints.txt
+          components: rustfmt, clippy
 
       - name: Ensure Rosetta 2 (Intel cross-build)
         if: matrix.label == 'macos-intel'
         run: softwareupdate --install-rosetta --agree-to-license || true
 
-      - name: Install dependencies
-        run: |
-          ${{ matrix.pyrun }} python -m pip install --upgrade pip
-          ${{ matrix.pyrun }} python -m pip install -e ".[dev]" -c constraints.txt
+      - name: Add x86_64-apple-darwin target
+        if: matrix.label == 'macos-intel'
+        run: rustup target add x86_64-apple-darwin
 
-      - name: Run tests
-        run: ${{ matrix.pyrun }} python -m pytest -q
-
-      # Cache the ~130 MB Chromium per platform/arch (matrix.label) and Playwright version
-      # (pinned in constraints.txt). On a hit, the install step below verifies and skips the
-      # download; on a miss it downloads and this cache saves it for next time. The `pw_override`
-      # in the key intentionally busts the old macos-intel caches that held the wrong (arm64) build.
-      - name: Cache Playwright browsers
-        uses: actions/cache@v6
+      - uses: Swatinem/rust-cache@v2
         with:
-          path: ${{ github.workspace }}/pw-browsers
-          key: playwright-${{ matrix.label }}-${{ matrix.pw_override }}-${{ hashFiles('constraints.txt') }}
+          key: ${{ matrix.label }}
 
-      - name: Install Playwright Chromium (into bundle dir)
-        env:
-          PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/pw-browsers
-          PLAYWRIGHT_HOST_PLATFORM_OVERRIDE: ${{ matrix.pw_override }}
-        run: ${{ matrix.pyrun }} python -m playwright install --no-shell chromium
-
-      # Guard against the arch mismatch above: the bundled Chromium must match the app's arch.
-      - name: Verify bundled Chromium arch (macOS)
-        if: matrix.pw_chrome != ''
-        run: |
-          if ls -d "${{ github.workspace }}/pw-browsers"/chromium-*/"${{ matrix.pw_chrome }}" >/dev/null 2>&1; then
-            echo "OK: bundled ${{ matrix.pw_chrome }}"
-          else
-            echo "::error::expected ${{ matrix.pw_chrome }} in the browser cache, but it is missing (arch mismatch)"
-            ls -1 "${{ github.workspace }}/pw-browsers"/chromium-*/ || true
-            exit 1
-          fi
-
-      - name: Build app
-        env:
-          PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/pw-browsers
-        run: ${{ matrix.pyrun }} python -m PyInstaller packaging/hssk_gui.spec
-
-      - name: Get version
+      - name: Extract version & verify release tag
         id: ver
         shell: bash
-        run: echo "version=$(${{ matrix.pyrun }} python -c 'import hssk; print(hssk.__version__)')" >> "$GITHUB_OUTPUT"
-
-      - name: Build DMG (macOS)
-        if: runner.os == 'macOS'
         run: |
-          brew install create-dmg
-          bash packaging/make_dmg.sh "${{ steps.ver.outputs.version }}"
+          VER="$(awk '
+            /^\[workspace\.package\]/ { in_ws=1; next }
+            /^\[/ { in_ws=0 }
+            in_ws && /^version[[:space:]]*=/ {
+              split($0, parts, "\"")
+              print parts[2]
+              exit
+            }
+          ' Cargo.toml)"
+          if [[ -z "$VER" ]]; then
+            echo "::error::Could not extract [workspace.package] version from Cargo.toml"
+            exit 1
+          fi
+          if [[ "${GITHUB_REF:-}" == refs/tags/* ]]; then
+            TAG_VER="${GITHUB_REF_NAME#v}"
+            if [[ "$TAG_VER" != "$VER" ]]; then
+              echo "::error::Release tag '${GITHUB_REF_NAME}' (${TAG_VER}) does not match Cargo.toml version (${VER})"
+              exit 1
+            fi
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
+      # --- Windows ---
+      - name: Clippy & test (Windows)
+        if: matrix.label == 'windows'
+        run: |
+          cargo clippy --workspace --locked --all-targets -- -D warnings
+          cargo test --workspace --locked
+
+      - name: Build release binaries (Windows)
+        if: matrix.label == 'windows'
+        run: cargo build --release --locked --workspace
+
+      - name: Stage binaries (Windows)
+        if: matrix.label == 'windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist\hssk-gui | Out-Null
+          Copy-Item target\release\hssk-gui.exe, target\release\hssk.exe dist\hssk-gui\ -Force
 
       - name: Build installer (Windows)
-        if: runner.os == 'Windows'
+        if: matrix.label == 'windows'
         shell: pwsh
         run: |
           choco install innosetup -y
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" `
             /DMyAppVersion=${{ steps.ver.outputs.version }} `
             packaging\hssk_gui.iss
+
+      # --- macOS Apple Silicon (native arm64) ---
+      - name: Clippy & test (macOS arm64)
+        if: matrix.label == 'macos-arm64'
+        run: |
+          cargo clippy --workspace --locked --all-targets -- -D warnings
+          cargo test --workspace --locked
+
+      - name: Build release binaries (macOS arm64)
+        if: matrix.label == 'macos-arm64'
+        run: cargo build --release --locked --workspace
+
+      - name: Bundle .app & build DMG (macOS arm64)
+        if: matrix.label == 'macos-arm64'
+        run: |
+          VER="${{ steps.ver.outputs.version }}"
+          bash packaging/macos/make_app.sh "$VER"
+          brew install create-dmg
+          bash packaging/make_dmg.sh "$VER" apple-silicon
+
+      # --- macOS Intel (x86_64 cross-build via Rosetta) ---
+      - name: Run tests (macOS Intel)
+        if: matrix.label == 'macos-intel'
+        run: arch -x86_64 cargo test --workspace --locked --target x86_64-apple-darwin
+
+      - name: Build release binaries (macOS Intel)
+        if: matrix.label == 'macos-intel'
+        run: cargo build --release --locked --workspace --target x86_64-apple-darwin
+
+      - name: Bundle .app & build DMG (macOS Intel)
+        if: matrix.label == 'macos-intel'
+        run: |
+          VER="${{ steps.ver.outputs.version }}"
+          bash packaging/macos/make_app.sh "$VER" x86_64-apple-darwin
+          brew install create-dmg
+          bash packaging/make_dmg.sh "$VER" intel
 
       # Only upload when something will consume it: the release job (tag pushes) or a
       # manual run. PR builds still test + build above; uploading there just fills the

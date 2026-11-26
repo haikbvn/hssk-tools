@@ -1,6 +1,6 @@
 ; Inno Setup script for HSSK Tools (Windows)
 ; Per-user install — no UAC/admin prompt required.
-; Build: ISCC /DMyAppVersion=1.3.0 packaging\hssk_gui.iss
+; Build: ISCC /DMyAppVersion=2.0.0 packaging\hssk_gui.iss
 ;
 ; The AppId GUID is fixed forever — Inno uses it to detect and replace prior installs
 ; on upgrade. Never change it across releases.
@@ -43,8 +43,13 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 
+[InstallDelete]
+; Clean up legacy v1.x PyInstaller & Playwright directories on in-place upgrade
+Type: filesandordirs; Name: "{app}\_internal"
+Type: filesandordirs; Name: "{app}\ms-playwright"
+
 [Files]
-; The entire PyInstaller onedir — hssk-gui.exe, _internal\, and ms-playwright\
+; Native Rust release binaries — hssk-gui.exe and hssk.exe
 Source: "..\dist\hssk-gui\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
 
 [Icons]

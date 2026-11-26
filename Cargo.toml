@@ -47,6 +47,7 @@ tokio-util = "0.7"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 winreg = "0.56"
+winresource = "0.1"
 wiremock = "0.6"
 yaml-edit = "0.3"
 zeroize = { version = "1.9", features = ["derive"] }
