@@ -1,4 +1,5 @@
 use std::io::{self, BufRead, Write};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result};
@@ -10,14 +11,18 @@ use hssk_core::auth::{
 };
 use hssk_core::config::Settings;
 use hssk_core::errors::AuthError;
+use hssk_core::events::render_en;
+use hssk_core::excel::{coerce, reader, template};
 use hssk_core::logging::init_logging;
+use hssk_core::mapping::{MappingConfig, filter_for_delete, load_mapping};
+use hssk_core::payload::builder;
 use hssk_core::ui_settings::UiSettings;
 
 #[derive(Parser)]
 #[command(
     name = "hssk",
     version = hssk_core::crate_version(),
-    about = "HSSK Portal CLI — sign in and manage local credentials"
+    about = "HSSK Portal CLI — sign in, generate Excel templates, and validate workbooks"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -34,6 +39,39 @@ enum Commands {
     },
     /// Clear saved authentication token and cached facility profile
     Logout,
+    /// Generate a blank Excel template matching the mapping
+    Template {
+        /// Output .xlsx path
+        #[arg(short = 'o', long = "output", default_value = "hssk_template.xlsx")]
+        output: PathBuf,
+        /// Mapping YAML path (defaults to user config)
+        #[arg(short = 'm', long = "mapping")]
+        mapping: Option<PathBuf>,
+        /// Omit the example rows
+        #[arg(long = "no-examples")]
+        no_examples: bool,
+        /// Skip header row protection
+        #[arg(long = "no-protect")]
+        no_protect: bool,
+        /// Template for `hssk update` (adds the medicalRecordId / 'Mã hồ sơ' column)
+        #[arg(long, conflicts_with = "delete")]
+        update: bool,
+        /// Template for `hssk delete` (2 columns: 'Mã định danh' + 'Mã hồ sơ')
+        #[arg(long, conflicts_with = "update")]
+        delete: bool,
+    },
+    /// Offline mapping/data validation (no network)
+    Validate {
+        /// Excel file path
+        #[arg(short = 'i', long = "input")]
+        input: PathBuf,
+        /// Mapping YAML path (defaults to user config)
+        #[arg(short = 'm', long = "mapping")]
+        mapping: Option<PathBuf>,
+        /// Validate a `hssk delete` file (2-column identifier + medicalRecordId mapping)
+        #[arg(long)]
+        delete: bool,
+    },
 }
 
 #[tokio::main]
@@ -47,6 +85,27 @@ async fn main() -> ExitCode {
     let result = match cli.command {
         Commands::Login { username } => cmd_login(&settings, username).await,
         Commands::Logout => cmd_logout(&settings),
+        Commands::Template {
+            output,
+            mapping,
+            no_examples,
+            no_protect,
+            update,
+            delete,
+        } => cmd_template(
+            &settings,
+            output,
+            mapping,
+            no_examples,
+            no_protect,
+            update,
+            delete,
+        ),
+        Commands::Validate {
+            input,
+            mapping,
+            delete,
+        } => cmd_validate(&settings, input, mapping, delete),
     };
 
     match result {
@@ -174,6 +233,85 @@ fn cmd_logout(settings: &Settings) -> Result<ExitCode> {
     clear_profile(settings).context("clear profile.json")?;
     println!("✓ Signed out and local credentials cleared.");
     Ok(ExitCode::SUCCESS)
+}
+
+fn resolve_mapping(
+    settings: &Settings,
+    path: Option<&Path>,
+    update: bool,
+    delete: bool,
+) -> Result<MappingConfig> {
+    let mapping_path = match path {
+        Some(p) => p.to_path_buf(),
+        None => settings.ensure_mapping_file()?,
+    };
+    let overlay_path = if update || delete {
+        Some(settings.ensure_update_overlay_file()?)
+    } else {
+        None
+    };
+    let mapping = load_mapping(&mapping_path, overlay_path.as_deref())?;
+    if delete {
+        Ok(filter_for_delete(&mapping)?)
+    } else {
+        Ok(mapping)
+    }
+}
+
+fn cmd_template(
+    settings: &Settings,
+    output: PathBuf,
+    mapping_path: Option<PathBuf>,
+    no_examples: bool,
+    no_protect: bool,
+    update: bool,
+    delete: bool,
+) -> Result<ExitCode> {
+    let mapping = resolve_mapping(settings, mapping_path.as_deref(), update, delete)?;
+    let out = template::make_template(&mapping, &output, !no_examples, !no_protect)?;
+    println!("✓ Template written to {}", out.display());
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_validate(
+    settings: &Settings,
+    input: PathBuf,
+    mapping_path: Option<PathBuf>,
+    delete: bool,
+) -> Result<ExitCode> {
+    let mapping = resolve_mapping(settings, mapping_path.as_deref(), false, delete)?;
+    let bad = builder::validate_targets(&mapping);
+    if !bad.is_empty() {
+        println!("✗ Mapping uses unknown API field target(s): {bad:?}");
+        return Ok(ExitCode::from(1));
+    }
+    let rows = reader::read_rows(
+        &input,
+        &mapping,
+        Some(|m: hssk_core::events::Msg| println!("  ⚠ {}", render_en(&m))),
+    )?;
+
+    let mut valid = 0usize;
+    let mut invalid = 0usize;
+    for row in &rows {
+        let r = coerce::coerce_row(&row.raw, &mapping, row.row_index);
+        if r.ok() {
+            valid += 1;
+        } else {
+            invalid += 1;
+            let errs: Vec<String> = r.errors.iter().map(render_en).collect();
+            println!("  row {}: ERROR  {}", row.row_index, errs.join("; "));
+        }
+        for w in &r.warnings {
+            println!("  row {}: warn   {}", row.row_index, render_en(w));
+        }
+    }
+    println!("\n{valid} valid, {invalid} invalid, {} total.", rows.len());
+    Ok(if invalid == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    })
 }
 
 fn prompt_username(default_user: Option<&str>) -> Result<Option<String>> {

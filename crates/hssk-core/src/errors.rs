@@ -1,5 +1,7 @@
 use thiserror::Error;
 
+use crate::events::{Msg, render_en};
+
 /// Typed errors raised by HSSK authentication and credential persistence.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum AuthError {
@@ -52,6 +54,12 @@ pub enum HsskError {
     #[error("configuration error: {0}")]
     Config(String),
 
+    #[error("configuration error: {message}")]
+    ConfigStructured { message: String, msg: Option<Msg> },
+
+    #[error("{message}")]
+    PayloadInvalid { message: String, msg: Msg },
+
     #[error(transparent)]
     Auth(#[from] AuthError),
 
@@ -63,4 +71,24 @@ pub enum HsskError {
 
     #[error("HTTP error: {0}")]
     Http(String),
+}
+
+impl HsskError {
+    /// Construct a structured configuration error carrying a translatable [`Msg`].
+    pub fn config_msg(msg: Msg) -> Self {
+        let message = render_en(&msg);
+        Self::ConfigStructured {
+            message,
+            msg: Some(msg),
+        }
+    }
+
+    /// Return the attached translatable [`Msg`], if any.
+    pub fn msg(&self) -> Option<&Msg> {
+        match self {
+            Self::ConfigStructured { msg, .. } => msg.as_ref(),
+            Self::PayloadInvalid { msg, .. } => Some(msg),
+            _ => None,
+        }
+    }
 }
