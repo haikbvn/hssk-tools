@@ -1,6 +1,8 @@
 use std::fmt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use reqwest::header::{
     ACCEPT, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, ORIGIN, REFERER, USER_AGENT,
 };
@@ -234,9 +236,10 @@ impl AuthClient {
 
         let url = format!("{}/api/v1/resource/authentication/signin_v2", self.base_url);
         let headers = self.build_headers()?;
+        let encoded_password = encode_password(creds.password.as_str());
         let body = SigninV2Request {
             username,
-            password: creds.password.as_str(),
+            password: encoded_password.as_str(),
         };
 
         let resp = self
@@ -337,9 +340,10 @@ impl AuthClient {
 
         let url = format!("{}/api/v1/resource/authentication/check-otp", self.base_url);
         let headers = self.build_headers()?;
+        let encoded_password = encode_password(creds.password.as_str());
         let body = CheckOtpRequest {
             username,
-            password: creds.password.as_str(),
+            password: encoded_password.as_str(),
             phone_number: None,
             otp: otp_trimmed,
             captcha: None,
@@ -496,6 +500,10 @@ impl AuthClient {
             }),
         }
     }
+}
+
+fn encode_password(raw: &str) -> Zeroizing<String> {
+    Zeroizing::new(STANDARD.encode(raw.as_bytes()))
 }
 
 fn validate_auth_base_url(raw: &str) -> Result<String, AuthError> {

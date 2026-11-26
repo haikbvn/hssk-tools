@@ -49,16 +49,29 @@ gpui_kit::actions!(
     ]
 );
 
+fn app_key_bindings(is_mac: bool) -> Vec<KeyBinding> {
+    let (open, prefs, validate, start, stop, copy, quit) = if is_mac {
+        (
+            "cmd-o", "cmd-,", "cmd-l", "cmd-r", "cmd-.", "cmd-c", "cmd-q",
+        )
+    } else {
+        (
+            "ctrl-o", "ctrl-,", "ctrl-l", "ctrl-r", "ctrl-.", "ctrl-c", "ctrl-q",
+        )
+    };
+    vec![
+        KeyBinding::new(open, ChooseExcel, Some("HsskWorkspace")),
+        KeyBinding::new(prefs, OpenPreferences, Some("HsskWorkspace")),
+        KeyBinding::new(validate, ValidateFile, Some("HsskWorkspace")),
+        KeyBinding::new(start, StartRun, Some("HsskWorkspace")),
+        KeyBinding::new(stop, StopRun, Some("HsskWorkspace")),
+        KeyBinding::new(copy, CopySelection, Some("HsskWorkspace")),
+        KeyBinding::new(quit, QuitApp, None),
+    ]
+}
+
 fn bind_app_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("secondary-o", ChooseExcel, Some("HsskWorkspace")),
-        KeyBinding::new("secondary-,", OpenPreferences, Some("HsskWorkspace")),
-        KeyBinding::new("secondary-l", ValidateFile, Some("HsskWorkspace")),
-        KeyBinding::new("secondary-r", StartRun, Some("HsskWorkspace")),
-        KeyBinding::new("secondary-.", StopRun, Some("HsskWorkspace")),
-        KeyBinding::new("secondary-c", CopySelection, Some("HsskWorkspace")),
-        KeyBinding::new("secondary-q", QuitApp, None),
-    ]);
+    cx.bind_keys(app_key_bindings(cfg!(target_os = "macos")));
 }
 
 fn build_app_menus(lang: Language) -> Vec<Menu> {
@@ -589,23 +602,35 @@ fn main() {
             let ui_for_win = ui_settings.clone();
             let rt_for_win = tokio_rt.clone();
 
-            cx.spawn(async move |cx| {
-                cx.open_window(options, move |window, cx| {
-                    sync_and_apply_hssk_theme(Some(window), cx);
+            if let Err(err) = cx.open_window(options, move |window, cx| {
+                sync_and_apply_hssk_theme(Some(window), cx);
 
-                    let root_view = cx.new(|cx| {
-                        AppRootView::new(settings_for_win, ui_for_win, rt_for_win, window, cx)
-                    });
+                let root_view = cx.new(|cx| {
+                    AppRootView::new(settings_for_win, ui_for_win, rt_for_win, window, cx)
+                });
 
-                    let root_for_close = root_view.clone();
-                    window.on_window_should_close(cx, move |window, cx| {
-                        root_for_close.update(cx, |root, cx| root.handle_close_guard(window, cx))
-                    });
+                let root_for_close = root_view.clone();
+                window.on_window_should_close(cx, move |window, cx| {
+                    root_for_close.update(cx, |root, cx| root.handle_close_guard(window, cx))
+                });
 
-                    cx.new(|cx| Root::new(root_view, window, cx))
-                })?;
-                Ok::<_, anyhow::Error>(())
-            })
-            .detach();
+                cx.new(|cx| Root::new(root_view, window, cx))
+            }) {
+                tracing::error!(error = %err, "failed to open main window");
+                eprintln!("Error: failed to open main window: {err}");
+            } else {
+                cx.activate(true);
+            }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::app_key_bindings;
+
+    #[test]
+    fn app_key_bindings_parse_for_mac_and_non_mac() {
+        assert_eq!(app_key_bindings(true).len(), 7);
+        assert_eq!(app_key_bindings(false).len(), 7);
+    }
 }

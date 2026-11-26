@@ -52,7 +52,7 @@ async fn signin_v2_happy_path_and_native_headers() {
             "user-agent",
             format!("hssk-tools/{}", hssk_core::crate_version()).as_str(),
         ))
-        .and(body_json(json!({"username": "u_01", "password": "pw"})))
+        .and(body_json(json!({"username": "u_01", "password": "cHc="})))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "code": 200,
             "data": "0976xxxxxx",
@@ -331,7 +331,7 @@ async fn check_otp_exact_payload_explicit_nulls_and_leading_zero_preserved() {
         .and(path("/api/v1/resource/authentication/check-otp"))
         .and(body_json(json!({
             "username": "u_01",
-            "password": "pw",
+            "password": "cHc=",
             "phoneNumber": null,
             "otp": "012345",
             "captcha": null
@@ -526,4 +526,66 @@ fn profile_schema_writes_non_null_strings_and_reads_legacy_nulls() {
     assert_eq!(loaded.display_name, "");
     assert_eq!(loaded.username, "");
     assert_eq!(loaded.identity_label(), "CSYT 100");
+}
+
+#[tokio::test]
+async fn login_base64_encodes_password_once_across_signin_and_check_otp() {
+    let server = MockServer::start().await;
+    let dir = tempdir().unwrap();
+    let expected_b64 = "UEBzcyt3MHJkPTEyMw==";
+    let future_exp = (SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 3600) as i64;
+    let jwt = make_jwt(Some(future_exp));
+
+    Mock::given(method("POST"))
+        .and(path("/api/v1/resource/authentication/signin_v2"))
+        .and(body_json(json!({
+            "username": "u_01",
+            "password": expected_b64
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "code": 200,
+            "data": "0976xxxxxx",
+            "message": "OK"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/api/v1/resource/authentication/check-otp"))
+        .and(body_json(json!({
+            "username": "u_01",
+            "password": expected_b64,
+            "phoneNumber": null,
+            "otp": "012345",
+            "captcha": null
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "code": 200,
+            "data": {
+                "access_token": jwt,
+                "expires_in": 3600,
+                "token_type": "Bearer"
+            },
+            "message": "OK"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = AuthClient::new(test_settings(&server.uri(), &dir)).unwrap();
+    let creds = Credentials::new("u_01", "P@ss+w0rd=123");
+
+    let challenge = client.initiate_signin(&creds).await.unwrap();
+    assert_eq!(challenge.masked_phone, "0976xxxxxx");
+
+    let token = client
+        .verify_otp(&creds, &OtpCode::new("012345"))
+        .await
+        .unwrap();
+    assert_eq!(token.exp, Some(future_exp));
 }
