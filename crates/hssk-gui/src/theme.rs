@@ -145,3 +145,95 @@ fn apply_dark_palette(theme: &mut Theme) {
 pub fn surface_tint(color: Hsla, is_dark: bool) -> Hsla {
     color.alpha(if is_dark { 0.16 } else { 0.10 })
 }
+
+/// Semantic visual tone for status pills, counters, and inline notices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SemanticTone {
+    Success,
+    Info,
+    Warning,
+    Danger,
+    Muted,
+}
+
+/// Map a pipeline [`hssk_core::events::RowStatus`] to its clinical semantic tone.
+///
+/// Matches Plan 011 / 015d: `PendingVerify` uses `Warning` (amber), never muted grey.
+pub fn status_tone(status: hssk_core::events::RowStatus) -> SemanticTone {
+    use hssk_core::events::RowStatus;
+    match status {
+        RowStatus::Created | RowStatus::Updated | RowStatus::Deleted => SemanticTone::Success,
+        RowStatus::DryRunOk => SemanticTone::Info,
+        RowStatus::SkippedAlready => SemanticTone::Muted,
+        RowStatus::Invalid
+        | RowStatus::NoPatient
+        | RowStatus::MultiMatch
+        | RowStatus::PendingVerify => SemanticTone::Warning,
+        RowStatus::Failed | RowStatus::AuthExpired | RowStatus::RateLimited => SemanticTone::Danger,
+    }
+}
+
+/// Resolve foreground accent color for a semantic tone from the active GPUI theme.
+pub fn tone_color(theme: &Theme, tone: SemanticTone) -> Hsla {
+    match tone {
+        SemanticTone::Success => theme.colors.success,
+        SemanticTone::Info => theme.colors.info,
+        SemanticTone::Warning => theme.colors.warning,
+        SemanticTone::Danger => theme.colors.danger,
+        SemanticTone::Muted => theme.colors.muted_foreground,
+    }
+}
+
+/// Resolve background tint for a GitHub-style rounded status pill in Light and Dark mode.
+pub fn pill_bg(theme: &Theme, tone: SemanticTone) -> Hsla {
+    let is_dark = theme.is_dark();
+    match tone {
+        SemanticTone::Muted => {
+            if is_dark {
+                theme.colors.muted
+            } else {
+                Hsla::from(rgb(0xEAEEF2))
+            }
+        }
+        other => tone_color(theme, other).alpha(if is_dark { 0.22 } else { 0.13 }),
+    }
+}
+
+/// High-contrast red PRODUCTION banner styling (bg, fg, border).
+pub fn production_banner_colors(theme: &Theme) -> (Hsla, Hsla, Hsla) {
+    if theme.is_dark() {
+        (
+            Hsla::from(rgb(0xB62324)),
+            Hsla::from(rgb(0xFFFFFF)),
+            Hsla::from(rgb(0xF85149)),
+        )
+    } else {
+        (
+            Hsla::from(rgb(0xCF222E)),
+            Hsla::from(rgb(0xFFFFFF)),
+            Hsla::from(rgb(0xA40E26)),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hssk_core::events::RowStatus;
+
+    #[test]
+    fn status_tone_mapping_matches_clinical_spec() {
+        assert_eq!(status_tone(RowStatus::Created), SemanticTone::Success);
+        assert_eq!(status_tone(RowStatus::Updated), SemanticTone::Success);
+        assert_eq!(status_tone(RowStatus::Deleted), SemanticTone::Success);
+        assert_eq!(status_tone(RowStatus::DryRunOk), SemanticTone::Info);
+        assert_eq!(status_tone(RowStatus::SkippedAlready), SemanticTone::Muted);
+        assert_eq!(status_tone(RowStatus::Invalid), SemanticTone::Warning);
+        assert_eq!(status_tone(RowStatus::NoPatient), SemanticTone::Warning);
+        assert_eq!(status_tone(RowStatus::MultiMatch), SemanticTone::Warning);
+        assert_eq!(status_tone(RowStatus::PendingVerify), SemanticTone::Warning);
+        assert_eq!(status_tone(RowStatus::Failed), SemanticTone::Danger);
+        assert_eq!(status_tone(RowStatus::AuthExpired), SemanticTone::Danger);
+        assert_eq!(status_tone(RowStatus::RateLimited), SemanticTone::Danger);
+    }
+}

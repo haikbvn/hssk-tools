@@ -50,7 +50,13 @@ pub enum TextKey {
     CancelSwitchCta,
     AuthErrTitle,
 
-    // Workspace header & Phase 1 shell
+    // Workspace header & safety stepper
+    GuiAlreadyRunning,
+    StepperLogin,
+    StepperFile,
+    StepperValidated,
+    StepperDryRun,
+    StepperCommit,
     StepperPickFile,
     StepperValidate,
     StepperRun,
@@ -64,15 +70,435 @@ pub enum TextKey {
     SignOutCta,
     SignInHeaderCta,
     DryRunSafetyPill,
-    WorkspaceHeroTitle,
-    WorkspaceHeroBody,
-    WorkspaceSafetyNoteTitle,
-    WorkspaceSafetyNoteBody,
-    OfflineToolsCardTitle,
-    OfflineToolsCardBody,
-    PhaseStatusTitle,
-    PhaseStatusBody,
+    LiveModeSafetyPill,
+
+    // Menus & toolbar
+    MenuFile,
+    MenuOpenExcel,
+    MenuOpenRecent,
+    MenuRecentEmpty,
+    MenuOpenReportsRoot,
+    MenuPurgeReports,
+    MenuSettings,
+    MenuPreferences,
+    MenuHelp,
+    MenuUserGuide,
+    MenuSupportBundle,
+    MenuTerms,
+    MenuPrivacy,
+    MenuSecurity,
+    MenuSponsor,
+    MenuAbout,
+    MenuQuit,
+    FooterSponsor,
+
+    // Data & Run control cards
+    GroupData,
+    GroupRun,
+    GroupResults,
+    BtnChooseExcel,
+    LblNoFile,
+    BtnRecentFiles,
+    BtnTemplate,
+    BtnOpenMapping,
+    BtnValidate,
+    DropOverlayHint,
+    DropInvalidFile,
+    LblMode,
+    ModeCreate,
+    ModeUpdate,
+    ModeDelete,
+    LblDelay,
+    LblLimit,
+    ChkDryRun,
+    ChkRetryPending,
+    TipRetryPending,
+    BtnStartDryRun,
+    BtnStartCreateLive,
+    BtnStartUpdateLive,
+    BtnStartDeleteLive,
+    BtnStop,
+    BannerProductionCreate,
+    BannerProductionUpdate,
+    BannerProductionDelete,
+    TipMode,
+    TipDelay,
+    TipLimit,
+    TipDryRun,
+    TipChooseExcel,
+    TipValidate,
+    TipStop,
+    TipStartReady,
+    TipStartBusy,
+    TipStartNeedLogin,
+    TipStartNeedFile,
+    TipStartNeedBoth,
+    TipStartNeedFacility,
+    InlineFacilityMissing,
+
+    // Progress, counters, results table & filters
+    ColRow,
+    ColIdentifier,
+    ColStatus,
+    ColPatientId,
+    ColRecordId,
+    ColMessage,
+    CounterOk,
+    CounterSkipped,
+    CounterFailed,
+    CounterAborted,
+    CounterValid,
+    CounterWarns,
+    CounterInvalid,
+    PhFilter,
+    ChkProblemsOnly,
+    FilterAllStatuses,
+    TipStatusFilter,
+    BtnClearLog,
+    LogPlaceholder,
+    EmptyResults,
+    BtnExportCsv,
+    BtnOpenResults,
+    BtnOpenReport,
+    CtxCopyCell,
+    CtxCopyRow,
+    CtxCopyAll,
+    ValStatusInvalid,
+    ValStatusWarning,
+    MsgNoIssues,
+    LblAbortedToken,
+    LblAbortedServer,
+    LblCancelled,
+    LblError,
+    MsgTokenExpiredAbort,
+    MsgRateLimitedAbort,
+    MsgRunCancelled,
+    LogTokenLow,
+    LogTokenExpired,
+
+    // Maintenance, updates & close guard
+    DlgPurgeTitle,
+    MsgPurgeNone,
+    MsgPurgeDone,
+    MsgAutoPurgeDone,
+    DlgStillStopping,
+    MsgStillStopping,
+    DlgTemplateError,
+    DlgTemplateCreated,
+    DlgValidation,
+    DlgMappingError,
+    DlgRunFailed,
+    MsgUpdateNeedsRecordId,
+    MsgDeleteNeedsRecordId,
+    UpdateLink,
+    UpdateDownloadInstall,
+    UpdateDownloaded,
+    UpdateVerifyFailed,
+    UpdateDownloadFailed,
+    UpdateOpenInBrowser,
+    UpdateCancel,
+    UpdateInstallWinTitle,
+    UpdateInstallWinConfirm,
+    UpdateInstallMacHint,
+
+    // Dialogs (Confirm Production, Preferences, Guide, Legal, Sponsor, Support, About)
+    DlgConfirmPushTitle,
+    MsgConfirmPushCreate,
+    MsgConfirmPushUpdate,
+    MsgConfirmPushDelete,
+    MsgNotValidatedWarn,
+    BtnConfirmPush,
+    BtnCancel,
+    BtnOk,
+    BtnApply,
+    BtnClose,
+    BtnYes,
+    BtnNo,
+
+    DlgPrefsTitle,
+    TabGeneral,
+    TabRecordDefaults,
+    GrpRunDefaults,
+    GrpAppSettings,
+    LblDelayRows,
+    LblRowLimit,
+    ChkDryRunDefault,
+    ChkCheckUpdates,
+    TipCheckUpdates,
+    ChkAutoPurge,
+    TipAutoPurge,
+    DlgAutoPurgeEnableTitle,
+    LblLanguage,
+    TipLanguage,
+    NoteRecordDefaults,
+    GrpRecordDefaults,
+    TipFacilityLocked,
+    PhNotLoggedIn,
+    BtnRestoreRunDefaults,
+    BtnRestoreRecordDefaults,
+    MsgPrefsApplied,
+    DlgDiscardTitle,
+    MsgDiscardChanges,
+    BtnDiscard,
+    BtnKeepEditing,
+
+    GuideTitle,
+    LegalInfoTitle,
+    TabTerms,
+    TabPrivacy,
+    TabSecurity,
+
+    SponsorTitle,
+    SponsorIntro,
+    SponsorMomoCaption,
+    SponsorMomoDetails,
+    SponsorThanks,
+
+    DlgSupportTitle,
+    MsgSupportIntro,
+    ChkSupportEvents,
+    BtnExportSupport,
+
+    AboutTitle,
+    AboutDescription,
+    AboutOpenPortal,
 }
+
+/// Every [`TextKey`] variant — kept in lockstep for exhaustive VI/EN coverage tests.
+#[cfg(test)]
+pub const ALL_TEXT_KEYS: &[TextKey] = &[
+    TextKey::AppTitle,
+    TextKey::AppSubtitle,
+    TextKey::LangSwitchLabel,
+    TextKey::TermsTitle,
+    TextKey::TermsSubtitle,
+    TextKey::TermsTabResponsibility,
+    TextKey::TermsTabPrivacy,
+    TextKey::TermsTabSecurity,
+    TextKey::TermsBodyResponsibility,
+    TextKey::TermsBodyPrivacy,
+    TextKey::TermsBodySecurity,
+    TextKey::TermsAccept,
+    TextKey::TermsDecline,
+    TextKey::LoginTitle,
+    TextKey::LoginSubtitle,
+    TextKey::StepCredentials,
+    TextKey::StepOtp,
+    TextKey::UsernameLabel,
+    TextKey::UsernamePlaceholder,
+    TextKey::PasswordLabel,
+    TextKey::PasswordPlaceholder,
+    TextKey::SignInCta,
+    TextKey::SigningInCta,
+    TextKey::OtpTitle,
+    TextKey::OtpSentHintPrefix,
+    TextKey::OtpLabel,
+    TextKey::OtpPlaceholder,
+    TextKey::OtpHint,
+    TextKey::VerifyOtpCta,
+    TextKey::VerifyingOtpCta,
+    TextKey::BackCta,
+    TextKey::ResendOtpCta,
+    TextKey::ContinueOfflineCta,
+    TextKey::CancelSwitchCta,
+    TextKey::AuthErrTitle,
+    TextKey::GuiAlreadyRunning,
+    TextKey::StepperLogin,
+    TextKey::StepperFile,
+    TextKey::StepperValidated,
+    TextKey::StepperDryRun,
+    TextKey::StepperCommit,
+    TextKey::StepperPickFile,
+    TextKey::StepperValidate,
+    TextKey::StepperRun,
+    TextKey::SessionOnline,
+    TextKey::SessionOffline,
+    TextKey::SessionExpiring,
+    TextKey::SessionExpired,
+    TextKey::ProfileUnavailableBadge,
+    TextKey::RetryProfileCta,
+    TextKey::SwitchAccountCta,
+    TextKey::SignOutCta,
+    TextKey::SignInHeaderCta,
+    TextKey::DryRunSafetyPill,
+    TextKey::LiveModeSafetyPill,
+    TextKey::MenuFile,
+    TextKey::MenuOpenExcel,
+    TextKey::MenuOpenRecent,
+    TextKey::MenuRecentEmpty,
+    TextKey::MenuOpenReportsRoot,
+    TextKey::MenuPurgeReports,
+    TextKey::MenuSettings,
+    TextKey::MenuPreferences,
+    TextKey::MenuHelp,
+    TextKey::MenuUserGuide,
+    TextKey::MenuSupportBundle,
+    TextKey::MenuTerms,
+    TextKey::MenuPrivacy,
+    TextKey::MenuSecurity,
+    TextKey::MenuSponsor,
+    TextKey::MenuAbout,
+    TextKey::MenuQuit,
+    TextKey::FooterSponsor,
+    TextKey::GroupData,
+    TextKey::GroupRun,
+    TextKey::GroupResults,
+    TextKey::BtnChooseExcel,
+    TextKey::LblNoFile,
+    TextKey::BtnRecentFiles,
+    TextKey::BtnTemplate,
+    TextKey::BtnOpenMapping,
+    TextKey::BtnValidate,
+    TextKey::DropOverlayHint,
+    TextKey::DropInvalidFile,
+    TextKey::LblMode,
+    TextKey::ModeCreate,
+    TextKey::ModeUpdate,
+    TextKey::ModeDelete,
+    TextKey::LblDelay,
+    TextKey::LblLimit,
+    TextKey::ChkDryRun,
+    TextKey::ChkRetryPending,
+    TextKey::TipRetryPending,
+    TextKey::BtnStartDryRun,
+    TextKey::BtnStartCreateLive,
+    TextKey::BtnStartUpdateLive,
+    TextKey::BtnStartDeleteLive,
+    TextKey::BtnStop,
+    TextKey::BannerProductionCreate,
+    TextKey::BannerProductionUpdate,
+    TextKey::BannerProductionDelete,
+    TextKey::TipMode,
+    TextKey::TipDelay,
+    TextKey::TipLimit,
+    TextKey::TipDryRun,
+    TextKey::TipChooseExcel,
+    TextKey::TipValidate,
+    TextKey::TipStop,
+    TextKey::TipStartReady,
+    TextKey::TipStartBusy,
+    TextKey::TipStartNeedLogin,
+    TextKey::TipStartNeedFile,
+    TextKey::TipStartNeedBoth,
+    TextKey::TipStartNeedFacility,
+    TextKey::InlineFacilityMissing,
+    TextKey::ColRow,
+    TextKey::ColIdentifier,
+    TextKey::ColStatus,
+    TextKey::ColPatientId,
+    TextKey::ColRecordId,
+    TextKey::ColMessage,
+    TextKey::CounterOk,
+    TextKey::CounterSkipped,
+    TextKey::CounterFailed,
+    TextKey::CounterAborted,
+    TextKey::CounterValid,
+    TextKey::CounterWarns,
+    TextKey::CounterInvalid,
+    TextKey::PhFilter,
+    TextKey::ChkProblemsOnly,
+    TextKey::FilterAllStatuses,
+    TextKey::TipStatusFilter,
+    TextKey::BtnClearLog,
+    TextKey::LogPlaceholder,
+    TextKey::EmptyResults,
+    TextKey::BtnExportCsv,
+    TextKey::BtnOpenResults,
+    TextKey::BtnOpenReport,
+    TextKey::CtxCopyCell,
+    TextKey::CtxCopyRow,
+    TextKey::CtxCopyAll,
+    TextKey::ValStatusInvalid,
+    TextKey::ValStatusWarning,
+    TextKey::MsgNoIssues,
+    TextKey::LblAbortedToken,
+    TextKey::LblAbortedServer,
+    TextKey::LblCancelled,
+    TextKey::LblError,
+    TextKey::MsgTokenExpiredAbort,
+    TextKey::MsgRateLimitedAbort,
+    TextKey::MsgRunCancelled,
+    TextKey::LogTokenLow,
+    TextKey::LogTokenExpired,
+    TextKey::DlgPurgeTitle,
+    TextKey::MsgPurgeNone,
+    TextKey::MsgPurgeDone,
+    TextKey::MsgAutoPurgeDone,
+    TextKey::DlgStillStopping,
+    TextKey::MsgStillStopping,
+    TextKey::DlgTemplateError,
+    TextKey::DlgTemplateCreated,
+    TextKey::DlgValidation,
+    TextKey::DlgMappingError,
+    TextKey::DlgRunFailed,
+    TextKey::MsgUpdateNeedsRecordId,
+    TextKey::MsgDeleteNeedsRecordId,
+    TextKey::UpdateLink,
+    TextKey::UpdateDownloadInstall,
+    TextKey::UpdateDownloaded,
+    TextKey::UpdateVerifyFailed,
+    TextKey::UpdateDownloadFailed,
+    TextKey::UpdateOpenInBrowser,
+    TextKey::UpdateCancel,
+    TextKey::UpdateInstallWinTitle,
+    TextKey::UpdateInstallWinConfirm,
+    TextKey::UpdateInstallMacHint,
+    TextKey::DlgConfirmPushTitle,
+    TextKey::MsgConfirmPushCreate,
+    TextKey::MsgConfirmPushUpdate,
+    TextKey::MsgConfirmPushDelete,
+    TextKey::MsgNotValidatedWarn,
+    TextKey::BtnConfirmPush,
+    TextKey::BtnCancel,
+    TextKey::BtnOk,
+    TextKey::BtnApply,
+    TextKey::BtnClose,
+    TextKey::BtnYes,
+    TextKey::BtnNo,
+    TextKey::DlgPrefsTitle,
+    TextKey::TabGeneral,
+    TextKey::TabRecordDefaults,
+    TextKey::GrpRunDefaults,
+    TextKey::GrpAppSettings,
+    TextKey::LblDelayRows,
+    TextKey::LblRowLimit,
+    TextKey::ChkDryRunDefault,
+    TextKey::ChkCheckUpdates,
+    TextKey::TipCheckUpdates,
+    TextKey::ChkAutoPurge,
+    TextKey::TipAutoPurge,
+    TextKey::DlgAutoPurgeEnableTitle,
+    TextKey::LblLanguage,
+    TextKey::TipLanguage,
+    TextKey::NoteRecordDefaults,
+    TextKey::GrpRecordDefaults,
+    TextKey::TipFacilityLocked,
+    TextKey::PhNotLoggedIn,
+    TextKey::BtnRestoreRunDefaults,
+    TextKey::BtnRestoreRecordDefaults,
+    TextKey::MsgPrefsApplied,
+    TextKey::DlgDiscardTitle,
+    TextKey::MsgDiscardChanges,
+    TextKey::BtnDiscard,
+    TextKey::BtnKeepEditing,
+    TextKey::GuideTitle,
+    TextKey::LegalInfoTitle,
+    TextKey::TabTerms,
+    TextKey::TabPrivacy,
+    TextKey::TabSecurity,
+    TextKey::SponsorTitle,
+    TextKey::SponsorIntro,
+    TextKey::SponsorMomoCaption,
+    TextKey::SponsorMomoDetails,
+    TextKey::SponsorThanks,
+    TextKey::DlgSupportTitle,
+    TextKey::MsgSupportIntro,
+    TextKey::ChkSupportEvents,
+    TextKey::BtnExportSupport,
+    TextKey::AboutTitle,
+    TextKey::AboutDescription,
+    TextKey::AboutOpenPortal,
+];
 
 pub fn tr(lang: Language, key: TextKey) -> &'static str {
     match (lang, key) {
@@ -217,7 +643,29 @@ pub fn tr(lang: Language, key: TextKey) -> &'static str {
         (Language::Vi, TextKey::AuthErrTitle) => "Không thể hoàn tất đăng nhập",
         (Language::En, TextKey::AuthErrTitle) => "Sign-in did not complete",
 
-        // Workspace shell
+        // Workspace shell & Safety Stepper
+        (Language::Vi, TextKey::GuiAlreadyRunning) => {
+            "HSSK Tools đang chạy. Vui lòng dùng cửa sổ đang mở."
+        }
+        (Language::En, TextKey::GuiAlreadyRunning) => {
+            "HSSK Tools is already running. Please use the window that is already open."
+        }
+
+        (Language::Vi, TextKey::StepperLogin) => "Đăng nhập",
+        (Language::En, TextKey::StepperLogin) => "Login",
+
+        (Language::Vi, TextKey::StepperFile) => "File",
+        (Language::En, TextKey::StepperFile) => "File",
+
+        (Language::Vi, TextKey::StepperValidated) => "Đã kiểm tra",
+        (Language::En, TextKey::StepperValidated) => "Validated",
+
+        (Language::Vi, TextKey::StepperDryRun) => "Chạy thử",
+        (Language::En, TextKey::StepperDryRun) => "Dry-run",
+
+        (Language::Vi, TextKey::StepperCommit) => "Gửi thật",
+        (Language::En, TextKey::StepperCommit) => "Commit",
+
         (Language::Vi, TextKey::StepperPickFile) => "Chọn file",
         (Language::En, TextKey::StepperPickFile) => "Pick File",
 
@@ -254,49 +702,779 @@ pub fn tr(lang: Language, key: TextKey) -> &'static str {
         (Language::Vi, TextKey::SignInHeaderCta) => "Đăng nhập",
         (Language::En, TextKey::SignInHeaderCta) => "Sign In",
 
-        (Language::Vi, TextKey::DryRunSafetyPill) => "Mặc định: Chạy thử an toàn",
-        (Language::En, TextKey::DryRunSafetyPill) => "Default: Safe Dry-Run",
+        (Language::Vi, TextKey::DryRunSafetyPill) => "Chạy thử an toàn",
+        (Language::En, TextKey::DryRunSafetyPill) => "Safe Dry-Run",
 
-        (Language::Vi, TextKey::WorkspaceHeroTitle) => "Không gian làm việc lâm sàng GPUI",
-        (Language::En, TextKey::WorkspaceHeroTitle) => "Clinical GPUI Workspace",
+        (Language::Vi, TextKey::LiveModeSafetyPill) => "CHẾ ĐỘ GỬI THẬT",
+        (Language::En, TextKey::LiveModeSafetyPill) => "LIVE PRODUCTION",
 
-        (Language::Vi, TextKey::WorkspaceHeroBody) => {
-            "Hệ thống xác thực trực tiếp 2 bước (Sign-in → OTP) và lưu trữ token an toàn trong Keychain/Credential Manager đã sẵn sàng. Quản lý phiên, đếm ngược thời hạn token và chuyển đổi tài khoản đang hoạt động."
+        // Menus & toolbar
+        (Language::Vi, TextKey::MenuFile) => "Tệp",
+        (Language::En, TextKey::MenuFile) => "File",
+
+        (Language::Vi, TextKey::MenuOpenExcel) => "Chọn file Excel…",
+        (Language::En, TextKey::MenuOpenExcel) => "Choose Excel…",
+
+        (Language::Vi, TextKey::MenuOpenRecent) => "Mở gần đây",
+        (Language::En, TextKey::MenuOpenRecent) => "Open recent",
+
+        (Language::Vi, TextKey::MenuRecentEmpty) => "(chưa có file nào)",
+        (Language::En, TextKey::MenuRecentEmpty) => "(no recent files)",
+
+        (Language::Vi, TextKey::MenuOpenReportsRoot) => "Mở thư mục báo cáo (tất cả các lần chạy)",
+        (Language::En, TextKey::MenuOpenReportsRoot) => "Open reports folder (all runs)",
+
+        (Language::Vi, TextKey::MenuPurgeReports) => "Xoá báo cáo cũ…",
+        (Language::En, TextKey::MenuPurgeReports) => "Purge old reports…",
+
+        (Language::Vi, TextKey::MenuSettings) => "Cài đặt",
+        (Language::En, TextKey::MenuSettings) => "Settings",
+
+        (Language::Vi, TextKey::MenuPreferences) => "Cài đặt…",
+        (Language::En, TextKey::MenuPreferences) => "Preferences…",
+
+        (Language::Vi, TextKey::MenuHelp) => "Trợ giúp",
+        (Language::En, TextKey::MenuHelp) => "Help",
+
+        (Language::Vi, TextKey::MenuUserGuide) => "Hướng dẫn sử dụng",
+        (Language::En, TextKey::MenuUserGuide) => "User Guide",
+
+        (Language::Vi, TextKey::MenuSupportBundle) => "Xuất gói hỗ trợ…",
+        (Language::En, TextKey::MenuSupportBundle) => "Export support bundle…",
+
+        (Language::Vi, TextKey::MenuTerms) => "Điều khoản sử dụng",
+        (Language::En, TextKey::MenuTerms) => "Terms of Use",
+
+        (Language::Vi, TextKey::MenuPrivacy) => "Chính sách bảo mật",
+        (Language::En, TextKey::MenuPrivacy) => "Privacy Policy",
+
+        (Language::Vi, TextKey::MenuSecurity) => "Bảo mật",
+        (Language::En, TextKey::MenuSecurity) => "Security",
+
+        (Language::Vi, TextKey::MenuSponsor) => "Ủng hộ nhà phát triển…",
+        (Language::En, TextKey::MenuSponsor) => "Support the Developer…",
+
+        (Language::Vi, TextKey::MenuAbout) => "Về HSSK Tools",
+        (Language::En, TextKey::MenuAbout) => "About HSSK Tools",
+
+        (Language::Vi, TextKey::MenuQuit) => "Thoát HSSK Tools",
+        (Language::En, TextKey::MenuQuit) => "Quit HSSK Tools",
+
+        (Language::Vi, TextKey::FooterSponsor) => "Ủng hộ nhà phát triển",
+        (Language::En, TextKey::FooterSponsor) => "Support the developer",
+
+        // Data & Run control cards
+        (Language::Vi, TextKey::GroupData) => "1 · Dữ liệu Excel",
+        (Language::En, TextKey::GroupData) => "1 · Excel Data",
+
+        (Language::Vi, TextKey::GroupRun) => "2 · Thiết lập & Chạy",
+        (Language::En, TextKey::GroupRun) => "2 · Run Controls",
+
+        (Language::Vi, TextKey::GroupResults) => "Kết quả",
+        (Language::En, TextKey::GroupResults) => "Results",
+
+        (Language::Vi, TextKey::BtnChooseExcel) => "Chọn file Excel…",
+        (Language::En, TextKey::BtnChooseExcel) => "Choose Excel…",
+
+        (Language::Vi, TextKey::LblNoFile) => "Chưa chọn file — kéo thả file .xlsx vào đây",
+        (Language::En, TextKey::LblNoFile) => "No file selected — drag & drop an .xlsx here",
+
+        (Language::Vi, TextKey::BtnRecentFiles) => "Gần đây",
+        (Language::En, TextKey::BtnRecentFiles) => "Recent",
+
+        (Language::Vi, TextKey::BtnTemplate) => "Mẫu Excel…",
+        (Language::En, TextKey::BtnTemplate) => "Template…",
+
+        (Language::Vi, TextKey::BtnOpenMapping) => "Mở file mapping",
+        (Language::En, TextKey::BtnOpenMapping) => "Open mapping",
+
+        (Language::Vi, TextKey::BtnValidate) => "Kiểm tra",
+        (Language::En, TextKey::BtnValidate) => "Validate",
+
+        (Language::Vi, TextKey::DropOverlayHint) => "Thả file Excel (.xlsx / .xlsm) để nạp",
+        (Language::En, TextKey::DropOverlayHint) => "Drop an Excel file (.xlsx / .xlsm) to load",
+
+        (Language::Vi, TextKey::DropInvalidFile) => {
+            "Chỉ hỗ trợ file bảng tính Excel (.xlsx hoặc .xlsm)."
         }
-        (Language::En, TextKey::WorkspaceHeroBody) => {
-            "Direct 2-step authentication (Sign-in → OTP) and native Keychain/Credential Manager persistence are active. Live session TTL tracking, profile hydration, and account switching are ready."
+        (Language::En, TextKey::DropInvalidFile) => {
+            "Only Excel workbooks (.xlsx or .xlsm) are supported."
         }
 
-        (Language::Vi, TextKey::WorkspaceSafetyNoteTitle) => "Nguyên tắc an toàn vận hành",
-        (Language::En, TextKey::WorkspaceSafetyNoteTitle) => "Safety Guardrails",
+        (Language::Vi, TextKey::LblMode) => "Chế độ:",
+        (Language::En, TextKey::LblMode) => "Mode:",
 
-        (Language::Vi, TextKey::WorkspaceSafetyNoteBody) => {
-            "Chế độ Chạy thử (Dry-run) luôn được bật mặc định. Không gửi yêu cầu ghi/xóa thật lên cổng API trừ khi người dùng chủ động chuyển sang Chạy thật và xác nhận."
+        (Language::Vi, TextKey::ModeCreate) => "Tạo mới",
+        (Language::En, TextKey::ModeCreate) => "Create",
+
+        (Language::Vi, TextKey::ModeUpdate) => "Cập nhật",
+        (Language::En, TextKey::ModeUpdate) => "Update",
+
+        (Language::Vi, TextKey::ModeDelete) => "Xoá",
+        (Language::En, TextKey::ModeDelete) => "Delete",
+
+        (Language::Vi, TextKey::LblDelay) => "Độ trễ (s):",
+        (Language::En, TextKey::LblDelay) => "Delay (s):",
+
+        (Language::Vi, TextKey::LblLimit) => "Giới hạn (0 = tất cả):",
+        (Language::En, TextKey::LblLimit) => "Limit (0 = all):",
+
+        (Language::Vi, TextKey::ChkDryRun) => "Chạy thử (không gửi)",
+        (Language::En, TextKey::ChkDryRun) => "Dry-run (don't send)",
+
+        (Language::Vi, TextKey::ChkRetryPending) => "Gửi lại hàng chờ xác minh (--retry-pending)",
+        (Language::En, TextKey::ChkRetryPending) => "Retry pending verification (--retry-pending)",
+
+        (Language::Vi, TextKey::TipRetryPending) => {
+            "Chỉ bật sau khi bạn đã kiểm tra trên website hososuckhoe.com.vn và chắc chắn các hồ sơ ở trạng thái 'Cần kiểm tra lại' chưa tồn tại — nếu đã tồn tại, gửi lại sẽ tạo trùng!"
         }
-        (Language::En, TextKey::WorkspaceSafetyNoteBody) => {
-            "Dry-run mode stays enabled by default. Live portal writes and deletes remain blocked until you explicitly switch to Live mode and confirm."
+        (Language::En, TextKey::TipRetryPending) => {
+            "Only enable after checking hososuckhoe.com.vn to confirm 'Needs verification' rows do not already exist — otherwise re-sending will create duplicates!"
         }
 
-        (Language::Vi, TextKey::OfflineToolsCardTitle) => {
-            "Công cụ ngoại tuyến (Không cần đăng nhập)"
-        }
-        (Language::En, TextKey::OfflineToolsCardTitle) => "Offline Tools (No Sign-in Required)",
+        (Language::Vi, TextKey::BtnStartDryRun) => "Bắt đầu chạy thử",
+        (Language::En, TextKey::BtnStartDryRun) => "Start dry-run",
 
-        (Language::Vi, TextKey::OfflineToolsCardBody) => {
-            "Kiểm tra bảng tính Excel và sinh file mẫu sẽ được kết nối từ hssk-core ở Giai đoạn 2–4."
+        (Language::Vi, TextKey::BtnStartCreateLive) => "⚠ ĐẨY DỮ LIỆU THẬT",
+        (Language::En, TextKey::BtnStartCreateLive) => "⚠ PUSH live records",
+
+        (Language::Vi, TextKey::BtnStartUpdateLive) => "⚠ CẬP NHẬT DỮ LIỆU THẬT",
+        (Language::En, TextKey::BtnStartUpdateLive) => "⚠ UPDATE live records",
+
+        (Language::Vi, TextKey::BtnStartDeleteLive) => "⚠ XOÁ HỒ SƠ THẬT",
+        (Language::En, TextKey::BtnStartDeleteLive) => "⚠ DELETE live records",
+
+        (Language::Vi, TextKey::BtnStop) => "Dừng",
+        (Language::En, TextKey::BtnStop) => "Stop",
+
+        (Language::Vi, TextKey::BannerProductionCreate) => {
+            "⚠ PRODUCTION — đang gửi hồ sơ y tế THẬT lên hososuckhoe.com.vn"
         }
-        (Language::En, TextKey::OfflineToolsCardBody) => {
-            "Excel validation and template generation workflows will wire into hssk-core in Phases 2–4."
+        (Language::En, TextKey::BannerProductionCreate) => {
+            "⚠ PRODUCTION — this sends LIVE medical records to hososuckhoe.com.vn"
         }
 
-        (Language::Vi, TextKey::PhaseStatusTitle) => "Trạng thái nền tảng Giai đoạn 1",
-        (Language::En, TextKey::PhaseStatusTitle) => "Phase 1 Foundation Status",
-
-        (Language::Vi, TextKey::PhaseStatusBody) => {
-            "Giai đoạn 1 hoàn tất phần lõi cấu hình, bảo mật Keychain, xóa hoàn toàn Polar licensing, CLI login/logout và giao diện GPUI Điều khoản / Đăng nhập 2 bước / Khung làm việc."
+        (Language::Vi, TextKey::BannerProductionUpdate) => {
+            "⚠ PRODUCTION — đang CẬP NHẬT hồ sơ y tế THẬT trên hososuckhoe.com.vn"
         }
-        (Language::En, TextKey::PhaseStatusBody) => {
-            "Phase 1 completes core settings, OS keyring compatibility, full Polar licensing removal, CLI login/logout, and the redesigned GPUI Terms / 2-step Login / Workspace shell."
+        (Language::En, TextKey::BannerProductionUpdate) => {
+            "⚠ PRODUCTION — this UPDATES LIVE medical records on hososuckhoe.com.vn"
+        }
+
+        (Language::Vi, TextKey::BannerProductionDelete) => {
+            "⚠ PRODUCTION — đang XOÁ VĨNH VIỄN hồ sơ y tế THẬT trên hososuckhoe.com.vn"
+        }
+        (Language::En, TextKey::BannerProductionDelete) => {
+            "⚠ PRODUCTION — this PERMANENTLY DELETES LIVE medical records on hososuckhoe.com.vn"
+        }
+
+        (Language::Vi, TextKey::TipMode) => {
+            "Tạo hồ sơ mới, Cập nhật hoặc Xoá hồ sơ có sẵn (Cập nhật/Xoá cần cột medicalRecordId)."
+        }
+        (Language::En, TextKey::TipMode) => {
+            "Create new records, Update existing ones, or Delete existing ones (Update/Delete need a medicalRecordId column)."
+        }
+
+        (Language::Vi, TextKey::TipDelay) => {
+            "Số giây chờ giữa các dòng (0.2–10.0s). Tăng lên nếu máy chủ giới hạn tốc độ."
+        }
+        (Language::En, TextKey::TipDelay) => {
+            "Seconds to wait between rows (0.2–10.0s). Increase if the server rate-limits you."
+        }
+
+        (Language::Vi, TextKey::TipLimit) => {
+            "Chỉ xử lý tối đa số dòng này (0 = tất cả). Tiện cho lần chạy thử nhanh."
+        }
+        (Language::En, TextKey::TipLimit) => {
+            "Process at most this many rows (0 = all rows). Handy for a quick test run."
+        }
+
+        (Language::Vi, TextKey::TipDryRun) => {
+            "Khi bật, không gửi gì cả — chỉ dựng và ghi dữ liệu để kiểm tra."
+        }
+        (Language::En, TextKey::TipDryRun) => {
+            "When ticked, nothing is sent — payloads are built and written for inspection only."
+        }
+
+        (Language::Vi, TextKey::TipChooseExcel) => "Chọn file Excel cần tải lên.",
+        (Language::En, TextKey::TipChooseExcel) => "Choose the Excel file to upload.",
+
+        (Language::Vi, TextKey::TipValidate) => "Kiểm tra file ngoại tuyến — không gọi mạng.",
+        (Language::En, TextKey::TipValidate) => "Check the file offline — no network calls.",
+
+        (Language::Vi, TextKey::TipStop) => "Dừng sau dòng đang xử lý.",
+        (Language::En, TextKey::TipStop) => "Stop after the row currently being processed.",
+
+        (Language::Vi, TextKey::TipStartReady) => "Bắt đầu xử lý file đã chọn.",
+        (Language::En, TextKey::TipStartReady) => "Start processing the selected file.",
+
+        (Language::Vi, TextKey::TipStartBusy) => "Đang có một thao tác chạy.",
+        (Language::En, TextKey::TipStartBusy) => "An operation is already running.",
+
+        (Language::Vi, TextKey::TipStartNeedLogin) => "Đăng nhập trước để bật nút Bắt đầu.",
+        (Language::En, TextKey::TipStartNeedLogin) => "Sign in first to enable Start.",
+
+        (Language::Vi, TextKey::TipStartNeedFile) => "Chọn file Excel để bật nút Bắt đầu.",
+        (Language::En, TextKey::TipStartNeedFile) => "Choose an Excel file to enable Start.",
+
+        (Language::Vi, TextKey::TipStartNeedBoth) => {
+            "Đăng nhập và chọn file Excel để bật nút Bắt đầu."
+        }
+        (Language::En, TextKey::TipStartNeedBoth) => {
+            "Sign in and choose an Excel file to enable Start."
+        }
+
+        (Language::Vi, TextKey::TipStartNeedFacility) => {
+            "Chưa có Mã cơ sở y tế (CSYT). Hãy bấm 'Thử tải hồ sơ' hoặc đặt healthfacilitiesId trong mapping.yaml."
+        }
+        (Language::En, TextKey::TipStartNeedFacility) => {
+            "Missing Health Facility ID (CSYT). Click 'Retry Profile' or set healthfacilitiesId in mapping.yaml."
+        }
+
+        (Language::Vi, TextKey::InlineFacilityMissing) => {
+            "Chưa xác định được Mã cơ sở y tế (CSYT) từ hồ sơ đăng nhập hoặc mapping.yaml. Hãy bấm 'Thử tải hồ sơ' trên thanh trên cùng hoặc mở file mapping để bổ sung healthfacilitiesId."
+        }
+        (Language::En, TextKey::InlineFacilityMissing) => {
+            "Health Facility ID (CSYT) is missing from both your signed-in profile and mapping.yaml. Click 'Retry Profile' in the header or set healthfacilitiesId in mapping.yaml."
+        }
+
+        // Progress, counters, results table & filters
+        (Language::Vi, TextKey::ColRow) => "Hàng",
+        (Language::En, TextKey::ColRow) => "Row",
+
+        (Language::Vi, TextKey::ColIdentifier) => "Mã định danh",
+        (Language::En, TextKey::ColIdentifier) => "Identifier",
+
+        (Language::Vi, TextKey::ColStatus) => "Trạng thái",
+        (Language::En, TextKey::ColStatus) => "Status",
+
+        (Language::Vi, TextKey::ColPatientId) => "Mã BN",
+        (Language::En, TextKey::ColPatientId) => "PatientId",
+
+        (Language::Vi, TextKey::ColRecordId) => "Mã hồ sơ",
+        (Language::En, TextKey::ColRecordId) => "RecordId",
+
+        (Language::Vi, TextKey::ColMessage) => "Ghi chú",
+        (Language::En, TextKey::ColMessage) => "Message",
+
+        (Language::Vi, TextKey::CounterOk) => "thành công",
+        (Language::En, TextKey::CounterOk) => "ok",
+
+        (Language::Vi, TextKey::CounterSkipped) => "bỏ qua",
+        (Language::En, TextKey::CounterSkipped) => "skipped",
+
+        (Language::Vi, TextKey::CounterFailed) => "lỗi",
+        (Language::En, TextKey::CounterFailed) => "failed",
+
+        (Language::Vi, TextKey::CounterAborted) => "dừng",
+        (Language::En, TextKey::CounterAborted) => "aborted",
+
+        (Language::Vi, TextKey::CounterValid) => "hợp lệ",
+        (Language::En, TextKey::CounterValid) => "valid",
+
+        (Language::Vi, TextKey::CounterWarns) => "cảnh báo",
+        (Language::En, TextKey::CounterWarns) => "warnings",
+
+        (Language::Vi, TextKey::CounterInvalid) => "không hợp lệ",
+        (Language::En, TextKey::CounterInvalid) => "invalid",
+
+        (Language::Vi, TextKey::PhFilter) => "Lọc dòng…",
+        (Language::En, TextKey::PhFilter) => "Filter rows…",
+
+        (Language::Vi, TextKey::ChkProblemsOnly) => "Chỉ dòng có vấn đề",
+        (Language::En, TextKey::ChkProblemsOnly) => "Problems only",
+
+        (Language::Vi, TextKey::FilterAllStatuses) => "Tất cả trạng thái",
+        (Language::En, TextKey::FilterAllStatuses) => "All statuses",
+
+        (Language::Vi, TextKey::TipStatusFilter) => "Chỉ hiện các dòng có trạng thái này.",
+        (Language::En, TextKey::TipStatusFilter) => "Show only rows with this status.",
+
+        (Language::Vi, TextKey::BtnClearLog) => "Xoá nhật ký",
+        (Language::En, TextKey::BtnClearLog) => "Clear log",
+
+        (Language::Vi, TextKey::LogPlaceholder) => "Nhật ký chạy…",
+        (Language::En, TextKey::LogPlaceholder) => "Engine log…",
+
+        (Language::Vi, TextKey::EmptyResults) => "Chọn file Excel rồi Kiểm tra, hoặc Chạy thử.",
+        (Language::En, TextKey::EmptyResults) => {
+            "Choose an Excel file and Validate, or Start a dry-run."
+        }
+
+        (Language::Vi, TextKey::BtnExportCsv) => "Xuất CSV…",
+        (Language::En, TextKey::BtnExportCsv) => "Export CSV…",
+
+        (Language::Vi, TextKey::BtnOpenResults) => "Mở bảng kết quả",
+        (Language::En, TextKey::BtnOpenResults) => "Open results spreadsheet",
+
+        (Language::Vi, TextKey::BtnOpenReport) => "Mở thư mục báo cáo",
+        (Language::En, TextKey::BtnOpenReport) => "Open report folder",
+
+        (Language::Vi, TextKey::CtxCopyCell) => "Sao chép ô",
+        (Language::En, TextKey::CtxCopyCell) => "Copy cell",
+
+        (Language::Vi, TextKey::CtxCopyRow) => "Sao chép dòng",
+        (Language::En, TextKey::CtxCopyRow) => "Copy row",
+
+        (Language::Vi, TextKey::CtxCopyAll) => "Sao chép tất cả đang hiện",
+        (Language::En, TextKey::CtxCopyAll) => "Copy all visible",
+
+        (Language::Vi, TextKey::ValStatusInvalid) => "Không hợp lệ",
+        (Language::En, TextKey::ValStatusInvalid) => "INVALID",
+
+        (Language::Vi, TextKey::ValStatusWarning) => "Cảnh báo",
+        (Language::En, TextKey::ValStatusWarning) => "WARNING",
+
+        (Language::Vi, TextKey::MsgNoIssues) => "Không có lỗi.",
+        (Language::En, TextKey::MsgNoIssues) => "No issues found.",
+
+        (Language::Vi, TextKey::LblAbortedToken) => "Đã dừng — token hết hạn.",
+        (Language::En, TextKey::LblAbortedToken) => "Aborted — token expired.",
+
+        (Language::Vi, TextKey::LblAbortedServer) => "Đã dừng — lỗi máy chủ.",
+        (Language::En, TextKey::LblAbortedServer) => "Aborted — server error.",
+
+        (Language::Vi, TextKey::LblCancelled) => "Đã hủy.",
+        (Language::En, TextKey::LblCancelled) => "Cancelled.",
+
+        (Language::Vi, TextKey::LblError) => "Lỗi.",
+        (Language::En, TextKey::LblError) => "Error.",
+
+        (Language::Vi, TextKey::MsgTokenExpiredAbort) => {
+            "Token đăng nhập đã hết hạn. Hãy bấm 'Đăng nhập' / 'Đổi tài khoản', sau đó nhấn Bắt đầu lại — các hàng đã gửi sẽ được tự động bỏ qua."
+        }
+        (Language::En, TextKey::MsgTokenExpiredAbort) => {
+            "Your login token expired. Sign in again, then press Start — already-sent rows will be skipped automatically."
+        }
+
+        (Language::Vi, TextKey::MsgRateLimitedAbort) => {
+            "Máy chủ đang bận hoặc tạm thời không thể kết nối. Chờ vài phút và nhấn Bắt đầu lại — các hàng đã gửi sẽ được tự động bỏ qua."
+        }
+        (Language::En, TextKey::MsgRateLimitedAbort) => {
+            "The server is busy or temporarily unreachable. Wait a few minutes and press Start again — already-sent rows will be skipped automatically."
+        }
+
+        (Language::Vi, TextKey::MsgRunCancelled) => "Đã hủy chạy.",
+        (Language::En, TextKey::MsgRunCancelled) => "Run cancelled.",
+
+        (Language::Vi, TextKey::LogTokenLow) => {
+            "⚠ Token đăng nhập sắp hết hạn — đăng nhập lại nếu lô dữ liệu lớn."
+        }
+        (Language::En, TextKey::LogTokenLow) => {
+            "⚠ Login token expires soon — sign in again if your batch is large."
+        }
+
+        (Language::Vi, TextKey::LogTokenExpired) => {
+            "⛔ Token đăng nhập đã hết hạn — vui lòng đăng nhập lại."
+        }
+        (Language::En, TextKey::LogTokenExpired) => {
+            "⛔ Login token expired — please sign in again."
+        }
+
+        // Maintenance, updates & close guard
+        (Language::Vi, TextKey::DlgPurgeTitle) => "Xoá báo cáo cũ",
+        (Language::En, TextKey::DlgPurgeTitle) => "Purge old reports",
+
+        (Language::Vi, TextKey::MsgPurgeNone) => "Không có thư mục báo cáo nào cần xoá.",
+        (Language::En, TextKey::MsgPurgeNone) => "No old report folders found to purge.",
+
+        (Language::Vi, TextKey::MsgPurgeDone) => "Đã xoá thư mục báo cáo cũ.",
+        (Language::En, TextKey::MsgPurgeDone) => "Deleted old report folder(s).",
+
+        (Language::Vi, TextKey::MsgAutoPurgeDone) => "Đã xoá thư mục báo cáo cũ khi khởi động.",
+        (Language::En, TextKey::MsgAutoPurgeDone) => "Removed old report folder(s) on launch.",
+
+        (Language::Vi, TextKey::DlgStillStopping) => "Đang dừng thao tác",
+        (Language::En, TextKey::DlgStillStopping) => "Operation still stopping",
+
+        (Language::Vi, TextKey::MsgStillStopping) => "Thao tác đang dừng — vui lòng chờ một lát.",
+        (Language::En, TextKey::MsgStillStopping) => {
+            "An operation is still stopping — please wait a moment."
+        }
+
+        (Language::Vi, TextKey::DlgTemplateError) => "Lỗi tạo mẫu",
+        (Language::En, TextKey::DlgTemplateError) => "Template error",
+
+        (Language::Vi, TextKey::DlgTemplateCreated) => "Đã tạo mẫu Excel",
+        (Language::En, TextKey::DlgTemplateCreated) => "Excel template created",
+
+        (Language::Vi, TextKey::DlgValidation) => "Kiểm tra",
+        (Language::En, TextKey::DlgValidation) => "Validation",
+
+        (Language::Vi, TextKey::DlgMappingError) => "Lỗi mapping",
+        (Language::En, TextKey::DlgMappingError) => "Mapping error",
+
+        (Language::Vi, TextKey::DlgRunFailed) => "Chạy thất bại",
+        (Language::En, TextKey::DlgRunFailed) => "Run failed",
+
+        (Language::Vi, TextKey::MsgUpdateNeedsRecordId) => {
+            "Chế độ cập nhật cần cột medicalRecordId (required: true) trong mapping.update.yaml."
+        }
+        (Language::En, TextKey::MsgUpdateNeedsRecordId) => {
+            "Update mode requires a medicalRecordId column (required: true) in mapping.update.yaml."
+        }
+
+        (Language::Vi, TextKey::MsgDeleteNeedsRecordId) => {
+            "Chế độ xoá cần cột medicalRecordId (required: true) trong mapping.update.yaml."
+        }
+        (Language::En, TextKey::MsgDeleteNeedsRecordId) => {
+            "Delete mode requires a medicalRecordId column (required: true) in mapping.update.yaml."
+        }
+
+        (Language::Vi, TextKey::UpdateLink) => "Tải về",
+        (Language::En, TextKey::UpdateLink) => "Download",
+
+        (Language::Vi, TextKey::UpdateDownloadInstall) => "Tải về & Cài đặt",
+        (Language::En, TextKey::UpdateDownloadInstall) => "Download & Install",
+
+        (Language::Vi, TextKey::UpdateDownloaded) => "Đã tải và xác minh xong bản cập nhật.",
+        (Language::En, TextKey::UpdateDownloaded) => "Update downloaded and verified.",
+
+        (Language::Vi, TextKey::UpdateVerifyFailed) => {
+            "Bản cập nhật tải về không xác minh được — hãy thử lại hoặc tải thủ công."
+        }
+        (Language::En, TextKey::UpdateVerifyFailed) => {
+            "The downloaded update failed verification — try again, or download manually."
+        }
+
+        (Language::Vi, TextKey::UpdateDownloadFailed) => {
+            "Không tải được bản cập nhật — hãy thử lại hoặc tải thủ công."
+        }
+        (Language::En, TextKey::UpdateDownloadFailed) => {
+            "Couldn't download the update — try again, or download manually."
+        }
+
+        (Language::Vi, TextKey::UpdateOpenInBrowser) => "Mở trong trình duyệt",
+        (Language::En, TextKey::UpdateOpenInBrowser) => "Open in browser",
+
+        (Language::Vi, TextKey::UpdateCancel) => "Hủy tải",
+        (Language::En, TextKey::UpdateCancel) => "Cancel download",
+
+        (Language::Vi, TextKey::UpdateInstallWinTitle) => "Cài đặt bản cập nhật",
+        (Language::En, TextKey::UpdateInstallWinTitle) => "Install update",
+
+        (Language::Vi, TextKey::UpdateInstallWinConfirm) => {
+            "Trình cài đặt sẽ mở và ứng dụng này sẽ đóng để hoàn tất cập nhật.\n\nTiếp tục?"
+        }
+        (Language::En, TextKey::UpdateInstallWinConfirm) => {
+            "The installer will open and this app will close to finish updating.\n\nContinue?"
+        }
+
+        (Language::Vi, TextKey::UpdateInstallMacHint) => {
+            "Kéo HSSK Tools vào thư mục Applications để thay bản cũ, rồi mở lại ứng dụng."
+        }
+        (Language::En, TextKey::UpdateInstallMacHint) => {
+            "Drag HSSK Tools onto Applications to replace the old version, then reopen it."
+        }
+
+        // Dialogs
+        (Language::Vi, TextKey::DlgConfirmPushTitle) => "Xác nhận đẩy dữ liệu THẬT",
+        (Language::En, TextKey::DlgConfirmPushTitle) => "Confirm PRODUCTION push",
+
+        (Language::Vi, TextKey::MsgConfirmPushCreate) => {
+            "Thao tác này sẽ TẠO hồ sơ y tế THẬT trên hososuckhoe.com.vn.\n\nTiếp tục?"
+        }
+        (Language::En, TextKey::MsgConfirmPushCreate) => {
+            "This will CREATE LIVE medical records on hososuckhoe.com.vn.\n\nProceed?"
+        }
+
+        (Language::Vi, TextKey::MsgConfirmPushUpdate) => {
+            "Thao tác này sẽ CẬP NHẬT hồ sơ y tế THẬT trên hososuckhoe.com.vn.\n\nTiếp tục?"
+        }
+        (Language::En, TextKey::MsgConfirmPushUpdate) => {
+            "This will UPDATE LIVE medical records on hososuckhoe.com.vn.\n\nProceed?"
+        }
+
+        (Language::Vi, TextKey::MsgConfirmPushDelete) => {
+            "Thao tác này sẽ XOÁ VĨNH VIỄN hồ sơ y tế trên hososuckhoe.com.vn.\n\nTiếp tục?"
+        }
+        (Language::En, TextKey::MsgConfirmPushDelete) => {
+            "This will PERMANENTLY DELETE medical records on hososuckhoe.com.vn.\n\nProceed?"
+        }
+
+        (Language::Vi, TextKey::MsgNotValidatedWarn) => "⚠ File này chưa được kiểm tra.\n\n",
+        (Language::En, TextKey::MsgNotValidatedWarn) => {
+            "⚠ This file has not been validated yet.\n\n"
+        }
+
+        (Language::Vi, TextKey::BtnConfirmPush) => "Xác nhận",
+        (Language::En, TextKey::BtnConfirmPush) => "Confirm",
+
+        (Language::Vi, TextKey::BtnCancel) => "Hủy",
+        (Language::En, TextKey::BtnCancel) => "Cancel",
+
+        (Language::Vi, TextKey::BtnOk) => "OK",
+        (Language::En, TextKey::BtnOk) => "OK",
+
+        (Language::Vi, TextKey::BtnApply) => "Áp dụng",
+        (Language::En, TextKey::BtnApply) => "Apply",
+
+        (Language::Vi, TextKey::BtnClose) => "Đóng",
+        (Language::En, TextKey::BtnClose) => "Close",
+
+        (Language::Vi, TextKey::BtnYes) => "Có",
+        (Language::En, TextKey::BtnYes) => "Yes",
+
+        (Language::Vi, TextKey::BtnNo) => "Không",
+        (Language::En, TextKey::BtnNo) => "No",
+
+        (Language::Vi, TextKey::DlgPrefsTitle) => "Cài đặt",
+        (Language::En, TextKey::DlgPrefsTitle) => "Preferences",
+
+        (Language::Vi, TextKey::TabGeneral) => "Chung",
+        (Language::En, TextKey::TabGeneral) => "General",
+
+        (Language::Vi, TextKey::TabRecordDefaults) => "Cài đặt hồ sơ",
+        (Language::En, TextKey::TabRecordDefaults) => "Record defaults",
+
+        (Language::Vi, TextKey::GrpRunDefaults) => "Cài đặt chạy mặc định (nạp khi khởi động)",
+        (Language::En, TextKey::GrpRunDefaults) => "Default run settings (loaded at startup)",
+
+        (Language::Vi, TextKey::GrpAppSettings) => "Ứng dụng",
+        (Language::En, TextKey::GrpAppSettings) => "Application",
+
+        (Language::Vi, TextKey::LblDelayRows) => "Độ trễ giữa các hàng (s):",
+        (Language::En, TextKey::LblDelayRows) => "Delay between rows (s):",
+
+        (Language::Vi, TextKey::LblRowLimit) => "Giới hạn hàng (0 = tất cả):",
+        (Language::En, TextKey::LblRowLimit) => "Row limit (0 = all):",
+
+        (Language::Vi, TextKey::ChkDryRunDefault) => "Chạy thử mặc định (không gửi)",
+        (Language::En, TextKey::ChkDryRunDefault) => "Dry-run by default (don't send)",
+
+        (Language::Vi, TextKey::ChkCheckUpdates) => "Kiểm tra phiên bản mới khi khởi động",
+        (Language::En, TextKey::ChkCheckUpdates) => "Check for new versions at startup",
+
+        (Language::Vi, TextKey::TipCheckUpdates) => {
+            "Âm thầm hỏi GitHub về bản phát hành mới nhất mỗi lần mở. Tải về và cài đặt luôn cần bạn bấm để bắt đầu."
+        }
+        (Language::En, TextKey::TipCheckUpdates) => {
+            "Quietly checks GitHub for the latest release once per launch. Downloading and installing always needs your click."
+        }
+
+        (Language::Vi, TextKey::ChkAutoPurge) => {
+            "Xoá báo cáo cũ hơn thời hạn lưu trữ khi khởi động"
+        }
+        (Language::En, TextKey::ChkAutoPurge) => {
+            "Delete reports older than the retention window on launch"
+        }
+
+        (Language::Vi, TextKey::TipAutoPurge) => {
+            "Khi bật, mỗi lần khởi động sẽ xoá vĩnh viễn các thư mục báo cáo cũ hơn thời hạn lưu trữ (mặc định 90 ngày). Mặc định tắt."
+        }
+        (Language::En, TextKey::TipAutoPurge) => {
+            "When on, each launch permanently deletes run-report folders older than the retention window (default 90 days). Off by default."
+        }
+
+        (Language::Vi, TextKey::DlgAutoPurgeEnableTitle) => "Bật tự động dọn dẹp?",
+        (Language::En, TextKey::DlgAutoPurgeEnableTitle) => "Enable automatic cleanup?",
+
+        (Language::Vi, TextKey::LblLanguage) => "Ngôn ngữ:",
+        (Language::En, TextKey::LblLanguage) => "Language:",
+
+        (Language::Vi, TextKey::TipLanguage) => {
+            "Đổi ngôn ngữ giao diện ngay khi bấm Áp dụng hoặc OK."
+        }
+        (Language::En, TextKey::TipLanguage) => {
+            "Changes the interface language immediately when you press Apply or OK."
+        }
+
+        (Language::Vi, TextKey::NoteRecordDefaults) => {
+            "Các giá trị này được gán vào mỗi hồ sơ tải lên khi cột Excel tương ứng bị trống hoặc thiếu. Giá trị từng hàng trong Excel luôn được ưu tiên."
+        }
+        (Language::En, TextKey::NoteRecordDefaults) => {
+            "These values are stamped on every uploaded record when the matching Excel column is blank or absent. Per-row Excel values always take precedence."
+        }
+
+        (Language::Vi, TextKey::GrpRecordDefaults) => "Giá trị mặc định của hồ sơ",
+        (Language::En, TextKey::GrpRecordDefaults) => "medicalRecordInfo defaults",
+
+        (Language::Vi, TextKey::TipFacilityLocked) => {
+            "Gắn theo tài khoản đang đăng nhập — không thể sửa tại đây."
+        }
+        (Language::En, TextKey::TipFacilityLocked) => {
+            "Locked to the logged-in account — it cannot be edited here."
+        }
+
+        (Language::Vi, TextKey::PhNotLoggedIn) => "(chưa đăng nhập)",
+        (Language::En, TextKey::PhNotLoggedIn) => "(not logged in)",
+
+        (Language::Vi, TextKey::BtnRestoreRunDefaults) => "Khôi phục cài đặt chạy",
+        (Language::En, TextKey::BtnRestoreRunDefaults) => "Reset run settings",
+
+        (Language::Vi, TextKey::BtnRestoreRecordDefaults) => "Khôi phục cài đặt hồ sơ",
+        (Language::En, TextKey::BtnRestoreRecordDefaults) => "Reset record defaults",
+
+        (Language::Vi, TextKey::MsgPrefsApplied) => "Đã lưu cài đặt.",
+        (Language::En, TextKey::MsgPrefsApplied) => "Settings saved.",
+
+        (Language::Vi, TextKey::DlgDiscardTitle) => "Thay đổi chưa lưu",
+        (Language::En, TextKey::DlgDiscardTitle) => "Unsaved changes",
+
+        (Language::Vi, TextKey::MsgDiscardChanges) => {
+            "Bạn có thay đổi chưa lưu trong Cài đặt.\nBỏ các thay đổi này?"
+        }
+        (Language::En, TextKey::MsgDiscardChanges) => {
+            "You have unsaved changes in Settings.\nDiscard them?"
+        }
+
+        (Language::Vi, TextKey::BtnDiscard) => "Bỏ thay đổi",
+        (Language::En, TextKey::BtnDiscard) => "Discard changes",
+
+        (Language::Vi, TextKey::BtnKeepEditing) => "Tiếp tục chỉnh sửa",
+        (Language::En, TextKey::BtnKeepEditing) => "Keep editing",
+
+        (Language::Vi, TextKey::GuideTitle) => "HSSK Tools — Hướng dẫn sử dụng",
+        (Language::En, TextKey::GuideTitle) => "HSSK Tools — User Guide",
+
+        (Language::Vi, TextKey::LegalInfoTitle) => "HSSK Tools — Pháp lý & Bảo mật",
+        (Language::En, TextKey::LegalInfoTitle) => "HSSK Tools — Legal & Security",
+
+        (Language::Vi, TextKey::TabTerms) => "Điều khoản sử dụng",
+        (Language::En, TextKey::TabTerms) => "Terms of Use",
+
+        (Language::Vi, TextKey::TabPrivacy) => "Chính sách bảo mật",
+        (Language::En, TextKey::TabPrivacy) => "Privacy Policy",
+
+        (Language::Vi, TextKey::TabSecurity) => "Bảo mật",
+        (Language::En, TextKey::TabSecurity) => "Security",
+
+        (Language::Vi, TextKey::SponsorTitle) => "Ủng hộ HSSK Tools",
+        (Language::En, TextKey::SponsorTitle) => "Support HSSK Tools",
+
+        (Language::Vi, TextKey::SponsorIntro) => {
+            "Nếu HSSK Tools giúp ích cho bạn, một chút ủng hộ sẽ giúp duy trì và phát triển ứng dụng miễn phí."
+        }
+        (Language::En, TextKey::SponsorIntro) => {
+            "If HSSK Tools saves you time, a small donation keeps it maintained and free."
+        }
+
+        (Language::Vi, TextKey::SponsorMomoCaption) => "Ví MoMo",
+        (Language::En, TextKey::SponsorMomoCaption) => "MoMo wallet",
+
+        (Language::Vi, TextKey::SponsorMomoDetails) => "(quét mã QR bằng ứng dụng MoMo)",
+        (Language::En, TextKey::SponsorMomoDetails) => "(scan QR with the MoMo app)",
+
+        (Language::Vi, TextKey::SponsorThanks) => "Cảm ơn bạn đã ủng hộ!",
+        (Language::En, TextKey::SponsorThanks) => "Thank you for your support!",
+
+        (Language::Vi, TextKey::DlgSupportTitle) => "Xuất gói hỗ trợ",
+        (Language::En, TextKey::DlgSupportTitle) => "Export support bundle",
+
+        (Language::Vi, TextKey::MsgSupportIntro) => {
+            "Tạo tệp zip gồm nhật ký ứng dụng (đã che bí mật), cấu hình ánh xạ và thông tin phiên bản để gửi cho bộ phận hỗ trợ. Mã đăng nhập và hồ sơ đã lưu sẽ không bao giờ được đưa vào."
+        }
+        (Language::En, TextKey::MsgSupportIntro) => {
+            "Creates a zip with redacted app logs, your mapping, and version info to send to support. Your saved login token and profile are never included."
+        }
+
+        (Language::Vi, TextKey::ChkSupportEvents) => {
+            "Kèm nhật ký sự kiện của lần chạy gần nhất (có thể chứa mã bệnh nhân)"
+        }
+        (Language::En, TextKey::ChkSupportEvents) => {
+            "Include latest run's event log (may contain patient identifiers)"
+        }
+
+        (Language::Vi, TextKey::BtnExportSupport) => "Lưu gói hỗ trợ…",
+        (Language::En, TextKey::BtnExportSupport) => "Save Support Bundle…",
+
+        (Language::Vi, TextKey::AboutTitle) => "Về HSSK Tools",
+        (Language::En, TextKey::AboutTitle) => "About HSSK Tools",
+
+        (Language::Vi, TextKey::AboutDescription) => {
+            "Đẩy hàng loạt dữ liệu khám sức khoẻ từ Excel lên cổng Hồ sơ sức khoẻ quốc gia."
+        }
+        (Language::En, TextKey::AboutDescription) => {
+            "Bulk-pushes health-checkup records from Excel into the national HSSK portal."
+        }
+
+        (Language::Vi, TextKey::AboutOpenPortal) => "Mở hososuckhoe.com.vn",
+        (Language::En, TextKey::AboutOpenPortal) => "Open hososuckhoe.com.vn",
+    }
+}
+
+/// Translated label for a `defaults.medicalRecordInfo` key (falling back to the raw key).
+pub fn record_field_label(key: &str, lang: Language) -> String {
+    let translated = match (lang, key) {
+        (Language::Vi, "normal_desc_value") => Some("Mô tả bình thường"),
+        (Language::En, "normal_desc_value") => Some("Normal description"),
+        (Language::Vi, "doctorName") => Some("Bác sĩ (mặc định)"),
+        (Language::En, "doctorName") => Some("Doctor (default)"),
+        (Language::Vi, "healthfacilitiesId") => Some("Mã cơ sở y tế"),
+        (Language::En, "healthfacilitiesId") => Some("Health facility ID"),
+        (Language::Vi, "typeOfExamination") => Some("Mã hình thức khám"),
+        (Language::En, "typeOfExamination") => Some("Examination type code"),
+        (Language::Vi, "reasonCode") => Some("Mã đối tượng khám"),
+        (Language::En, "reasonCode") => Some("Examinee category code"),
+        (Language::Vi, "reasonsMedicalexamination") => Some("Lý do khám"),
+        (Language::En, "reasonsMedicalexamination") => Some("Reason for examination"),
+        (Language::Vi, "symptoms") => Some("Bệnh sử mặc định"),
+        (Language::En, "symptoms") => Some("Default medical history"),
+        (Language::Vi, "treatmentDayNumber") => Some("Số ngày điều trị"),
+        (Language::En, "treatmentDayNumber") => Some("Treatment days"),
+        (Language::Vi, "diagnosesDischarge") => Some("Kết luận mặc định"),
+        (Language::En, "diagnosesDischarge") => Some("Default conclusion"),
+        (Language::Vi, "diagnosesDischargeList") => {
+            Some("Danh sách bệnh kèm (cách nhau bởi dấu phẩy)")
+        }
+        (Language::En, "diagnosesDischargeList") => Some("Comorbidities list (comma-separated)"),
+        (Language::Vi, "noteDisease") => Some("Bệnh theo dõi mặc định"),
+        (Language::En, "noteDisease") => Some("Default monitored condition"),
+        (Language::Vi, "treatmentDirection") => Some("Tư vấn điều trị mặc định"),
+        (Language::En, "treatmentDirection") => Some("Default treatment advice"),
+        (Language::Vi, "treatmentResultId") => Some("Mã kết quả khám"),
+        (Language::En, "treatmentResultId") => Some("Examination result code"),
+        (Language::Vi, "dischargeStatusId") => Some("Mã tình trạng ra viện"),
+        (Language::En, "dischargeStatusId") => Some("Discharge status code"),
+        _ => None,
+    };
+    translated
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| key.to_string())
+}
+
+/// Format dynamic progress status line (`Starting…` / `Row X of Y  ~Xm Ys left` / `All X rows processed`).
+pub fn format_progress_status(
+    lang: Language,
+    done: usize,
+    total: usize,
+    elapsed_secs: f64,
+) -> String {
+    if done == 0 {
+        return match lang {
+            Language::Vi => format!("Đang bắt đầu… ({total} hàng)"),
+            Language::En => format!("Starting… ({total} rows)"),
+        };
+    }
+    if done >= total {
+        return match lang {
+            Language::Vi => format!("Đã xử lý {total} hàng"),
+            Language::En => format!("All {total} rows processed"),
+        };
+    }
+    if elapsed_secs > 0.0 {
+        let rem = ((elapsed_secs / done as f64) * (total - done) as f64).max(0.0) as u64;
+        let eta = if rem >= 60 {
+            let m = rem / 60;
+            let s = rem % 60;
+            match lang {
+                Language::Vi => format!("còn ~{m}m {s}s"),
+                Language::En => format!("~{m}m {s}s left"),
+            }
+        } else {
+            match lang {
+                Language::Vi => format!("còn ~{rem}s"),
+                Language::En => format!("~{rem}s left"),
+            }
+        };
+        match lang {
+            Language::Vi => format!("Hàng {done}/{total}  {eta}"),
+            Language::En => format!("Row {done} of {total}  {eta}"),
+        }
+    } else {
+        match lang {
+            Language::Vi => format!("Hàng {done}/{total}"),
+            Language::En => format!("Row {done} of {total}"),
         }
     }
 }
@@ -736,66 +1914,7 @@ mod tests {
 
     #[test]
     fn all_text_keys_non_empty_in_vi_and_en() {
-        let keys = [
-            TextKey::AppTitle,
-            TextKey::AppSubtitle,
-            TextKey::LangSwitchLabel,
-            TextKey::TermsTitle,
-            TextKey::TermsSubtitle,
-            TextKey::TermsTabResponsibility,
-            TextKey::TermsTabPrivacy,
-            TextKey::TermsTabSecurity,
-            TextKey::TermsBodyResponsibility,
-            TextKey::TermsBodyPrivacy,
-            TextKey::TermsBodySecurity,
-            TextKey::TermsAccept,
-            TextKey::TermsDecline,
-            TextKey::LoginTitle,
-            TextKey::LoginSubtitle,
-            TextKey::StepCredentials,
-            TextKey::StepOtp,
-            TextKey::UsernameLabel,
-            TextKey::UsernamePlaceholder,
-            TextKey::PasswordLabel,
-            TextKey::PasswordPlaceholder,
-            TextKey::SignInCta,
-            TextKey::SigningInCta,
-            TextKey::OtpTitle,
-            TextKey::OtpSentHintPrefix,
-            TextKey::OtpLabel,
-            TextKey::OtpPlaceholder,
-            TextKey::OtpHint,
-            TextKey::VerifyOtpCta,
-            TextKey::VerifyingOtpCta,
-            TextKey::BackCta,
-            TextKey::ResendOtpCta,
-            TextKey::ContinueOfflineCta,
-            TextKey::CancelSwitchCta,
-            TextKey::AuthErrTitle,
-            TextKey::StepperPickFile,
-            TextKey::StepperValidate,
-            TextKey::StepperRun,
-            TextKey::SessionOnline,
-            TextKey::SessionOffline,
-            TextKey::SessionExpiring,
-            TextKey::SessionExpired,
-            TextKey::ProfileUnavailableBadge,
-            TextKey::RetryProfileCta,
-            TextKey::SwitchAccountCta,
-            TextKey::SignOutCta,
-            TextKey::SignInHeaderCta,
-            TextKey::DryRunSafetyPill,
-            TextKey::WorkspaceHeroTitle,
-            TextKey::WorkspaceHeroBody,
-            TextKey::WorkspaceSafetyNoteTitle,
-            TextKey::WorkspaceSafetyNoteBody,
-            TextKey::OfflineToolsCardTitle,
-            TextKey::OfflineToolsCardBody,
-            TextKey::PhaseStatusTitle,
-            TextKey::PhaseStatusBody,
-        ];
-
-        for key in keys {
+        for &key in ALL_TEXT_KEYS {
             assert!(
                 !tr(Language::Vi, key).trim().is_empty(),
                 "missing VI for {key:?}"

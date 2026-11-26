@@ -1,3 +1,7 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod assets;
+mod dialogs;
 mod i18n;
 mod theme;
 mod views;
@@ -6,20 +10,106 @@ use std::sync::{Arc, Mutex};
 
 use gpui_kit::component::Root;
 use gpui_kit::{
-    AppContext as _, Bounds, Context, Entity, IntoElement, ParentElement as _, Point, Render, Size,
-    Styled as _, Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions, div, px,
+    App, AppContext as _, Bounds, Context, Entity, InteractiveElement as _, IntoElement,
+    KeyBinding, Menu, MenuItem, ParentElement as _, Point, Render, Size, Styled as _, Subscription,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, div, px,
 };
 use hssk_core::auth::{TokenStore, clear_profile, load_profile};
 use hssk_core::config::Settings;
 use hssk_core::lock::SingleInstanceLock;
 use hssk_core::logging::init_logging;
-use hssk_core::ui_settings::UiSettings;
+use hssk_core::ui_settings::{Language, UiSettings};
 
+use crate::i18n::{TextKey, tr};
 use crate::theme::sync_and_apply_hssk_theme;
 use crate::views::{
     LoginEvent, LoginMode, LoginView, TermsEvent, TermsView, WorkspaceEvent, WorkspaceSession,
     WorkspaceShellView,
 };
+
+gpui_kit::actions!(
+    hssk,
+    [
+        ChooseExcel,
+        OpenPreferences,
+        ValidateFile,
+        StartRun,
+        StopRun,
+        CopySelection,
+        OpenReportsRoot,
+        PurgeOldReports,
+        OpenUserGuide,
+        ExportSupportBundle,
+        OpenTerms,
+        OpenPrivacy,
+        OpenSecurity,
+        OpenSponsor,
+        OpenAbout,
+        QuitApp,
+    ]
+);
+
+fn bind_app_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("secondary-o", ChooseExcel, Some("HsskWorkspace")),
+        KeyBinding::new("secondary-,", OpenPreferences, Some("HsskWorkspace")),
+        KeyBinding::new("secondary-l", ValidateFile, Some("HsskWorkspace")),
+        KeyBinding::new("secondary-r", StartRun, Some("HsskWorkspace")),
+        KeyBinding::new("secondary-.", StopRun, Some("HsskWorkspace")),
+        KeyBinding::new("secondary-c", CopySelection, Some("HsskWorkspace")),
+        KeyBinding::new("secondary-q", QuitApp, None),
+    ]);
+}
+
+fn build_app_menus(lang: Language) -> Vec<Menu> {
+    vec![
+        Menu {
+            name: "HSSK Tools".into(),
+            disabled: false,
+            items: vec![
+                MenuItem::action(tr(lang, TextKey::MenuAbout), OpenAbout),
+                MenuItem::separator(),
+                MenuItem::action(tr(lang, TextKey::MenuPreferences), OpenPreferences),
+                MenuItem::separator(),
+                MenuItem::action(tr(lang, TextKey::MenuQuit), QuitApp),
+            ],
+        },
+        Menu {
+            name: tr(lang, TextKey::MenuFile).into(),
+            disabled: false,
+            items: vec![
+                MenuItem::action(tr(lang, TextKey::MenuOpenExcel), ChooseExcel),
+                MenuItem::separator(),
+                MenuItem::action(tr(lang, TextKey::MenuOpenReportsRoot), OpenReportsRoot),
+                MenuItem::action(tr(lang, TextKey::MenuPurgeReports), PurgeOldReports),
+            ],
+        },
+        Menu {
+            name: tr(lang, TextKey::MenuSettings).into(),
+            disabled: false,
+            items: vec![MenuItem::action(
+                tr(lang, TextKey::MenuPreferences),
+                OpenPreferences,
+            )],
+        },
+        Menu {
+            name: tr(lang, TextKey::MenuHelp).into(),
+            disabled: false,
+            items: vec![
+                MenuItem::action(tr(lang, TextKey::MenuUserGuide), OpenUserGuide),
+                MenuItem::action(tr(lang, TextKey::MenuSupportBundle), ExportSupportBundle),
+                MenuItem::separator(),
+                MenuItem::action(tr(lang, TextKey::MenuTerms), OpenTerms),
+                MenuItem::action(tr(lang, TextKey::MenuPrivacy), OpenPrivacy),
+                MenuItem::action(tr(lang, TextKey::MenuSecurity), OpenSecurity),
+                MenuItem::separator(),
+                MenuItem::action(tr(lang, TextKey::MenuSponsor), OpenSponsor),
+                MenuItem::separator(),
+                MenuItem::action(tr(lang, TextKey::MenuAbout), OpenAbout),
+            ],
+        },
+    ]
+}
 
 enum ActiveScreen {
     Terms(Entity<TermsView>),
@@ -77,7 +167,7 @@ impl AppRootView {
         }
     }
 
-    fn current_lang(&self) -> hssk_core::ui_settings::Language {
+    fn current_lang(&self) -> Language {
         self.ui_settings
             .lock()
             .map(|u| u.language)
@@ -90,6 +180,35 @@ impl AppRootView {
         {
             tracing::warn!(error = %err, "failed to save ui-settings.json");
         }
+    }
+
+    fn handle_close_guard(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let ActiveScreen::Workspace(ref ws) = self.screen {
+            if ws.read(cx).is_busy() {
+                ws.update(cx, |view, cx| {
+                    view.cancel_all_for_close(window, cx);
+                });
+                return false;
+            }
+            let ratio = ws.read(cx).splitter_ratio(cx);
+            ws.read(cx).persist_run_controls(cx);
+            if let Ok(mut ui) = self.ui_settings.lock() {
+                ui.splitter_ratio = ratio;
+            }
+        }
+
+        if let Ok(mut ui) = self.ui_settings.lock() {
+            if let WindowBounds::Windowed(bounds) = window.window_bounds() {
+                ui.window.width = f32::from(bounds.size.width);
+                ui.window.height = f32::from(bounds.size.height);
+                ui.window.x = Some(f32::from(bounds.origin.x));
+                ui.window.y = Some(f32::from(bounds.origin.y));
+            }
+            if ui.terms_accepted {
+                let _ = ui.save(&self.settings);
+            }
+        }
+        true
     }
 
     fn build_terms(
@@ -120,6 +239,7 @@ impl AppRootView {
                         ui.language = *new_lang;
                     }
                     this.save_ui_settings();
+                    cx.set_menus(build_app_menus(*new_lang));
                 }
             },
         );
@@ -179,7 +299,7 @@ impl AppRootView {
 
     fn build_login(
         mode: LoginMode,
-        lang: hssk_core::ui_settings::Language,
+        lang: Language,
         last_username: Option<&str>,
         settings: Settings,
         tokio_rt: Arc<tokio::runtime::Runtime>,
@@ -265,6 +385,7 @@ impl AppRootView {
                         ui.language = *new_lang;
                     }
                     this.save_ui_settings();
+                    cx.set_menus(build_app_menus(*new_lang));
                 }
             },
         );
@@ -281,7 +402,9 @@ impl AppRootView {
         cx: &mut Context<Self>,
     ) -> (ActiveScreen, Subscription) {
         let lang = ui_settings.lock().map(|u| u.language).unwrap_or_default();
-        let ws = cx.new(|cx| WorkspaceShellView::new(lang, settings, tokio_rt, session, cx));
+        let ws = cx.new(|cx| {
+            WorkspaceShellView::new(lang, settings, ui_settings, tokio_rt, session, window, cx)
+        });
         let sub = cx.subscribe_in(
             &ws,
             window,
@@ -361,6 +484,7 @@ impl AppRootView {
                         ui.language = *new_lang;
                     }
                     this.save_ui_settings();
+                    cx.set_menus(build_app_menus(*new_lang));
                 }
             },
         );
@@ -370,12 +494,20 @@ impl AppRootView {
 }
 
 impl Render for AppRootView {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        match &self.screen {
-            ActiveScreen::Terms(v) => div().size_full().child(v.clone()).into_any_element(),
-            ActiveScreen::Login(v) => div().size_full().child(v.clone()).into_any_element(),
-            ActiveScreen::Workspace(v) => div().size_full().child(v.clone()).into_any_element(),
-        }
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let child = match &self.screen {
+            ActiveScreen::Terms(v) => v.clone().into_any_element(),
+            ActiveScreen::Login(v) => v.clone().into_any_element(),
+            ActiveScreen::Workspace(v) => v.clone().into_any_element(),
+        };
+        div()
+            .size_full()
+            .on_action(cx.listener(|this, _: &QuitApp, window, cx| {
+                if this.handle_close_guard(window, cx) {
+                    cx.quit();
+                }
+            }))
+            .child(child)
     }
 }
 
@@ -385,23 +517,32 @@ fn main() {
         eprintln!("Warning: could not initialize logging: {err}");
     }
 
-    let _instance_lock = match settings
-        .gui_lock_file()
-        .ok()
-        .and_then(|p| SingleInstanceLock::try_acquire(&p).transpose())
-    {
-        Some(Ok(lock)) => Some(lock),
-        Some(Err(err)) => {
-            tracing::warn!(error = %err, "single-instance lock check failed; continuing");
+    let ui_settings_initial = UiSettings::load(&settings).unwrap_or_default();
+    let initial_lang = ui_settings_initial.language;
+
+    let _instance_lock = match settings.gui_lock_file() {
+        Ok(lock_path) => match SingleInstanceLock::try_acquire(&lock_path) {
+            Ok(Some(lock)) => Some(lock),
+            Ok(None) => {
+                let _ = rfd::MessageDialog::new()
+                    .set_level(rfd::MessageLevel::Warning)
+                    .set_title("HSSK Tools")
+                    .set_description(tr(initial_lang, TextKey::GuiAlreadyRunning))
+                    .set_buttons(rfd::MessageButtons::Ok)
+                    .show();
+                return;
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "single-instance lock check failed; continuing");
+                None
+            }
+        },
+        Err(err) => {
+            tracing::warn!(error = %err, "could not resolve gui lock path; continuing");
             None
-        }
-        None => {
-            eprintln!("HSSK Tools is already running.");
-            return;
         }
     };
 
-    let ui_settings_initial = UiSettings::load(&settings).unwrap_or_default();
     let initial_geom = ui_settings_initial.window;
     let ui_settings = Arc::new(Mutex::new(ui_settings_initial));
 
@@ -414,13 +555,15 @@ fn main() {
     );
 
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(assets::HsskAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
             sync_and_apply_hssk_theme(None, cx);
+            bind_app_keys(cx);
+            cx.set_menus(build_app_menus(initial_lang));
 
-            let width = px(initial_geom.width.max(900.0));
-            let height = px(initial_geom.height.max(620.0));
+            let width = px(initial_geom.width.max(960.0));
+            let height = px(initial_geom.height.max(660.0));
             let origin = match (initial_geom.x, initial_geom.y) {
                 (Some(x), Some(y)) => Point { x: px(x), y: px(y) },
                 _ => Point {
@@ -429,13 +572,14 @@ fn main() {
                 },
             };
 
+            let window_title = format!("HSSK Tools v{}", hssk_core::crate_version());
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin,
                     size: Size { width, height },
                 })),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("HSSK Tools".into()),
+                    title: Some(window_title.into()),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -449,26 +593,15 @@ fn main() {
                 cx.open_window(options, move |window, cx| {
                     sync_and_apply_hssk_theme(Some(window), cx);
 
-                    let settings_close = settings_for_win.clone();
-                    let ui_close = ui_for_win.clone();
-                    window.on_window_should_close(cx, move |window, _cx| {
-                        if let Ok(mut ui) = ui_close.lock() {
-                            if let WindowBounds::Windowed(bounds) = window.window_bounds() {
-                                ui.window.width = f32::from(bounds.size.width);
-                                ui.window.height = f32::from(bounds.size.height);
-                                ui.window.x = Some(f32::from(bounds.origin.x));
-                                ui.window.y = Some(f32::from(bounds.origin.y));
-                            }
-                            if ui.terms_accepted {
-                                let _ = ui.save(&settings_close);
-                            }
-                        }
-                        true
-                    });
-
                     let root_view = cx.new(|cx| {
                         AppRootView::new(settings_for_win, ui_for_win, rt_for_win, window, cx)
                     });
+
+                    let root_for_close = root_view.clone();
+                    window.on_window_should_close(cx, move |window, cx| {
+                        root_for_close.update(cx, |root, cx| root.handle_close_guard(window, cx))
+                    });
+
                     cx.new(|cx| Root::new(root_view, window, cx))
                 })?;
                 Ok::<_, anyhow::Error>(())

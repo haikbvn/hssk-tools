@@ -1,4 +1,5 @@
 pub mod login_view;
+pub mod results_panel;
 pub mod terms_view;
 pub mod workspace_shell;
 

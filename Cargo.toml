@@ -32,6 +32,7 @@ plist = "1"
 rand = "0.9"
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "stream", "charset", "http2", "system-proxy"] }
+rfd = "0.18"
 rpassword = "7"
 rust_xlsxwriter = "0.104"
 semver = "1"

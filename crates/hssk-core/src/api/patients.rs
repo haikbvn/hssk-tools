@@ -47,8 +47,8 @@ pub async fn search(
     client: &mut ApiClient,
     query: &str,
     search_spec: &SearchSpec,
-    on_raw: Option<&mut dyn FnMut(&Value)>,
-    on_drift: Option<&mut dyn FnMut(&str)>,
+    on_raw: Option<&mut (dyn FnMut(&Value) + Send)>,
+    on_drift: Option<&mut (dyn FnMut(&str) + Send)>,
 ) -> Result<Vec<Map<String, Value>>, HsskError> {
     let mut body = Map::new();
     for &field in SEARCH_FIELDS {
@@ -65,7 +65,8 @@ pub async fn search(
     if let Some(cb) = on_raw {
         cb(&data);
     }
-    Ok(find_patient_list(&data, on_drift))
+    let drift_cb: Option<&mut dyn FnMut(&str)> = on_drift.map(|cb| cb as &mut dyn FnMut(&str));
+    Ok(find_patient_list(&data, drift_cb))
 }
 
 fn value_matches_trimmed(val: &Value, q: &str) -> bool {
@@ -99,8 +100,8 @@ pub async fn resolve(
     client: &mut ApiClient,
     query: &str,
     search_spec: &SearchSpec,
-    on_raw: Option<&mut dyn FnMut(&Value)>,
-    on_drift: Option<&mut dyn FnMut(&str)>,
+    on_raw: Option<&mut (dyn FnMut(&Value) + Send)>,
+    on_drift: Option<&mut (dyn FnMut(&str) + Send)>,
 ) -> Result<ResolvedPatient, HsskError> {
     let candidates = search(client, query, search_spec, on_raw, on_drift).await?;
     let repr_q = format_py_repr_str(query);

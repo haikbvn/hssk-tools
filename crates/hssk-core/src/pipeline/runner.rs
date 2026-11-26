@@ -208,8 +208,8 @@ async fn prepare_create_row(
     row_index: usize,
     coerced: &RowResult,
     ctx: &CreatePrepCtx<'_>,
-    raw_logger: &mut dyn FnMut(&Value),
-    drift_logger: &mut dyn FnMut(&str, &str),
+    raw_logger: &mut (dyn FnMut(&Value) + Send),
+    drift_logger: &mut (dyn FnMut(&str, &str) + Send),
 ) -> Result<RowPrepResult, HsskError> {
     let identifier = coerced.identifier();
     let key = Ledger::make_key(identifier.as_deref(), coerced.exam_date().as_deref());
@@ -334,7 +334,7 @@ async fn prepare_update_row(
     opts: &RunOptions,
     payload_base: &Value,
     profile: Option<&ProfileData>,
-    drift_logger: &mut dyn FnMut(&str, &str),
+    drift_logger: &mut (dyn FnMut(&str, &str) + Send),
 ) -> Result<RowPrepResult, HsskError> {
     let identifier = coerced.identifier();
     let Some(medical_record_id) = coerced
@@ -421,7 +421,7 @@ async fn prepare_delete_row(
     client: &mut ApiClient,
     row_index: usize,
     coerced: &RowResult,
-    drift_logger: &mut dyn FnMut(&str, &str),
+    drift_logger: &mut (dyn FnMut(&str, &str) + Send),
 ) -> Result<RowPrepResult, HsskError> {
     let identifier = coerced.identifier();
     let Some(medical_record_id) = coerced
@@ -851,4 +851,19 @@ pub async fn run_delete(opts: RunOptions, callbacks: Callbacks) -> Result<RunSum
         )));
     }
     run_batch_locked(opts, callbacks, BatchMode::Delete).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runner_futures_are_send_for_tokio_spawn() {
+        fn assert_send_future<F: std::future::Future + Send>(_f: F) {}
+        let _check = |opts: RunOptions, cb: Callbacks| {
+            assert_send_future(run(opts.clone(), cb.clone()));
+            assert_send_future(run_update(opts.clone(), cb.clone()));
+            assert_send_future(run_delete(opts, cb));
+        };
+    }
 }
