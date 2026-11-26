@@ -603,13 +603,15 @@ impl PreferencesDialogView {
         }
     }
 
-    fn request_cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// Check whether canceling can close immediately; if dirty, surface the discard confirmation
+    /// banner and return `false`. Does not call `window.close_dialog(cx)` so `Dialog::on_cancel`
+    /// (which closes automatically when returning `true`) never double-closes.
+    fn can_close_on_cancel(&mut self, cx: &mut Context<Self>) -> bool {
         if self.is_dirty(cx) {
             self.pending_prompt = PendingPrompt::ConfirmDiscardChanges;
             cx.notify();
             false
         } else {
-            window.close_dialog(cx);
             true
         }
     }
@@ -1096,8 +1098,8 @@ pub fn open_preferences_dialog(
             .centered()
             .overlay_closable(false)
             .keyboard(true)
-            .on_cancel(move |_, window, cx| {
-                view_cancel_cb.update(cx, |v, cx| v.request_cancel(window, cx))
+            .on_cancel(move |_, _window, cx| {
+                view_cancel_cb.update(cx, |v, cx| v.can_close_on_cancel(cx))
             })
             .child(view.clone())
             .footer(
@@ -1128,9 +1130,11 @@ pub fn open_preferences_dialog(
                                         .secondary()
                                         .label(tr(lang, TextKey::BtnCancel))
                                         .on_click(move |_, window, cx| {
-                                            view_cancel_btn.update(cx, |v, cx| {
-                                                v.request_cancel(window, cx);
-                                            });
+                                            let can_close = view_cancel_btn
+                                                .update(cx, |v, cx| v.can_close_on_cancel(cx));
+                                            if can_close {
+                                                window.close_dialog(cx);
+                                            }
                                         }),
                                 )
                                 .child(

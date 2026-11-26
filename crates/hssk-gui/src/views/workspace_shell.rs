@@ -281,6 +281,12 @@ pub struct WorkspaceShellView {
 
 impl EventEmitter<WorkspaceEvent> for WorkspaceShellView {}
 
+impl Drop for WorkspaceShellView {
+    fn drop(&mut self) {
+        self.cancel_all_tokens();
+    }
+}
+
 impl Focusable for WorkspaceShellView {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.focus_handle.clone()
@@ -391,23 +397,24 @@ impl WorkspaceShellView {
         self.validate_cancel.is_some() || self.run_cancel.is_some()
     }
 
+    fn cancel_all_tokens(&self) {
+        for token in [
+            self.run_cancel.as_ref(),
+            self.validate_cancel.as_ref(),
+            self.download_cancel.as_ref(),
+            self.update_check_cancel.as_ref(),
+            self.profile_cancel.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            token.cancel();
+        }
+    }
+
     /// Cancel all active workers when the user attempts to close the window mid-run.
     pub fn cancel_all_for_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(ref token) = self.run_cancel {
-            token.cancel();
-        }
-        if let Some(ref token) = self.validate_cancel {
-            token.cancel();
-        }
-        if let Some(ref token) = self.download_cancel {
-            token.cancel();
-        }
-        if let Some(ref token) = self.update_check_cancel {
-            token.cancel();
-        }
-        if let Some(ref token) = self.profile_cancel {
-            token.cancel();
-        }
+        self.cancel_all_tokens();
         let lang = self.lang;
         let msg = tr(lang, TextKey::MsgStillStopping).to_string();
         self.error_banner = Some(NoticeMessage {
@@ -866,12 +873,24 @@ impl WorkspaceShellView {
 
     // ── Profile refresh (direct Tokio channel bridge) ────────────────────────
 
+    fn reload_mapping_facility(&mut self, cx: &mut Context<Self>) {
+        self.mapping_default_facility = extract_mapping_default_facility(&self.settings);
+        cx.notify();
+    }
+
     fn retry_profile(&mut self, cx: &mut Context<Self>) {
+        // Also reload mapping.yaml defaults so external edits to healthfacilitiesId take effect.
+        self.mapping_default_facility = extract_mapping_default_facility(&self.settings);
+
         let token_str = match &self.session {
             WorkspaceSession::Authenticated { token, .. } => token.token.clone(),
-            WorkspaceSession::Offline => return,
+            WorkspaceSession::Offline => {
+                cx.notify();
+                return;
+            }
         };
         if self.retrying_profile {
+            cx.notify();
             return;
         }
         self.retrying_profile = true;
@@ -2680,10 +2699,27 @@ impl WorkspaceShellView {
             })
             // Facility-ID preflight inline prompt (Decision 2)
             .when(show_facility_prompt, |this| {
-                this.child(Alert::warning(
-                    "ws-facility-missing-prompt",
-                    tr(lang, TextKey::InlineFacilityMissing),
-                ))
+                this.child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(div().flex_1().child(Alert::warning(
+                            "ws-facility-missing-prompt",
+                            tr(lang, TextKey::InlineFacilityMissing),
+                        )))
+                        .child(
+                            Button::new("ws-reload-mapping-facility")
+                                .secondary()
+                                .compact()
+                                .xsmall()
+                                .icon(IconName::RefreshCw)
+                                .label(tr(lang, TextKey::BtnReloadMapping))
+                                .on_click(cx.listener(|this, _, _window, cx| {
+                                    this.reload_mapping_facility(cx);
+                                })),
+                        ),
+                )
             })
             // High-contrast red PRODUCTION warning banner
             .when(is_live, |this| {

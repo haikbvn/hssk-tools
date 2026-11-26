@@ -648,8 +648,21 @@ impl TableDelegate for ResultsTableDelegate {
             let bg = pill_bg(theme, row.tone);
             let label = row.status_label(lang);
             return h_flex()
+                .id(("cell", row_ix * 16 + col_ix))
                 .size_full()
                 .items_center()
+                .on_mouse_down(
+                    gpui_kit::MouseButton::Right,
+                    cx.listener(move |table, _, _, _| {
+                        table.delegate_mut().last_clicked_col = col_ix;
+                    }),
+                )
+                .on_mouse_down(
+                    gpui_kit::MouseButton::Left,
+                    cx.listener(move |table, _, _, _| {
+                        table.delegate_mut().last_clicked_col = col_ix;
+                    }),
+                )
                 .child(
                     div()
                         .px(px(9.0))
@@ -1284,14 +1297,17 @@ impl Render for ResultsPanel {
             );
 
         // Top log pane
+        let mono_font = theme.mono_font_family.clone();
         let log_content = if self.logs.is_empty() {
             div()
+                .font_family(mono_font)
                 .text_xs()
                 .text_color(theme.muted_foreground)
                 .child(tr(lang, TextKey::LogPlaceholder))
                 .into_any_element()
         } else {
             div()
+                .font_family(mono_font)
                 .text_xs()
                 .line_height(px(17.0))
                 .text_color(theme.foreground)

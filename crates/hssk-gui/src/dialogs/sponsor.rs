@@ -1,8 +1,10 @@
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
-    App, ObjectFit, ParentElement as _, Styled as _, StyledImage as _, Window, div, img, px,
+    App, ClipboardItem, ObjectFit, ParentElement as _, Styled as _, StyledImage as _, Window, div,
+    img, px,
 };
 use hssk_core::ui_settings::Language;
 
@@ -12,6 +14,7 @@ use crate::i18n::{TextKey, tr};
 pub fn open_sponsor_dialog(lang: Language, window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, _window, cx| {
         let theme = cx.theme();
+        let momo_details = tr(lang, TextKey::SponsorMomoDetails);
 
         dialog
             .title(tr(lang, TextKey::SponsorTitle))
@@ -55,10 +58,28 @@ pub fn open_sponsor_dialog(lang: Language, window: &mut Window, cx: &mut App) {
                                     .child(tr(lang, TextKey::SponsorMomoCaption)),
                             )
                             .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(tr(lang, TextKey::SponsorMomoDetails)),
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(momo_details),
+                                    )
+                                    .child(
+                                        Button::new("sponsor-copy-momo")
+                                            .ghost()
+                                            .compact()
+                                            .xsmall()
+                                            .icon(IconName::Copy)
+                                            .label(tr(lang, TextKey::BtnCopy))
+                                            .on_click(move |_, _window, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    momo_details.to_string(),
+                                                ));
+                                            }),
+                                    ),
                             ),
                     )
                     .child(

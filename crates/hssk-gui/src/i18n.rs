@@ -262,6 +262,9 @@ pub enum TextKey {
     AboutTitle,
     AboutDescription,
     AboutOpenPortal,
+
+    BtnReloadMapping,
+    BtnCopy,
 }
 
 /// Every [`TextKey`] variant — kept in lockstep for exhaustive VI/EN coverage tests.
@@ -498,6 +501,8 @@ pub const ALL_TEXT_KEYS: &[TextKey] = &[
     TextKey::AboutTitle,
     TextKey::AboutDescription,
     TextKey::AboutOpenPortal,
+    TextKey::BtnReloadMapping,
+    TextKey::BtnCopy,
 ];
 
 pub fn tr(lang: Language, key: TextKey) -> &'static str {
@@ -1390,6 +1395,12 @@ pub fn tr(lang: Language, key: TextKey) -> &'static str {
 
         (Language::Vi, TextKey::AboutOpenPortal) => "Mở hososuckhoe.com.vn",
         (Language::En, TextKey::AboutOpenPortal) => "Open hososuckhoe.com.vn",
+
+        (Language::Vi, TextKey::BtnReloadMapping) => "Tải lại mapping",
+        (Language::En, TextKey::BtnReloadMapping) => "Reload mapping",
+
+        (Language::Vi, TextKey::BtnCopy) => "Sao chép",
+        (Language::En, TextKey::BtnCopy) => "Copy",
     }
 }
 
