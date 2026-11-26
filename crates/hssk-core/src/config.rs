@@ -222,6 +222,11 @@ impl Settings {
     pub fn gui_lock_file(&self) -> Result<PathBuf, HsskError> {
         Ok(self.data_dir()?.join("hssk-gui.lock"))
     }
+
+    /// Cross-process batch lock guarding `ledger.jsonl` across GUI and CLI.
+    pub fn run_lock_file(&self) -> Result<PathBuf, HsskError> {
+        Ok(self.data_dir()?.join("hssk.lock"))
+    }
 }
 
 fn ensure_seeded_file(target: PathBuf, contents: &str) -> Result<PathBuf, HsskError> {

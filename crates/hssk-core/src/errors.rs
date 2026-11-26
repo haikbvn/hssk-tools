@@ -1,3 +1,4 @@
+use serde_json::Value;
 use thiserror::Error;
 
 use crate::events::{Msg, render_en};
@@ -60,6 +61,38 @@ pub enum HsskError {
     #[error("{message}")]
     PayloadInvalid { message: String, msg: Msg },
 
+    #[error("{0}")]
+    AuthExpired(String),
+
+    #[error("{message}")]
+    ApiError {
+        message: String,
+        status: Option<u16>,
+        body: Option<String>,
+    },
+
+    #[error("{0}")]
+    RateLimited(String),
+
+    #[error("cancelled by user")]
+    BatchCancelled,
+
+    #[error(
+        "Another hssk operation is already running. Close the other window \
+         (or wait for the current batch to finish) and try again."
+    )]
+    AlreadyRunning,
+
+    #[error("{message}")]
+    PatientNotFound { message: String, msg: Option<Msg> },
+
+    #[error("{message}")]
+    MultiMatch {
+        message: String,
+        candidates: Vec<Value>,
+        msg: Option<Msg>,
+    },
+
     #[error(transparent)]
     Auth(#[from] AuthError),
 
@@ -86,7 +119,9 @@ impl HsskError {
     /// Return the attached translatable [`Msg`], if any.
     pub fn msg(&self) -> Option<&Msg> {
         match self {
-            Self::ConfigStructured { msg, .. } => msg.as_ref(),
+            Self::ConfigStructured { msg, .. }
+            | Self::PatientNotFound { msg, .. }
+            | Self::MultiMatch { msg, .. } => msg.as_ref(),
             Self::PayloadInvalid { msg, .. } => Some(msg),
             _ => None,
         }

@@ -1,28 +1,33 @@
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use zeroize::{Zeroize, Zeroizing};
 
+use hssk_core::CancellationToken;
 use hssk_core::auth::{
     AuthClient, Credentials, OtpCode, ProfileOutcome, TokenStore, clear_profile, mask,
 };
 use hssk_core::config::Settings;
 use hssk_core::errors::AuthError;
-use hssk_core::events::render_en;
+use hssk_core::events::{LogEvent, render_en, render_log_en};
 use hssk_core::excel::{coerce, reader, template};
 use hssk_core::logging::init_logging;
 use hssk_core::mapping::{MappingConfig, filter_for_delete, load_mapping};
 use hssk_core::payload::builder;
+use hssk_core::pipeline::ledger::Ledger;
+use hssk_core::pipeline::results::{RowOutcome, status_token};
+use hssk_core::pipeline::runner::{self, Callbacks, RunOptions};
 use hssk_core::ui_settings::UiSettings;
 
 #[derive(Parser)]
 #[command(
     name = "hssk",
     version = hssk_core::crate_version(),
-    about = "HSSK Portal CLI — sign in, generate Excel templates, and validate workbooks"
+    about = "HSSK Portal CLI — sign in, generate Excel templates, validate, and push batches"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -72,6 +77,76 @@ enum Commands {
         #[arg(long)]
         delete: bool,
     },
+    /// Run the create push (dry-run by default)
+    Run {
+        /// Excel file path
+        #[arg(short = 'i', long = "input")]
+        input: PathBuf,
+        /// Mapping YAML path (defaults to user config)
+        #[arg(short = 'm', long = "mapping")]
+        mapping: Option<PathBuf>,
+        /// Actually send (default is dry-run)
+        #[arg(long)]
+        commit: bool,
+        /// Process at most N rows
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Min seconds between requests
+        #[arg(long)]
+        delay: Option<f64>,
+        /// Clear the processed-rows ledger before running
+        #[arg(long = "reset-ledger")]
+        reset_ledger: bool,
+        /// Re-send rows a previous interrupted run left in 'pending' state
+        /// (only after verifying on the website that they were NOT created)
+        #[arg(long = "retry-pending")]
+        retry_pending: bool,
+        /// Skip the production confirmation prompt
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Update existing records (dry-run by default); uses mapping.update.yaml
+    Update {
+        /// Excel file path
+        #[arg(short = 'i', long = "input")]
+        input: PathBuf,
+        /// Mapping YAML path (defaults to user config)
+        #[arg(short = 'm', long = "mapping")]
+        mapping: Option<PathBuf>,
+        /// Actually send (default is dry-run)
+        #[arg(long)]
+        commit: bool,
+        /// Process at most N rows
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Min seconds between requests
+        #[arg(long)]
+        delay: Option<f64>,
+        /// Skip the production confirmation prompt
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Delete existing records by 'Mã hồ sơ' (dry-run by default); uses mapping.update.yaml
+    Delete {
+        /// Excel file path
+        #[arg(short = 'i', long = "input")]
+        input: PathBuf,
+        /// Mapping YAML path (defaults to user config)
+        #[arg(short = 'm', long = "mapping")]
+        mapping: Option<PathBuf>,
+        /// Actually send (default is dry-run)
+        #[arg(long)]
+        commit: bool,
+        /// Process at most N rows
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Min seconds between requests
+        #[arg(long)]
+        delay: Option<f64>,
+        /// Skip the production confirmation prompt
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[tokio::main]
@@ -106,6 +181,73 @@ async fn main() -> ExitCode {
             mapping,
             delete,
         } => cmd_validate(&settings, input, mapping, delete),
+        Commands::Run {
+            input,
+            mapping,
+            commit,
+            limit,
+            delay,
+            reset_ledger,
+            retry_pending,
+            yes,
+        } => {
+            cmd_run(
+                &settings,
+                BatchArgs {
+                    input,
+                    mapping,
+                    commit,
+                    limit,
+                    delay,
+                    yes,
+                },
+                reset_ledger,
+                retry_pending,
+            )
+            .await
+        }
+        Commands::Update {
+            input,
+            mapping,
+            commit,
+            limit,
+            delay,
+            yes,
+        } => {
+            cmd_update(
+                &settings,
+                BatchArgs {
+                    input,
+                    mapping,
+                    commit,
+                    limit,
+                    delay,
+                    yes,
+                },
+            )
+            .await
+        }
+        Commands::Delete {
+            input,
+            mapping,
+            commit,
+            limit,
+            delay,
+            yes,
+        } => {
+            cmd_delete(
+                &settings,
+                BatchArgs {
+                    input,
+                    mapping,
+                    commit,
+                    limit,
+                    delay,
+                    yes,
+                },
+            )
+            .await
+        }
     };
 
     match result {
@@ -314,6 +456,203 @@ fn cmd_validate(
     })
 }
 
+struct BatchArgs {
+    input: PathBuf,
+    mapping: Option<PathBuf>,
+    commit: bool,
+    limit: Option<usize>,
+    delay: Option<f64>,
+    yes: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BatchKind {
+    Create,
+    Update,
+    Delete,
+}
+
+fn load_valid_token(settings: &Settings) -> Result<Zeroizing<String>> {
+    let store = TokenStore::os_default(settings);
+    let Some(token_data) = store.load_token() else {
+        anyhow::bail!("No saved authentication token found. Please run `hssk login` first.");
+    };
+    if !token_data.is_valid(settings.token_exp_skew) {
+        anyhow::bail!(
+            "Saved authentication token is expired or expiring soon. Please run `hssk login` first."
+        );
+    }
+    Ok(Zeroizing::new(token_data.token))
+}
+
+fn parse_confirm_answer(answer: &str) -> bool {
+    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
+fn confirm_production_with_reader(
+    action: &str,
+    is_tty: bool,
+    reader: &mut dyn BufRead,
+) -> Result<bool> {
+    println!("⚠️  PRODUCTION — this will {action} LIVE medical records.");
+    if !is_tty {
+        println!("Aborted (no interactive input).");
+        return Ok(false);
+    }
+    print!("   Proceed? [y/N]: ");
+    io::stdout().flush()?;
+
+    let mut line = String::new();
+    let bytes = reader.read_line(&mut line)?;
+    if bytes == 0 {
+        println!("Aborted (no interactive input).");
+        return Ok(false);
+    }
+    if !parse_confirm_answer(&line) {
+        println!("Aborted.");
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+fn confirm_production(action: &str) -> Result<bool> {
+    let stdin = io::stdin();
+    let is_tty = stdin.is_terminal();
+    let mut lock = stdin.lock();
+    confirm_production_with_reader(action, is_tty, &mut lock)
+}
+
+async fn cmd_batch(
+    settings: &Settings,
+    args: BatchArgs,
+    kind: BatchKind,
+    reset_ledger: bool,
+    retry_pending: bool,
+) -> Result<ExitCode> {
+    let (confirm_action, update_flag, delete_flag) = match kind {
+        BatchKind::Create => ("create", false, false),
+        BatchKind::Update => ("update", true, false),
+        BatchKind::Delete => ("PERMANENTLY DELETE", false, true),
+    };
+
+    let token = load_valid_token(settings)?;
+    let mapping = resolve_mapping(settings, args.mapping.as_deref(), update_flag, delete_flag)?;
+    let dry_run = !args.commit;
+
+    let mut run_settings = settings.clone();
+    if let Some(delay) = args.delay {
+        if !delay.is_finite() || delay < 0.0 {
+            anyhow::bail!("--delay must be a non-negative finite number");
+        }
+        run_settings.request_delay = delay;
+    }
+
+    if !dry_run && !args.yes && !confirm_production(confirm_action)? {
+        return Ok(ExitCode::from(1));
+    }
+
+    let ledger_override = if reset_ledger && kind == BatchKind::Create {
+        let mut led = Ledger::load(&run_settings.ledger_file()?)?;
+        led.reset()?;
+        Some(led)
+    } else {
+        None
+    };
+
+    let cancel = CancellationToken::new();
+    let cancel_sig = cancel.clone();
+    let sig_task = tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            eprintln!("\nCancelling batch cleanly...");
+            cancel_sig.cancel();
+        }
+    });
+
+    let callbacks = Callbacks {
+        on_progress: Arc::new(|_, _| {}),
+        on_row: Arc::new(|o: RowOutcome| {
+            println!(
+                "  row {:<4} {:<16} {:<14} {}",
+                o.row_index,
+                status_token(o.status),
+                o.identifier.as_deref().unwrap_or(""),
+                o.message()
+            );
+        }),
+        on_log: Arc::new(|e: LogEvent| {
+            println!("  · {}", render_log_en(&e));
+        }),
+    };
+
+    let opts = RunOptions {
+        input_path: args.input,
+        mapping,
+        token,
+        dry_run,
+        limit: args.limit,
+        settings: run_settings,
+        ledger_override,
+        retry_pending,
+        cancel,
+    };
+
+    let summary_res = match kind {
+        BatchKind::Create => runner::run(opts, callbacks).await,
+        BatchKind::Update => runner::run_update(opts, callbacks).await,
+        BatchKind::Delete => runner::run_delete(opts, callbacks).await,
+    };
+    sig_task.abort();
+    let summary = summary_res?;
+
+    println!(
+        "\n{}done — {} rows",
+        if dry_run { "DRY-RUN " } else { "" },
+        summary.total
+    );
+    let mut pairs: Vec<(&str, usize)> = summary
+        .counts
+        .iter()
+        .map(|(status, count)| (status_token(*status), *count))
+        .collect();
+    pairs.sort_by_key(|(name, _)| *name);
+    for (name, count) in pairs {
+        println!("  {name:<16} {count}");
+    }
+    if summary.aborted {
+        println!("⚠️  Aborted: {}", summary.abort_reason);
+    }
+    println!("Report: {}", summary.run_dir.display());
+    Ok(if summary.aborted {
+        ExitCode::from(2)
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
+async fn cmd_run(
+    settings: &Settings,
+    args: BatchArgs,
+    reset_ledger: bool,
+    retry_pending: bool,
+) -> Result<ExitCode> {
+    cmd_batch(
+        settings,
+        args,
+        BatchKind::Create,
+        reset_ledger,
+        retry_pending,
+    )
+    .await
+}
+
+async fn cmd_update(settings: &Settings, args: BatchArgs) -> Result<ExitCode> {
+    cmd_batch(settings, args, BatchKind::Update, false, false).await
+}
+
+async fn cmd_delete(settings: &Settings, args: BatchArgs) -> Result<ExitCode> {
+    cmd_batch(settings, args, BatchKind::Delete, false, false).await
+}
+
 fn prompt_username(default_user: Option<&str>) -> Result<Option<String>> {
     loop {
         match default_user {
@@ -372,5 +711,105 @@ fn format_auth_err(err: &AuthError) -> String {
                 .to_string()
         }
         other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn confirm_production_with_reader_handles_tty_and_non_tty() {
+        use std::io::Cursor;
+
+        // Non-interactive stdin aborts even if input buffer would contain "y\n"
+        let mut piped = Cursor::new(b"y\n".to_vec());
+        assert!(!confirm_production_with_reader("create", false, &mut piped).unwrap());
+
+        // Interactive EOF aborts safely
+        let mut eof = Cursor::new(Vec::<u8>::new());
+        assert!(!confirm_production_with_reader("create", true, &mut eof).unwrap());
+
+        // Interactive "yes" proceeds
+        let mut yes = Cursor::new(b"YES\n".to_vec());
+        assert!(confirm_production_with_reader("PERMANENTLY DELETE", true, &mut yes).unwrap());
+
+        // Interactive "no" aborts
+        let mut no = Cursor::new(b"n\n".to_vec());
+        assert!(!confirm_production_with_reader("update", true, &mut no).unwrap());
+    }
+
+    #[test]
+    fn confirm_answer_matches_python_parity() {
+        for yes in ["y", "yes", "Y", "YES", "  y  "] {
+            assert!(parse_confirm_answer(yes), "expected true for {yes:?}");
+        }
+        for no in ["n", "no", "", "sure", "YESS"] {
+            assert!(!parse_confirm_answer(no), "expected false for {no:?}");
+        }
+    }
+
+    #[test]
+    fn cli_parses_run_update_delete_flags() {
+        let run = Cli::try_parse_from([
+            "hssk",
+            "run",
+            "-i",
+            "data.xlsx",
+            "-m",
+            "map.yaml",
+            "--commit",
+            "--limit",
+            "5",
+            "--delay",
+            "1.5",
+            "--reset-ledger",
+            "--retry-pending",
+            "--yes",
+        ])
+        .unwrap();
+        match run.command {
+            Commands::Run {
+                input,
+                mapping,
+                commit,
+                limit,
+                delay,
+                reset_ledger,
+                retry_pending,
+                yes,
+            } => {
+                assert_eq!(input, PathBuf::from("data.xlsx"));
+                assert_eq!(mapping, Some(PathBuf::from("map.yaml")));
+                assert!(commit);
+                assert_eq!(limit, Some(5));
+                assert_eq!(delay, Some(1.5));
+                assert!(reset_ledger);
+                assert!(retry_pending);
+                assert!(yes);
+            }
+            _ => panic!("expected Run"),
+        }
+
+        let upd = Cli::try_parse_from(["hssk", "update", "-i", "upd.xlsx"]).unwrap();
+        assert!(matches!(
+            upd.command,
+            Commands::Update {
+                commit: false,
+                yes: false,
+                ..
+            }
+        ));
+
+        let del =
+            Cli::try_parse_from(["hssk", "delete", "-i", "del.xlsx", "--commit", "--yes"]).unwrap();
+        assert!(matches!(
+            del.command,
+            Commands::Delete {
+                commit: true,
+                yes: true,
+                ..
+            }
+        ));
     }
 }
