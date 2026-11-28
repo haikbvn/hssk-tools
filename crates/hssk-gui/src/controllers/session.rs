@@ -1,9 +1,7 @@
 use std::sync::Arc;
 
 use gpui_kit::{Context, EventEmitter, Window};
-use hssk_app::{
-    BatchMode, FacilityReadiness, MappingConfig, SessionService, check_facility_readiness,
-};
+use hssk_app::SessionService;
 use hssk_platform::auth::{
     AuthSession, Credentials, OtpCode, ProfileData, ProfileOutcome, TokenData,
 };
@@ -106,10 +104,6 @@ impl SessionController {
         cx.notify();
     }
 
-    pub fn is_authenticated(&self) -> bool {
-        matches!(self.state, SessionState::Authenticated { .. })
-    }
-
     pub fn token(&self) -> Option<&TokenData> {
         match &self.state {
             SessionState::Authenticated { token, .. } => Some(token),
@@ -128,42 +122,11 @@ impl SessionController {
         self.busy
     }
 
-    pub fn masked_phone(&self) -> Option<&str> {
-        self.masked_phone.as_deref()
-    }
-
-    pub fn last_error(&self) -> Option<&AuthError> {
-        self.last_error.as_ref()
-    }
-
     pub fn clear_ephemeral_secrets(&mut self) {
         if let Some(mut creds) = self.pending_creds.take() {
             creds.zeroize();
         }
         self.masked_phone = None;
-    }
-
-    /// Evaluate live-push facility readiness for `mode` and optional `mapping`.
-    pub fn facility_readiness(
-        &self,
-        mode: BatchMode,
-        mapping: Option<&MappingConfig>,
-    ) -> FacilityReadiness {
-        check_facility_readiness(mode, self.profile(), mapping)
-    }
-
-    /// Restore any valid persisted token and cached profile from local storage.
-    pub fn restore(&mut self, cx: &mut Context<Self>) {
-        let restored = self.service.restore_session();
-        let skew = self.service.settings().token_exp_skew;
-        self.state = match restored.token {
-            Some(token) if token.is_valid(skew) => SessionState::Authenticated {
-                token,
-                profile: restored.profile,
-            },
-            _ => SessionState::Offline,
-        };
-        cx.notify();
     }
 
     /// Step 1 of 2-step sign-in (`signin_v2`).
@@ -205,6 +168,16 @@ impl SessionController {
                 cx.notify();
             },
         );
+    }
+
+    /// Re-submit the pending credentials to trigger a fresh SMS OTP.
+    /// Returns `false` if no pending credentials exist.
+    pub fn resend_signin(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        let Some(creds) = self.pending_creds.clone() else {
+            return false;
+        };
+        self.initiate_signin(creds, window, cx);
+        true
     }
 
     /// Step 2 of 2-step sign-in (`check-otp` + token persistence + profile hydration).

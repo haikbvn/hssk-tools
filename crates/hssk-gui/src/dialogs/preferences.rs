@@ -9,21 +9,27 @@ use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, Size, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, Window, div, px,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    div, px,
 };
-use hssk_core::auth::load_profile;
-use hssk_core::config::{EXAMPLE_MAPPING_YAML, Settings};
-use hssk_core::mapping::{MappingConfig, load_mapping, save_record_defaults};
-use hssk_core::ui_settings::{Language, UiSettings};
+use hssk_app::{
+    ClinicalModule, MappingConfig, MappingProfileService, ModuleRegistry, parse_mapping_for_schema,
+};
+use hssk_platform::auth::load_profile;
+use hssk_platform::config::Settings;
+use hssk_platform::errors::HsskError;
+use hssk_platform::events::Language;
+use hssk_platform::ui_settings::UiSettings;
 use serde_json::{Map, Number, Value};
 
-use crate::i18n::{TextKey, record_field_label, tr};
+use crate::i18n::{TextKey, format_mapping_error, record_field_label, tr};
 
 /// Comma-separated widget text -> trimmed, non-empty list (matching `preferences_dialog.py:61`).
 pub fn split_list_text(text: &str) -> Vec<String> {
@@ -187,6 +193,8 @@ type OnAppliedCallback = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 pub struct PreferencesDialogView {
     settings: Settings,
     ui_settings: Arc<Mutex<UiSettings>>,
+    module: Arc<dyn ClinicalModule>,
+    mapping_service: MappingProfileService,
     lang: Language,
     active_tab: usize,
 
@@ -217,10 +225,16 @@ impl PreferencesDialogView {
     pub fn new(
         settings: Settings,
         ui_settings: Arc<Mutex<UiSettings>>,
+        module_id: &str,
         on_applied: impl Fn(bool, &mut Window, &mut App) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let registry = ModuleRegistry::with_builtin_modules();
+        let module = registry
+            .get(module_id)
+            .unwrap_or_else(|| registry.default_module());
+        let mapping_service = MappingProfileService::new(settings.clone());
         let initial_ui = ui_settings.lock().map(|u| u.clone()).unwrap_or_default();
         let lang = initial_ui.language;
 
@@ -251,6 +265,8 @@ impl PreferencesDialogView {
         let mut view = Self {
             settings,
             ui_settings,
+            module,
+            mapping_service,
             lang,
             active_tab: 0,
             delay_input,
@@ -286,23 +302,28 @@ impl PreferencesDialogView {
         cx: &mut Context<Self>,
     ) {
         let loaded = self
-            .settings
-            .ensure_mapping_file()
-            .and_then(|path| load_mapping(&path, None));
+            .mapping_service
+            .resolve_base_mapping(self.module.as_ref(), None)
+            .map(|resolved| resolved.config)
+            .map_err(|err| format_mapping_error(self.lang, &err));
         self.populate_record_widgets(loaded, reset_snapshot, window, cx);
     }
 
     fn load_record_tab_from_example(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let parsed: Result<MappingConfig, hssk_core::errors::HsskError> =
-            serde_saphyr::from_str::<MappingConfig>(EXAMPLE_MAPPING_YAML)
-                .map_err(|e| hssk_core::errors::HsskError::Config(e.to_string()));
+        let parsed: Result<MappingConfig, String> = parse_mapping_for_schema(
+            self.module.default_mapping_yaml(),
+            None,
+            self.module.schema(),
+            "<default>",
+        )
+        .map_err(|e: HsskError| e.to_string());
         self.populate_record_widgets(parsed, false, window, cx);
         cx.notify();
     }
 
     fn populate_record_widgets(
         &mut self,
-        result: Result<MappingConfig, hssk_core::errors::HsskError>,
+        result: Result<MappingConfig, String>,
         reset_snapshot: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -317,7 +338,7 @@ impl PreferencesDialogView {
             }
             Err(err) => {
                 self.mapping = None;
-                self.mapping_error = Some(err.to_string());
+                self.mapping_error = Some(err);
                 self.tracker.has_valid_mapping = false;
                 if reset_snapshot {
                     self.tracker.record_snapshot = None;
@@ -524,19 +545,20 @@ impl PreferencesDialogView {
                 raw_map.insert(key.clone(), json_val);
             }
             let coerced = coerce_record_values(&raw_map, &mapping.defaults.medical_record_info);
-            match self
-                .settings
-                .ensure_mapping_file()
-                .and_then(|path| save_record_defaults(&path, &coerced, &rec_snap.normal_desc_value))
-            {
-                Ok(()) => {}
+            match self.mapping_service.save_record_defaults(
+                self.module.as_ref(),
+                &coerced,
+                &rec_snap.normal_desc_value,
+            ) {
+                Ok(_path) => {}
                 Err(err) => {
+                    let detail = format_mapping_error(self.lang, &err);
                     let msg = match self.lang {
                         Language::Vi => format!(
-                            "Không thể lưu giá trị mặc định hồ sơ: {err}\nCác thay đổi vẫn còn ở đây — hãy khắc phục rồi bấm Áp dụng lại."
+                            "Không thể lưu giá trị mặc định hồ sơ: {detail}\nCác thay đổi vẫn còn ở đây — hãy khắc phục rồi bấm Áp dụng lại."
                         ),
                         Language::En => format!(
-                            "Could not save record defaults: {err}\nYour edits remain here — fix the issue and press Apply again."
+                            "Could not save record defaults: {detail}\nYour edits remain here — fix the issue and press Apply again."
                         ),
                     };
                     self.feedback = Some(FeedbackBanner::Error(msg));
@@ -646,8 +668,12 @@ impl PreferencesDialogView {
                             .gap(px(12.0))
                             .child(
                                 div()
+                                    .id("prefs-delay-label")
                                     .text_sm()
                                     .text_color(theme.foreground)
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(tr(lang, TextKey::TipDelay)).build(window, cx)
+                                    })
                                     .child(tr(lang, TextKey::LblDelayRows)),
                             )
                             .child(
@@ -663,8 +689,12 @@ impl PreferencesDialogView {
                             .gap(px(12.0))
                             .child(
                                 div()
+                                    .id("prefs-limit-label")
                                     .text_sm()
                                     .text_color(theme.foreground)
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(tr(lang, TextKey::TipLimit)).build(window, cx)
+                                    })
                                     .child(tr(lang, TextKey::LblRowLimit)),
                             )
                             .child(
@@ -874,6 +904,13 @@ impl PreferencesDialogView {
             )
             .child(
                 div()
+                    .text_xs()
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .text_color(theme.muted_foreground)
+                    .child(tr(lang, TextKey::GrpRecordDefaults)),
+            )
+            .child(
+                div()
                     .id("prefs-record-scroll")
                     .h(px(300.0))
                     .p(px(12.0))
@@ -904,6 +941,7 @@ impl PreferencesDialogView {
                                     )
                                     .child(
                                         div()
+                                            .id("prefs-facility-locked")
                                             .flex_1()
                                             .px(px(8.0))
                                             .py(px(5.0))
@@ -911,6 +949,10 @@ impl PreferencesDialogView {
                                             .bg(theme.muted)
                                             .text_xs()
                                             .text_color(theme.muted_foreground)
+                                            .tooltip(move |window, cx| {
+                                                Tooltip::new(tr(lang, TextKey::TipFacilityLocked))
+                                                    .build(window, cx)
+                                            })
                                             .child(self.facility_label.clone()),
                                     ),
                             )
@@ -1068,12 +1110,14 @@ impl Render for PreferencesDialogView {
 pub fn open_preferences_dialog(
     settings: Settings,
     ui_settings: Arc<Mutex<UiSettings>>,
+    module_id: String,
     on_applied: impl Fn(bool, &mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let view =
-        cx.new(|cx| PreferencesDialogView::new(settings, ui_settings, on_applied, window, cx));
+    let view = cx.new(|cx| {
+        PreferencesDialogView::new(settings, ui_settings, &module_id, on_applied, window, cx)
+    });
 
     window.open_dialog(cx, move |dialog, _window, cx| {
         let lang = view.read(cx).lang;

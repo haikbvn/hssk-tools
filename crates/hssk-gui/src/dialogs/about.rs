@@ -5,16 +5,16 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex
 use gpui_kit::{
     App, ObjectFit, ParentElement as _, Styled as _, StyledImage as _, Window, div, img, px,
 };
-use hssk_core::config::DEFAULT_LOGIN_URL;
-use hssk_core::ui_settings::Language;
+use hssk_platform::config::DEFAULT_LOGIN_URL;
+use hssk_platform::events::Language;
 
-use crate::assets::ASSET_APP_ICON;
+use crate::app::assets::ASSET_APP_ICON;
 use crate::i18n::{TextKey, tr};
 
 pub const APP_BUNDLE_ID: &str = "vn.hososuckhoe.hssktools";
 
 pub fn open_about_dialog(lang: Language, window: &mut Window, cx: &mut App) {
-    let version = hssk_core::crate_version();
+    let version = hssk_platform::crate_version();
     window.open_dialog(cx, move |dialog, _window, cx| {
         let theme = cx.theme();
 

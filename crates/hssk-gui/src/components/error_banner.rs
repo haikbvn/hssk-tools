@@ -21,12 +21,14 @@ pub enum ErrorBannerKind {
     Production,
 }
 
+type BannerClickHandler = Rc<dyn Fn(&mut Window, &mut App) + 'static>;
+
 /// Optional inline action button rendered at the trailing edge of [`ErrorBanner`].
 pub struct BannerAction {
     pub id: ElementId,
     pub label: SharedString,
     pub icon: Option<IconName>,
-    pub on_click: Rc<dyn Fn(&mut Window, &mut App) + 'static>,
+    pub on_click: BannerClickHandler,
 }
 
 /// Inline status, warning, error, or high-contrast PRODUCTION banner.
@@ -35,7 +37,7 @@ pub struct ErrorBanner {
     kind: ErrorBannerKind,
     message: SharedString,
     action: Option<BannerAction>,
-    on_dismiss: Option<(ElementId, Rc<dyn Fn(&mut Window, &mut App) + 'static>)>,
+    on_dismiss: Option<(ElementId, BannerClickHandler)>,
 }
 
 impl ErrorBanner {

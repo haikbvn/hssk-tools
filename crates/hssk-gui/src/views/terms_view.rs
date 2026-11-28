@@ -7,10 +7,10 @@ use gpui_kit::{
     Context, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     Styled as _, Window, div, px,
 };
-use hssk_core::ui_settings::Language;
+use hssk_platform::events::Language;
 
+use crate::app::theme::surface_tint;
 use crate::i18n::{TextKey, tr};
-use crate::theme::surface_tint;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TermsEvent {

@@ -11,6 +11,9 @@ use gpui_kit::{
 
 use crate::app::theme::surface_tint;
 
+type DropZoneClickHandler = Rc<dyn Fn(&mut Window, &mut App) + 'static>;
+type DropZoneDropHandler = Rc<dyn Fn(&ExternalPaths, &mut Window, &mut App) + 'static>;
+
 /// Drag-and-drop Excel workbook target supporting click-to-browse and external path drops.
 #[derive(IntoElement)]
 pub struct DropZone {
@@ -18,8 +21,8 @@ pub struct DropZone {
     active_file: Option<SharedString>,
     placeholder: SharedString,
     disabled: bool,
-    on_click: Option<Rc<dyn Fn(&mut Window, &mut App) + 'static>>,
-    on_drop: Option<Rc<dyn Fn(&ExternalPaths, &mut Window, &mut App) + 'static>>,
+    on_click: Option<DropZoneClickHandler>,
+    on_drop: Option<DropZoneDropHandler>,
 }
 
 impl DropZone {

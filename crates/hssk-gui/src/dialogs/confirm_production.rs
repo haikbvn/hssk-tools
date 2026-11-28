@@ -8,10 +8,11 @@ use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, Size, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::{App, FocusHandle, ParentElement as _, Styled as _, Window, div, px};
-use hssk_core::ui_settings::{Language, RunMode};
+use hssk_app::{BatchMode, ExecutionMode, LiveConfirmation};
+use hssk_platform::events::Language;
 
+use crate::app::theme::surface_tint;
 use crate::i18n::{TextKey, tr};
-use crate::theme::surface_tint;
 
 /// Logical action for [`ConfirmProductionState`], unit-tested to ensure Cancel is always default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,14 +49,14 @@ impl ConfirmProductionPolicy {
 /// Build the mode-specific production confirmation prompt, prepending unvalidated / error nudges.
 pub fn build_confirm_message(
     lang: Language,
-    mode: RunMode,
+    mode: BatchMode,
     validated_current_file: bool,
     validation_invalid_rows: usize,
 ) -> String {
     let base = match mode {
-        RunMode::Create => tr(lang, TextKey::MsgConfirmPushCreate),
-        RunMode::Update => tr(lang, TextKey::MsgConfirmPushUpdate),
-        RunMode::Delete => tr(lang, TextKey::MsgConfirmPushDelete),
+        BatchMode::Create => tr(lang, TextKey::MsgConfirmPushCreate),
+        BatchMode::Update => tr(lang, TextKey::MsgConfirmPushUpdate),
+        BatchMode::Delete => tr(lang, TextKey::MsgConfirmPushDelete),
     };
 
     if !validated_current_file {
@@ -78,11 +79,12 @@ pub fn build_confirm_message(
 /// Open the modal Production confirmation dialog with initial focus locked onto **Cancel**.
 ///
 /// Stray `Enter` or `Esc` never fires a live push — confirmation requires an explicit click
-/// (or explicit Tab + Enter onto the danger Confirm button).
+/// (or explicit Tab + Enter onto the danger Confirm button), which constructs
+/// [`ExecutionMode::Live`] strictly inside the confirm click handler.
 pub fn open_confirm_production_dialog(
     lang: Language,
     message: String,
-    on_confirm: impl Fn(&mut Window, &mut App) + 'static,
+    on_confirm: impl Fn(ExecutionMode, &mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -150,8 +152,11 @@ pub fn open_confirm_production_dialog(
                             .icon(IconName::TriangleAlert)
                             .label(tr(lang, TextKey::BtnConfirmPush))
                             .on_click(move |_, window, cx| {
+                                let mode = ExecutionMode::Live(
+                                    LiveConfirmation::from_gui_modal_confirmed(),
+                                );
                                 window.close_dialog(cx);
-                                on_confirm_click(window, cx);
+                                on_confirm_click(mode, window, cx);
                             }),
                     ),
             )
@@ -172,15 +177,15 @@ mod tests {
 
     #[test]
     fn confirm_message_prepends_unvalidated_and_error_nudges() {
-        let unvalidated_vi = build_confirm_message(Language::Vi, RunMode::Create, false, 0);
+        let unvalidated_vi = build_confirm_message(Language::Vi, BatchMode::Create, false, 0);
         assert!(unvalidated_vi.contains("chưa được kiểm tra"));
         assert!(unvalidated_vi.contains("TẠO hồ sơ y tế THẬT"));
 
-        let errors_en = build_confirm_message(Language::En, RunMode::Delete, true, 4);
+        let errors_en = build_confirm_message(Language::En, BatchMode::Delete, true, 4);
         assert!(errors_en.contains("4 invalid row(s)"));
         assert!(errors_en.contains("PERMANENTLY DELETE"));
 
-        let clean_update = build_confirm_message(Language::En, RunMode::Update, true, 0);
+        let clean_update = build_confirm_message(Language::En, BatchMode::Update, true, 0);
         assert!(!clean_update.contains("not been validated"));
         assert!(clean_update.contains("UPDATE LIVE"));
     }

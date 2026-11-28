@@ -3,7 +3,7 @@ use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
 use gpui_kit::{App, InteractiveElement as _, ParentElement as _, Styled as _, Window, div, px};
-use hssk_core::ui_settings::Language;
+use hssk_platform::events::Language;
 
 use crate::i18n::{TextKey, tr};
 

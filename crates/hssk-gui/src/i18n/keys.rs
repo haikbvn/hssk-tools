@@ -288,6 +288,7 @@ pub enum TextKey {
 }
 
 /// Every [`TextKey`] variant — kept in lockstep for exhaustive VI/EN coverage tests.
+#[cfg(test)]
 pub const ALL_TEXT_KEYS: &[TextKey] = &[
     TextKey::AppTitle,
     TextKey::AppSubtitle,

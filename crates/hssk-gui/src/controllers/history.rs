@@ -89,11 +89,6 @@ impl HistoryController {
         self.refresh(cx);
     }
 
-    pub fn clear_filters(&mut self, cx: &mut Context<Self>) {
-        self.filter = HistoryFilterState::default();
-        self.refresh(cx);
-    }
-
     /// Reload run history entries from SQLite on the background executor.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.loading = true;

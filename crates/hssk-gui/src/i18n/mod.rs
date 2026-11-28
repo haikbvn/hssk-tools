@@ -8,7 +8,9 @@ use hssk_platform::events::{
     param_joined_repr, param_text, render_en_parts, render_status_en,
 };
 
-pub use keys::{ALL_TEXT_KEYS, TextKey};
+#[cfg(test)]
+pub use keys::ALL_TEXT_KEYS;
+pub use keys::TextKey;
 
 /// Translate a [`TextKey`] into the requested [`Language`].
 pub fn tr(lang: Language, key: TextKey) -> &'static str {

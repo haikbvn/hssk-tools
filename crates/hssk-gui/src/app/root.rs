@@ -52,10 +52,9 @@ pub struct AppServices {
     pub ui_settings: Arc<Mutex<UiSettings>>,
     pub tokio_rt: Arc<tokio::runtime::Runtime>,
     pub registry: ModuleRegistry,
-    pub store: Arc<dyn StateStore>,
     pub session_service: SessionService,
     pub mapping_service: MappingProfileService,
-    pub batch_service: BatchService,
+    pub batch_service: Arc<BatchService>,
     pub autofill_service: AutofillService,
     pub history_service: HistoryService,
 }
@@ -82,8 +81,11 @@ impl AppServices {
         let registry = ModuleRegistry::with_builtin_modules();
         let session_service = SessionService::new(settings.clone());
         let mapping_service = MappingProfileService::new(settings.clone());
-        let batch_service =
-            BatchService::with_store(settings.clone(), registry.clone(), store.clone());
+        let batch_service = Arc::new(BatchService::with_store(
+            settings.clone(),
+            registry.clone(),
+            store.clone(),
+        ));
         let autofill_service = AutofillService::new(store.clone(), mapping_service.clone());
         let history_service = HistoryService::new(store.clone());
 
@@ -92,7 +94,6 @@ impl AppServices {
             ui_settings: Arc::new(Mutex::new(ui_settings)),
             tokio_rt,
             registry,
-            store,
             session_service,
             mapping_service,
             batch_service,
@@ -189,7 +190,7 @@ impl<Terms: 'static, Login: 'static, Workspace: 'static> AppRootView<Terms, Logi
         screen: ActiveScreen<Terms, Login, Workspace>,
         screen_sub: Subscription,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        _cx: &mut Context<Self>,
     ) -> Self {
         let appearance_sub = window.observe_window_appearance(|window, cx| {
             sync_and_apply_hssk_theme(Some(window), cx);

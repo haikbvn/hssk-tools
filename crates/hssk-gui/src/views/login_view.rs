@@ -1,4 +1,3 @@
-use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
@@ -14,20 +13,15 @@ use gpui_kit::{
     IntoElement, KeyDownEvent, ParentElement as _, Render, Styled as _, Subscription, Window, div,
     px,
 };
-use hssk_core::auth::{AuthClient, AuthSession, Credentials, OtpCode, TokenStore};
-use hssk_core::config::Settings;
-use hssk_core::errors::AuthError;
-use hssk_core::ui_settings::Language;
+use hssk_platform::auth::{AuthSession, Credentials, OtpCode};
+use hssk_platform::errors::AuthError;
+use hssk_platform::events::Language;
 use zeroize::Zeroize;
 
+use crate::app::root::LoginMode;
+use crate::app::theme::surface_tint;
+use crate::controllers::{SessionController, SessionEvent};
 use crate::i18n::{TextKey, format_auth_error, tr};
-use crate::theme::surface_tint;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LoginMode {
-    Initial,
-    SwitchAccount,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoginStep {
@@ -50,19 +44,16 @@ pub struct LoginView {
     mode: LoginMode,
     lang: Language,
     step: LoginStep,
-    settings: Settings,
-    tokio_rt: Arc<tokio::runtime::Runtime>,
+    session: Entity<SessionController>,
     username_input: Entity<InputState>,
     password_input: Entity<InputState>,
     otp_input: Entity<InputState>,
     masked_phone: Option<String>,
-    pending_creds: Option<Credentials>,
-    busy: bool,
-    attempt_id: u64,
     error: Option<AuthError>,
     rate_limit_remaining: Option<u64>,
     resend_cooldown: u64,
     cooldown_epoch: u64,
+    awaiting_challenge_advance: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -70,7 +61,7 @@ impl EventEmitter<LoginEvent> for LoginView {}
 
 impl Drop for LoginView {
     fn drop(&mut self) {
-        self.clear_ephemeral_secrets();
+        self.cooldown_epoch = self.cooldown_epoch.wrapping_add(1);
     }
 }
 
@@ -79,8 +70,7 @@ impl LoginView {
         mode: LoginMode,
         lang: Language,
         last_username: Option<&str>,
-        settings: Settings,
-        tokio_rt: Arc<tokio::runtime::Runtime>,
+        session: Entity<SessionController>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -134,6 +124,55 @@ impl LoginView {
             },
         );
 
+        let sub_session = cx.subscribe_in(
+            &session,
+            window,
+            |this, _ctrl, ev: &SessionEvent, window, cx| match ev {
+                SessionEvent::ChallengeSent { masked_phone } => {
+                    this.masked_phone = Some(masked_phone.clone());
+                    this.error = None;
+                    this.step = LoginStep::Otp;
+                    this.password_input.update(cx, |s, cx| s.clean(window, cx));
+                    if this.awaiting_challenge_advance {
+                        this.otp_input.update(cx, |s, cx| s.clean(window, cx));
+                    }
+                    this.awaiting_challenge_advance = false;
+                    this.start_cooldown_timer(None, Some(30), cx);
+                    this.otp_input.focus_handle(cx).focus(window, cx);
+                    cx.notify();
+                }
+                SessionEvent::Authenticated { session, username } => {
+                    this.error = None;
+                    cx.emit(LoginEvent::Completed {
+                        session: session.clone(),
+                        username: username.clone(),
+                    });
+                }
+                SessionEvent::AuthFailed(err) => {
+                    if let AuthError::RateLimited {
+                        retry_after_secs: Some(secs),
+                        ..
+                    } = err
+                    {
+                        this.start_cooldown_timer(Some(*secs), None, cx);
+                    }
+                    if matches!(err, AuthError::InvalidCredentials { .. }) {
+                        this.password_input.update(cx, |s, cx| s.clean(window, cx));
+                        this.password_input.focus_handle(cx).focus(window, cx);
+                    }
+                    if matches!(err, AuthError::OtpExpired { .. }) {
+                        this.resend_cooldown = 0;
+                        this.otp_input.update(cx, |s, cx| s.clean(window, cx));
+                        this.otp_input.focus_handle(cx).focus(window, cx);
+                    }
+                    this.awaiting_challenge_advance = false;
+                    this.error = Some(err.clone());
+                    cx.notify();
+                }
+                SessionEvent::ProfileRefreshed(_) | SessionEvent::SignedOut => {}
+            },
+        );
+
         // Focus password immediately when last_username is prefilled, otherwise focus username.
         if initial_user.is_empty() {
             username_input.focus_handle(cx).focus(window, cx);
@@ -145,43 +184,44 @@ impl LoginView {
             mode,
             lang,
             step: LoginStep::Credentials,
-            settings,
-            tokio_rt,
+            session,
             username_input,
             password_input,
             otp_input,
             masked_phone: None,
-            pending_creds: None,
-            busy: false,
-            attempt_id: 0,
             error: None,
             rate_limit_remaining: None,
             resend_cooldown: 0,
             cooldown_epoch: 0,
-            _subs: vec![sub_user, sub_pw, sub_otp],
+            awaiting_challenge_advance: false,
+            _subs: vec![sub_user, sub_pw, sub_otp, sub_session],
         }
     }
 
-    fn clear_ephemeral_secrets(&mut self) {
-        if let Some(mut creds) = self.pending_creds.take() {
-            creds.password.zeroize();
-        }
-    }
-
-    fn toggle_language(&mut self, cx: &mut Context<Self>) {
+    fn toggle_language(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.lang = self.lang.toggled();
+        let lang = self.lang;
+        self.username_input.update(cx, |s, cx| {
+            s.set_placeholder(tr(lang, TextKey::UsernamePlaceholder), window, cx);
+        });
+        self.password_input.update(cx, |s, cx| {
+            s.set_placeholder(tr(lang, TextKey::PasswordPlaceholder), window, cx);
+        });
+        self.otp_input.update(cx, |s, cx| {
+            s.set_placeholder(tr(lang, TextKey::OtpPlaceholder), window, cx);
+        });
         cx.emit(LoginEvent::LanguageChanged(self.lang));
         cx.notify();
     }
 
     fn go_back_to_credentials(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Invalidate any in-flight OTP verification or challenge request immediately.
-        self.attempt_id = self.attempt_id.wrapping_add(1);
-        self.busy = false;
         self.step = LoginStep::Credentials;
         self.masked_phone = None;
         self.error = None;
-        self.clear_ephemeral_secrets();
+        self.awaiting_challenge_advance = false;
+        self.session.update(cx, |ctrl, _| {
+            ctrl.clear_ephemeral_secrets();
+        });
         self.password_input.update(cx, |s, cx| s.clean(window, cx));
         self.otp_input.update(cx, |s, cx| s.clean(window, cx));
         self.password_input.focus_handle(cx).focus(window, cx);
@@ -189,7 +229,7 @@ impl LoginView {
     }
 
     fn submit_credentials(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.rate_limit_remaining.unwrap_or(0) > 0 {
+        if self.session.read(cx).is_busy() || self.rate_limit_remaining.unwrap_or(0) > 0 {
             return;
         }
         let username = self.username_input.read(cx).value().trim().to_string();
@@ -203,98 +243,35 @@ impl LoginView {
             return;
         }
 
-        self.start_signin_challenge(Credentials::new(username, password), true, window, cx);
+        self.error = None;
+        self.awaiting_challenge_advance = true;
+        let creds = Credentials::new(username, password);
+        self.session.update(cx, |ctrl, cx| {
+            ctrl.initiate_signin(creds, window, cx);
+        });
     }
 
     fn resend_otp(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.resend_cooldown > 0 || self.rate_limit_remaining.unwrap_or(0) > 0 {
+        if self.session.read(cx).is_busy()
+            || self.resend_cooldown > 0
+            || self.rate_limit_remaining.unwrap_or(0) > 0
+        {
             return;
         }
-        let Some(creds) = self.pending_creds.clone() else {
-            self.go_back_to_credentials(window, cx);
-            return;
-        };
-        self.start_signin_challenge(creds, false, window, cx);
-    }
-
-    fn start_signin_challenge(
-        &mut self,
-        creds: Credentials,
-        advance_to_otp: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.attempt_id = self.attempt_id.wrapping_add(1);
-        let req_attempt = self.attempt_id;
-        self.busy = true;
         self.error = None;
-        self.pending_creds = Some(creds.clone());
-        let settings = self.settings.clone();
-        let rt = self.tokio_rt.clone();
-        cx.notify();
-
-        let win_handle = window.window_handle();
-        cx.spawn(async move |this, cx| {
-            let res = cx
-                .background_executor()
-                .spawn(async move {
-                    rt.block_on(async move {
-                        let client = AuthClient::new(settings)?;
-                        client.initiate_signin(&creds).await
-                    })
-                })
-                .await;
-
-            let _ = cx.update_window(win_handle, |_, window, cx| {
-                let _ = this.update(cx, |view, cx| {
-                    if view.attempt_id != req_attempt {
-                        return;
-                    }
-                    view.busy = false;
-                    match res {
-                        Ok(challenge) => {
-                            view.masked_phone = Some(challenge.masked_phone);
-                            view.error = None;
-                            view.step = LoginStep::Otp;
-                            view.password_input.update(cx, |s, cx| s.clean(window, cx));
-                            if advance_to_otp {
-                                view.otp_input.update(cx, |s, cx| s.clean(window, cx));
-                            }
-                            view.start_cooldown_timer(None, Some(30), cx);
-                            view.otp_input.focus_handle(cx).focus(window, cx);
-                        }
-                        Err(err) => {
-                            if let AuthError::RateLimited {
-                                retry_after_secs: Some(secs),
-                                ..
-                            } = err
-                            {
-                                view.start_cooldown_timer(Some(secs), None, cx);
-                            }
-                            let is_bad_creds = matches!(err, AuthError::InvalidCredentials { .. });
-                            view.error = Some(err);
-                            if is_bad_creds {
-                                view.clear_ephemeral_secrets();
-                                view.password_input.update(cx, |s, cx| s.clean(window, cx));
-                                view.password_input.focus_handle(cx).focus(window, cx);
-                            }
-                        }
-                    }
-                    cx.notify();
-                });
-            });
-        })
-        .detach();
+        self.awaiting_challenge_advance = false;
+        let resent = self
+            .session
+            .update(cx, |ctrl, cx| ctrl.resend_signin(window, cx));
+        if !resent {
+            self.go_back_to_credentials(window, cx);
+        }
     }
 
     fn submit_otp(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.rate_limit_remaining.unwrap_or(0) > 0 {
+        if self.session.read(cx).is_busy() || self.rate_limit_remaining.unwrap_or(0) > 0 {
             return;
         }
-        let Some(creds) = self.pending_creds.clone() else {
-            self.go_back_to_credentials(window, cx);
-            return;
-        };
 
         // Trim only outer whitespace/newlines, NEVER strip leading zeros.
         let otp_raw = self.otp_input.read(cx).value().trim().to_string();
@@ -306,68 +283,13 @@ impl LoginView {
             return;
         }
 
-        let mut otp = OtpCode::new(otp_raw);
-        self.attempt_id = self.attempt_id.wrapping_add(1);
-        let req_attempt = self.attempt_id;
-        self.busy = true;
         self.error = None;
-        let settings = self.settings.clone();
-        let rt = self.tokio_rt.clone();
-        let otp_for_task = otp.clone();
-        let username_for_event = creds.username.clone();
+        let mut otp = OtpCode::new(otp_raw);
+        let otp_for_ctrl = otp.clone();
         otp.zeroize();
-        cx.notify();
-
-        let win_handle = window.window_handle();
-        cx.spawn(async move |this, cx| {
-            let res = cx
-                .background_executor()
-                .spawn(async move {
-                    rt.block_on(async move {
-                        let client = AuthClient::new(settings.clone())?;
-                        let token = client.verify_otp(&creds, &otp_for_task).await?;
-                        let store = TokenStore::os_default(&settings);
-                        client.commit_authenticated_session(&store, token).await
-                    })
-                })
-                .await;
-
-            let _ = cx.update_window(win_handle, |_, window, cx| {
-                let _ = this.update(cx, |view, cx| {
-                    if view.attempt_id != req_attempt {
-                        return;
-                    }
-                    view.busy = false;
-                    match res {
-                        Ok(session) => {
-                            view.clear_ephemeral_secrets();
-                            view.error = None;
-                            cx.emit(LoginEvent::Completed {
-                                session,
-                                username: username_for_event,
-                            });
-                        }
-                        Err(err) => {
-                            if let AuthError::RateLimited {
-                                retry_after_secs: Some(secs),
-                                ..
-                            } = err
-                            {
-                                view.start_cooldown_timer(Some(secs), None, cx);
-                            }
-                            if matches!(err, AuthError::OtpExpired { .. }) {
-                                view.resend_cooldown = 0;
-                                view.otp_input.update(cx, |s, cx| s.clean(window, cx));
-                                view.otp_input.focus_handle(cx).focus(window, cx);
-                            }
-                            view.error = Some(err);
-                        }
-                    }
-                    cx.notify();
-                });
-            });
-        })
-        .detach();
+        self.session.update(cx, |ctrl, cx| {
+            ctrl.verify_otp(otp_for_ctrl, window, cx);
+        });
     }
 
     fn start_cooldown_timer(
@@ -484,6 +406,7 @@ impl Render for LoginView {
         let theme = cx.theme();
         let is_dark = theme.is_dark();
         let lang = self.lang;
+        let busy = self.session.read(cx).is_busy();
         let rl_blocked = self.rate_limit_remaining.unwrap_or(0) > 0;
 
         let card = v_flex()
@@ -541,8 +464,8 @@ impl Render for LoginView {
                             .compact()
                             .icon(IconName::Globe)
                             .label(tr(lang, TextKey::LangSwitchLabel))
-                            .on_click(cx.listener(|this, _, _window, cx| {
-                                this.toggle_language(cx);
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_language(window, cx);
                             })),
                     ),
             )
@@ -596,8 +519,8 @@ impl Render for LoginView {
                             Input::new(&self.username_input)
                                 .prefix(Icon::new(IconName::User).with_size(Size::Small))
                                 .content_type(InputContentType::Username)
-                                .cleanable(!self.busy)
-                                .disabled(self.busy)
+                                .cleanable(!busy)
+                                .disabled(busy)
                                 .tab_index(1),
                         ),
                 )
@@ -615,7 +538,7 @@ impl Render for LoginView {
                             Input::new(&self.password_input)
                                 .content_type(InputContentType::Password)
                                 .mask_toggle()
-                                .disabled(self.busy)
+                                .disabled(busy)
                                 .tab_index(2),
                         ),
                 )
@@ -623,9 +546,9 @@ impl Render for LoginView {
                     Button::new("login-submit-creds")
                         .primary()
                         .w_full()
-                        .loading(self.busy)
-                        .disabled(self.busy || rl_blocked)
-                        .label(if self.busy {
+                        .loading(busy)
+                        .disabled(busy || rl_blocked)
+                        .label(if busy {
                             tr(lang, TextKey::SigningInCta)
                         } else {
                             tr(lang, TextKey::SignInCta)
@@ -682,8 +605,8 @@ impl Render for LoginView {
                             .child(
                                 Input::new(&self.otp_input)
                                     .content_type(InputContentType::OneTimeCode)
-                                    .cleanable(!self.busy)
-                                    .disabled(self.busy)
+                                    .cleanable(!busy)
+                                    .disabled(busy)
                                     .tab_index(1),
                             )
                             .child(
@@ -697,9 +620,9 @@ impl Render for LoginView {
                         Button::new("login-verify-otp")
                             .primary()
                             .w_full()
-                            .loading(self.busy)
-                            .disabled(self.busy || rl_blocked)
-                            .label(if self.busy {
+                            .loading(busy)
+                            .disabled(busy || rl_blocked)
+                            .label(if busy {
                                 tr(lang, TextKey::VerifyingOtpCta)
                             } else {
                                 tr(lang, TextKey::VerifyOtpCta)
@@ -729,7 +652,7 @@ impl Render for LoginView {
                                     .ghost()
                                     .compact()
                                     .icon(IconName::RefreshCw)
-                                    .disabled(self.busy || self.resend_cooldown > 0 || rl_blocked)
+                                    .disabled(busy || self.resend_cooldown > 0 || rl_blocked)
                                     .label(resend_label)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.resend_otp(window, cx);
@@ -745,8 +668,8 @@ impl Render for LoginView {
                 .compact()
                 .label(tr(lang, TextKey::ContinueOfflineCta))
                 .on_click(cx.listener(|this, _, window, cx| {
-                    this.attempt_id = this.attempt_id.wrapping_add(1);
-                    this.clear_ephemeral_secrets();
+                    this.session
+                        .update(cx, |ctrl, _| ctrl.clear_ephemeral_secrets());
                     this.password_input.update(cx, |s, cx| s.clean(window, cx));
                     this.otp_input.update(cx, |s, cx| s.clean(window, cx));
                     cx.emit(LoginEvent::SkippedOffline);
@@ -756,8 +679,8 @@ impl Render for LoginView {
                 .compact()
                 .label(tr(lang, TextKey::CancelSwitchCta))
                 .on_click(cx.listener(|this, _, window, cx| {
-                    this.attempt_id = this.attempt_id.wrapping_add(1);
-                    this.clear_ephemeral_secrets();
+                    this.session
+                        .update(cx, |ctrl, _| ctrl.clear_ephemeral_secrets());
                     this.password_input.update(cx, |s, cx| s.clean(window, cx));
                     this.otp_input.update(cx, |s, cx| s.clean(window, cx));
                     cx.emit(LoginEvent::CancelledSwitch);

@@ -27,7 +27,7 @@ enum BatchStreamMsg {
 /// Events emitted by [`BatchJobController`] to update results tables, logs, and history.
 #[derive(Debug, Clone)]
 pub enum BatchJobEvent {
-    InputChanged(Option<PathBuf>),
+    InputChanged,
     Validated(ValidationReport),
     ValidationFailed(String),
     Autofilled(AutofillSummary),
@@ -191,13 +191,7 @@ impl BatchJobController {
             ui.push_recent_file(p);
         }
         self.services.save_ui_settings();
-        cx.emit(BatchJobEvent::InputChanged(path));
-        cx.notify();
-    }
-
-    pub fn set_explicit_mapping(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
-        self.explicit_mapping = path;
-        self.validated_for_current_input = false;
+        cx.emit(BatchJobEvent::InputChanged);
         cx.notify();
     }
 
@@ -240,37 +234,12 @@ impl BatchJobController {
         cx.notify();
     }
 
-    pub fn reset_ledger(&self) -> bool {
-        self.reset_ledger
-    }
-
-    pub fn set_reset_ledger(&mut self, reset: bool, cx: &mut Context<Self>) {
-        self.reset_ledger = reset;
-        cx.notify();
-    }
-
     pub fn is_validated(&self) -> bool {
         self.validated_for_current_input
     }
 
     pub fn is_busy(&self) -> bool {
         self.validating || self.autofilling || self.running
-    }
-
-    pub fn is_running(&self) -> bool {
-        self.running
-    }
-
-    pub fn progress(&self) -> (usize, usize) {
-        (self.progress_done, self.progress_total)
-    }
-
-    pub fn last_autofill(&self) -> Option<&AutofillSummary> {
-        self.last_autofill.as_ref()
-    }
-
-    pub fn last_outcome(&self) -> Option<&RunOutcome> {
-        self.last_outcome.as_ref()
     }
 
     /// Cancel any active batch run.
@@ -426,11 +395,7 @@ impl BatchJobController {
             }),
         };
 
-        let batch_service = hssk_app::BatchService::with_store(
-            self.services.settings.clone(),
-            self.services.registry.clone(),
-            self.services.store.clone(),
-        );
+        let batch_service = self.services.batch_service.clone();
 
         self.services.tokio_rt.spawn(async move {
             match batch_service.run_batch(req, callbacks).await {

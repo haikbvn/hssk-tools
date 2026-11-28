@@ -6,9 +6,9 @@ use gpui_kit::{
     App, ClipboardItem, ObjectFit, ParentElement as _, Styled as _, StyledImage as _, Window, div,
     img, px,
 };
-use hssk_core::ui_settings::Language;
+use hssk_platform::events::Language;
 
-use crate::assets::ASSET_SPONSOR_MOMO;
+use crate::app::assets::ASSET_SPONSOR_MOMO;
 use crate::i18n::{TextKey, tr};
 
 pub fn open_sponsor_dialog(lang: Language, window: &mut Window, cx: &mut App) {

@@ -3477,49 +3477,13 @@ version = "2.0.0"
 dependencies = [
  "anyhow",
  "clap",
- "hssk-core",
+ "hssk-app",
+ "hssk-platform",
  "rpassword",
- "tokio",
- "tracing",
- "zeroize",
-]
-
-[[package]]
-name = "hssk-core"
-version = "2.0.0"
-dependencies = [
- "base64 0.22.1",
- "calamine",
- "chrono",
- "csv",
- "dirs 6.0.0",
- "dotenvy",
- "fs4",
- "httpdate",
- "indexmap",
- "keyring",
- "keyring-core",
- "plist",
- "rand 0.9.5",
- "regex",
- "reqwest",
- "rust_xlsxwriter",
- "semver",
- "serde",
- "serde-saphyr",
- "serde_json",
- "sha2 0.11.1",
  "tempfile",
- "thiserror 2.0.21",
  "tokio",
- "tokio-util",
  "tracing",
- "tracing-subscriber",
- "winreg",
- "wiremock",
- "yaml-edit",
  "zeroize",
- "zip",
 ]
 
 [[package]]
@@ -3527,14 +3491,11 @@ name = "hssk-gui"
 version = "2.0.0"
 dependencies = [
  "anyhow",
- "chrono",
- "csv",
  "gpui-kit",
- "hssk-core",
- "indexmap",
+ "hssk-app",
+ "hssk-platform",
  "open",
  "rfd",
- "serde-saphyr",
  "serde_json",
  "tempfile",
  "tokio",
@@ -5686,19 +5647,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
-name = "plist"
-version = "1.10.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d86a77b7d9cdebd9643c180c158748db7d894b24a3935ed4b5843e698ae086eb"
-dependencies = [
- "base64 0.23.1",
- "indexmap",
- "quick-xml 0.42.0",
- "serde",
- "time",
-]
-
-[[package]]
 name = "png"
 version = "0.17.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7565,7 +7513,6 @@ dependencies = [
  "powerfmt",
  "serde_core",
  "time-core",
- "time-macros",
 ]
 
 [[package]]
@@ -7573,16 +7520,6 @@ name = "time-core"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e1c906769ad99c88eaa54e728060edef082f8e358ff32030cb7c7d315e81109"
-
-[[package]]
-name = "time-macros"
-version = "0.2.32"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7e689342a48d2ea927c87ea50cabf8594854bf940e9310208848d680d668ed85"
-dependencies = [
- "num-conv",
- "time-core",
-]
 
 [[package]]
 name = "tiny-keccak"

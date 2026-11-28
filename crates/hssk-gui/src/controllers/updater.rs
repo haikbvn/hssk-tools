@@ -239,11 +239,11 @@ impl UpdaterController {
                 while let Ok(msg) = rx.try_recv() {
                     match msg {
                         DownloadMsg::Progress(done, total) => {
-                            let pct = if total > 0 {
-                                ((done.saturating_mul(100)) / total).min(100) as u32
-                            } else {
-                                0
-                            };
+                            let pct = done
+                                .saturating_mul(100)
+                                .checked_div(total)
+                                .unwrap_or(0)
+                                .min(100) as u32;
                             latest_pct = Some(pct);
                         }
                         DownloadMsg::Finished(path) => {

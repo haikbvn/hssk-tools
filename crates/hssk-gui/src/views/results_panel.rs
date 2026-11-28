@@ -23,15 +23,14 @@ use gpui_kit::{
     App, AppContext as _, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, Styled as _, Subscription, Window, div, px,
 };
-use hssk_core::events::{Msg, RowStatus};
-use hssk_core::pipeline::results::RowOutcome;
-use hssk_core::ui_settings::Language;
+use hssk_app::{FAILED_ROWS_FILENAME, RowOutcome};
+use hssk_platform::events::{Language, Msg, RowStatus};
 use serde_json::Value;
 
+use crate::app::theme::{SemanticTone, pill_bg, status_tone, tone_color};
 use crate::i18n::{
     TextKey, format_progress_status, render_all, render_validation_row, tr, translate_status,
 };
-use crate::theme::{SemanticTone, pill_bg, status_tone, tone_color};
 
 pub const FLUSH_INTERVAL_MS: u64 = 120;
 pub const FILTER_DEBOUNCE_MS: u64 = 200;
@@ -66,16 +65,6 @@ impl ValidationProblem {
     pub fn has_errors(&self) -> bool {
         !self.errors.is_empty()
     }
-}
-
-/// Summary returned when an offline validation pass completes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ValidationSummary {
-    pub valid: usize,
-    pub invalid: usize,
-    pub warns: usize,
-    pub total: usize,
-    pub cancelled: bool,
 }
 
 /// Filter selector key for the results status dropdown.
@@ -468,13 +457,13 @@ impl ResultTableModel {
     pub fn write_visible_csv(&self, path: &Path) -> anyhow::Result<()> {
         let mut file = BufWriter::new(File::create(path)?);
         file.write_all(b"\xEF\xBB\xBF")?;
-        let mut wtr = csv::WriterBuilder::new()
-            .terminator(csv::Terminator::CRLF)
-            .from_writer(file);
 
         let cols = self.visible_column_ids();
-        let headers: Vec<&str> = cols.iter().map(|&c| self.column_header(c)).collect();
-        wtr.write_record(&headers)?;
+        let headers: Vec<String> = cols
+            .iter()
+            .map(|&c| self.column_header(c).to_string())
+            .collect();
+        write_csv_line(&mut file, &headers)?;
 
         for &raw_ix in &self.visible_indices {
             if let Some(row) = self.all_rows.get(raw_ix) {
@@ -482,10 +471,10 @@ impl ResultTableModel {
                     .iter()
                     .map(|&logical| row.logical_cell(logical, self.lang))
                     .collect();
-                wtr.write_record(&record)?;
+                write_csv_line(&mut file, &record)?;
             }
         }
-        wtr.flush()?;
+        file.flush()?;
         Ok(())
     }
 
@@ -538,6 +527,28 @@ impl ResultTableModel {
             if desc { ord.reverse() } else { ord }
         });
     }
+}
+
+fn write_csv_line(w: &mut impl Write, fields: &[String]) -> std::io::Result<()> {
+    for (idx, field) in fields.iter().enumerate() {
+        if idx > 0 {
+            w.write_all(b",")?;
+        }
+        if field.contains([',', '"', '\n', '\r']) {
+            w.write_all(b"\"")?;
+            for ch in field.chars() {
+                if ch == '"' {
+                    w.write_all(b"\"\"")?;
+                } else {
+                    write!(w, "{ch}")?;
+                }
+            }
+            w.write_all(b"\"")?;
+        } else {
+            w.write_all(field.as_bytes())?;
+        }
+    }
+    w.write_all(b"\r\n")
 }
 
 /// Counter pill item displayed beside the progress status line.
@@ -794,6 +805,8 @@ pub struct ResultsPanel {
     filter_epoch: u64,
     last_run_dir: Option<PathBuf>,
     last_results_file: Option<PathBuf>,
+    last_failed_rows_file: Option<PathBuf>,
+    last_failed_count: usize,
     _subs: Vec<Subscription>,
 }
 
@@ -866,6 +879,8 @@ impl ResultsPanel {
             filter_epoch: 0,
             last_run_dir: None,
             last_results_file: None,
+            last_failed_rows_file: None,
+            last_failed_count: 0,
             _subs: vec![sub_filter, sub_resize],
         }
     }
@@ -900,6 +915,8 @@ impl ResultsPanel {
         self.logs.clear();
         self.last_run_dir = None;
         self.last_results_file = None;
+        self.last_failed_rows_file = None;
+        self.last_failed_count = 0;
         self.run_start = Instant::now();
 
         self.table_state.update(cx, |table, cx| {
@@ -934,13 +951,18 @@ impl ResultsPanel {
         cx.notify();
     }
 
-    pub fn add_row(&mut self, outcome: RowOutcome, cx: &mut Context<Self>) {
-        *self.counts.entry(outcome.status).or_insert(0) += 1;
-        self.counter_dirty = true;
-        let row = ResultRow::from_outcome(&outcome);
+    pub fn add_rows(&mut self, outcomes: Vec<RowOutcome>, cx: &mut Context<Self>) {
+        if outcomes.is_empty() {
+            return;
+        }
         self.table_state.update(cx, |table, _| {
-            table.delegate_mut().model.enqueue(row);
+            let model = &mut table.delegate_mut().model;
+            for outcome in outcomes {
+                *self.counts.entry(outcome.status).or_insert(0) += 1;
+                model.enqueue(ResultRow::from_outcome(&outcome));
+            }
         });
+        self.counter_dirty = true;
         self.schedule_flush(cx);
     }
 
@@ -952,9 +974,22 @@ impl ResultsPanel {
         self.schedule_flush(cx);
     }
 
-    pub fn record_run(&mut self, run_dir: PathBuf, cx: &mut Context<Self>) {
+    pub fn record_run_outcome(
+        &mut self,
+        run_dir: PathBuf,
+        has_results_xlsx: bool,
+        has_failed_rows_xlsx: bool,
+        failed_count: usize,
+        cx: &mut Context<Self>,
+    ) {
         let results_xlsx = run_dir.join("results.xlsx");
-        self.last_results_file = results_xlsx.exists().then_some(results_xlsx);
+        self.last_results_file =
+            (has_results_xlsx || results_xlsx.is_file()).then_some(results_xlsx);
+        let failed_xlsx = run_dir.join(FAILED_ROWS_FILENAME);
+        self.last_failed_rows_file = (failed_count > 0
+            && (has_failed_rows_xlsx || failed_xlsx.is_file()))
+        .then_some(failed_xlsx);
+        self.last_failed_count = failed_count;
         self.last_run_dir = Some(run_dir);
         cx.notify();
     }
@@ -1353,6 +1388,10 @@ impl Render for ResultsPanel {
 
         // Bottom export & open buttons
         let open_results_path = self.last_results_file.clone();
+        let open_failed_path = self
+            .last_failed_rows_file
+            .clone()
+            .filter(|_| self.last_failed_count > 0);
         let open_report_path = self.last_run_dir.clone();
         let bottom_bar = h_flex()
             .items_center()
@@ -1373,6 +1412,19 @@ impl Render for ResultsPanel {
                 h_flex()
                     .items_center()
                     .gap(px(8.0))
+                    .when_some(open_failed_path, |this, failed_path| {
+                        this.child(
+                            Button::new("results-open-failed-rows")
+                                .secondary()
+                                .compact()
+                                .icon(IconName::TriangleAlert)
+                                .label(tr(lang, TextKey::BtnOpenFailedRows))
+                                .tooltip(tr(lang, TextKey::TipOpenFailedRows))
+                                .on_click(move |_, _, _| {
+                                    let _ = open::that(&failed_path);
+                                }),
+                        )
+                    })
                     .child(
                         Button::new("results-open-xlsx")
                             .secondary()
@@ -1420,7 +1472,7 @@ impl Render for ResultsPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hssk_core::events::MessageCode;
+    use hssk_platform::events::MessageCode;
     use serde_json::json;
     use tempfile::tempdir;
 

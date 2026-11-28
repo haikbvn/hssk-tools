@@ -7,7 +7,7 @@ use gpui_kit::{
     App, AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _,
     Render, Styled as _, Window, div, px,
 };
-use hssk_core::ui_settings::Language;
+use hssk_platform::events::Language;
 
 use crate::i18n::{TextKey, tr};
 

@@ -15,6 +15,9 @@ use crate::app::root::NavTarget;
 use crate::app::theme::surface_tint;
 use crate::i18n::{TextKey, tr};
 
+type NavClickHandler = Rc<dyn Fn(&mut Window, &mut App) + 'static>;
+type NavSelectHandler = Rc<dyn Fn(NavTarget, &mut Window, &mut App) + 'static>;
+
 /// Single clickable destination inside [`NavRail`].
 pub struct NavRailItem {
     pub id: ElementId,
@@ -23,7 +26,7 @@ pub struct NavRailItem {
     pub badge: Option<SharedString>,
     pub active: bool,
     pub disabled: bool,
-    pub on_click: Rc<dyn Fn(&mut Window, &mut App) + 'static>,
+    pub on_click: NavClickHandler,
 }
 
 /// Named group of [`NavRailItem`] entries (e.g. `Hồ sơ lâm sàng`, `Công cụ`).
@@ -194,7 +197,7 @@ pub fn build_workspace_nav_sections(
     lang: Language,
     active: &NavTarget,
     disabled: bool,
-    on_select: Rc<dyn Fn(NavTarget, &mut Window, &mut App) + 'static>,
+    on_select: NavSelectHandler,
 ) -> Vec<NavRailSection> {
     let mut clinical_items = Vec::new();
     let mut tool_module_items = Vec::new();

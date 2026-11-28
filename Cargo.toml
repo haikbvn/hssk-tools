@@ -5,7 +5,6 @@ members = [
     "crates/hssk-jobs",
     "crates/hssk-modules",
     "crates/hssk-app",
-    "crates/hssk-core",
     "crates/hssk-cli",
     "crates/hssk-gui",
 ]
@@ -34,7 +33,6 @@ indexmap = { version = "2", features = ["serde"] }
 keyring = "4.2"
 keyring-core = "1.1"
 open = "5.4"
-plist = "1"
 rand = "0.9"
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "stream", "charset", "http2", "system-proxy"] }
@@ -53,7 +51,6 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"
 tokio-util = "0.7"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
-winreg = "0.56"
 winresource = "0.1"
 wiremock = "0.6"
 yaml-edit = "0.3"
