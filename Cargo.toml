@@ -4,6 +4,7 @@ members = [
     "crates/hssk-schema",
     "crates/hssk-jobs",
     "crates/hssk-modules",
+    "crates/hssk-app",
     "crates/hssk-core",
     "crates/hssk-cli",
     "crates/hssk-gui",

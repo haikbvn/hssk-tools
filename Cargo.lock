@@ -3449,6 +3449,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "hssk-app"
+version = "2.0.0"
+dependencies = [
+ "calamine",
+ "chrono",
+ "hssk-jobs",
+ "hssk-modules",
+ "hssk-platform",
+ "hssk-schema",
+ "indexmap",
+ "rust_xlsxwriter",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "wiremock",
+ "zeroize",
+]
+
+[[package]]
 name = "hssk-cli"
 version = "2.0.0"
 dependencies = [
