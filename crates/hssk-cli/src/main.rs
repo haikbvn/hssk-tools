@@ -1,33 +1,32 @@
 use std::io::{self, BufRead, IsTerminal, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use clap::{Parser, Subcommand};
 use zeroize::{Zeroize, Zeroizing};
 
-use hssk_core::CancellationToken;
-use hssk_core::auth::{
-    AuthClient, Credentials, OtpCode, ProfileOutcome, TokenStore, clear_profile, mask,
+use hssk_app::{
+    AutofillService, BatchMode, BatchRunRequest, BatchService, Callbacks, ClinicalModule,
+    DEFAULT_MODULE_ID, ExecutionMode, HistoryService, LiveConfirmation, MappingProfileService,
+    ModuleCapabilities, ModuleRegistry, RowOutcome, RunHistoryEntry, SessionService, TemplateMode,
+    ValidationService, status_token,
 };
-use hssk_core::config::Settings;
-use hssk_core::errors::AuthError;
-use hssk_core::events::{LogEvent, render_en, render_log_en};
-use hssk_core::excel::{coerce, reader, template};
-use hssk_core::logging::init_logging;
-use hssk_core::mapping::{MappingConfig, filter_for_delete, load_mapping};
-use hssk_core::payload::builder;
-use hssk_core::pipeline::ledger::Ledger;
-use hssk_core::pipeline::results::{RowOutcome, status_token};
-use hssk_core::pipeline::runner::{self, Callbacks, RunOptions};
-use hssk_core::ui_settings::UiSettings;
+use hssk_platform::CancellationToken;
+use hssk_platform::auth::{Credentials, OtpCode, ProfileOutcome, mask};
+use hssk_platform::config::Settings;
+use hssk_platform::errors::AuthError;
+use hssk_platform::events::{Language, LogEvent, render_en, render_log_en};
+use hssk_platform::logging::init_logging;
+use hssk_platform::storage::{RunFilter, SqliteStore};
+use hssk_platform::ui_settings::UiSettings;
 
 #[derive(Parser)]
 #[command(
     name = "hssk",
-    version = hssk_core::crate_version(),
-    about = "HSSK Portal CLI — sign in, generate Excel templates, validate, and push batches"
+    version = hssk_platform::crate_version(),
+    about = "HSSK Portal CLI — sign in, inspect modules, generate Excel templates, validate, autofill, and push batches"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -44,12 +43,14 @@ enum Commands {
     },
     /// Clear saved authentication token and cached facility profile
     Logout,
+    /// List registered clinical modules and their capabilities
+    Modules,
     /// Generate a blank Excel template matching the mapping
     Template {
         /// Output .xlsx path
         #[arg(short = 'o', long = "output", default_value = "hssk_template.xlsx")]
         output: PathBuf,
-        /// Mapping YAML path (defaults to user config)
+        /// Mapping YAML path (defaults to per-module user config)
         #[arg(short = 'm', long = "mapping")]
         mapping: Option<PathBuf>,
         /// Omit the example rows
@@ -64,25 +65,55 @@ enum Commands {
         /// Template for `hssk delete` (2 columns: 'Mã định danh' + 'Mã hồ sơ')
         #[arg(long, conflicts_with = "update")]
         delete: bool,
+        /// Clinical module identifier
+        #[arg(long, value_name = "ID", default_value = DEFAULT_MODULE_ID)]
+        module: String,
     },
     /// Offline mapping/data validation (no network)
     Validate {
         /// Excel file path
         #[arg(short = 'i', long = "input")]
         input: PathBuf,
-        /// Mapping YAML path (defaults to user config)
+        /// Mapping YAML path (defaults to per-module user config)
         #[arg(short = 'm', long = "mapping")]
         mapping: Option<PathBuf>,
         /// Validate a `hssk delete` file (2-column identifier + medicalRecordId mapping)
         #[arg(long)]
         delete: bool,
+        /// Clinical module identifier
+        #[arg(long, value_name = "ID", default_value = DEFAULT_MODULE_ID)]
+        module: String,
+    },
+    /// Offline fill blank 'Mã hồ sơ' cells from local hssk.db ledger into a new workbook
+    Autofill {
+        /// Input Excel file path
+        #[arg(short = 'i', long = "input")]
+        input: PathBuf,
+        /// Output .xlsx path (defaults to <stem>_autofilled.xlsx next to input)
+        #[arg(short = 'o', long = "output")]
+        output: Option<PathBuf>,
+        /// Mapping YAML path (defaults to per-module user config)
+        #[arg(short = 'm', long = "mapping")]
+        mapping: Option<PathBuf>,
+        /// Clinical module identifier
+        #[arg(long, value_name = "ID", default_value = DEFAULT_MODULE_ID)]
+        module: String,
+    },
+    /// Query batch run history stored in local SQLite (hssk.db)
+    History {
+        /// Filter by clinical module identifier
+        #[arg(long, value_name = "ID")]
+        module: Option<String>,
+        /// Maximum number of runs to display
+        #[arg(long)]
+        limit: Option<usize>,
     },
     /// Run the create push (dry-run by default)
     Run {
         /// Excel file path
         #[arg(short = 'i', long = "input")]
         input: PathBuf,
-        /// Mapping YAML path (defaults to user config)
+        /// Mapping YAML path (defaults to per-module user config)
         #[arg(short = 'm', long = "mapping")]
         mapping: Option<PathBuf>,
         /// Actually send (default is dry-run)
@@ -94,7 +125,7 @@ enum Commands {
         /// Min seconds between requests
         #[arg(long)]
         delay: Option<f64>,
-        /// Clear the processed-rows ledger before running
+        /// Clear the processed-rows ledger for this module before running
         #[arg(long = "reset-ledger")]
         reset_ledger: bool,
         /// Re-send rows a previous interrupted run left in 'pending' state
@@ -104,13 +135,16 @@ enum Commands {
         /// Skip the production confirmation prompt
         #[arg(long)]
         yes: bool,
+        /// Clinical module identifier
+        #[arg(long, value_name = "ID", default_value = DEFAULT_MODULE_ID)]
+        module: String,
     },
     /// Update existing records (dry-run by default); uses mapping.update.yaml
     Update {
         /// Excel file path
         #[arg(short = 'i', long = "input")]
         input: PathBuf,
-        /// Mapping YAML path (defaults to user config)
+        /// Mapping YAML path (defaults to per-module user config)
         #[arg(short = 'm', long = "mapping")]
         mapping: Option<PathBuf>,
         /// Actually send (default is dry-run)
@@ -125,13 +159,16 @@ enum Commands {
         /// Skip the production confirmation prompt
         #[arg(long)]
         yes: bool,
+        /// Clinical module identifier
+        #[arg(long, value_name = "ID", default_value = DEFAULT_MODULE_ID)]
+        module: String,
     },
     /// Delete existing records by 'Mã hồ sơ' (dry-run by default); uses mapping.update.yaml
     Delete {
         /// Excel file path
         #[arg(short = 'i', long = "input")]
         input: PathBuf,
-        /// Mapping YAML path (defaults to user config)
+        /// Mapping YAML path (defaults to per-module user config)
         #[arg(short = 'm', long = "mapping")]
         mapping: Option<PathBuf>,
         /// Actually send (default is dry-run)
@@ -146,6 +183,9 @@ enum Commands {
         /// Skip the production confirmation prompt
         #[arg(long)]
         yes: bool,
+        /// Clinical module identifier
+        #[arg(long, value_name = "ID", default_value = DEFAULT_MODULE_ID)]
+        module: String,
     },
 }
 
@@ -160,6 +200,7 @@ async fn main() -> ExitCode {
     let result = match cli.command {
         Commands::Login { username } => cmd_login(&settings, username).await,
         Commands::Logout => cmd_logout(&settings),
+        Commands::Modules => cmd_modules(),
         Commands::Template {
             output,
             mapping,
@@ -167,8 +208,10 @@ async fn main() -> ExitCode {
             no_protect,
             update,
             delete,
+            module,
         } => cmd_template(
             &settings,
+            &module,
             output,
             mapping,
             no_examples,
@@ -180,7 +223,15 @@ async fn main() -> ExitCode {
             input,
             mapping,
             delete,
-        } => cmd_validate(&settings, input, mapping, delete),
+            module,
+        } => cmd_validate(&settings, &module, input, mapping, delete),
+        Commands::Autofill {
+            input,
+            output,
+            mapping,
+            module,
+        } => cmd_autofill(&settings, &module, input, output, mapping),
+        Commands::History { module, limit } => cmd_history(&settings, module, limit),
         Commands::Run {
             input,
             mapping,
@@ -190,10 +241,12 @@ async fn main() -> ExitCode {
             reset_ledger,
             retry_pending,
             yes,
+            module,
         } => {
-            cmd_run(
+            cmd_batch(
                 &settings,
                 BatchArgs {
+                    module,
                     input,
                     mapping,
                     commit,
@@ -201,6 +254,7 @@ async fn main() -> ExitCode {
                     delay,
                     yes,
                 },
+                BatchMode::Create,
                 reset_ledger,
                 retry_pending,
             )
@@ -213,10 +267,12 @@ async fn main() -> ExitCode {
             limit,
             delay,
             yes,
+            module,
         } => {
-            cmd_update(
+            cmd_batch(
                 &settings,
                 BatchArgs {
+                    module,
                     input,
                     mapping,
                     commit,
@@ -224,6 +280,9 @@ async fn main() -> ExitCode {
                     delay,
                     yes,
                 },
+                BatchMode::Update,
+                false,
+                false,
             )
             .await
         }
@@ -234,10 +293,12 @@ async fn main() -> ExitCode {
             limit,
             delay,
             yes,
+            module,
         } => {
-            cmd_delete(
+            cmd_batch(
                 &settings,
                 BatchArgs {
+                    module,
                     input,
                     mapping,
                     commit,
@@ -245,6 +306,9 @@ async fn main() -> ExitCode {
                     delay,
                     yes,
                 },
+                BatchMode::Delete,
+                false,
+                false,
             )
             .await
         }
@@ -290,13 +354,13 @@ async fn cmd_login(settings: &Settings, username_arg: Option<String>) -> Result<
     };
 
     let mut creds = Credentials::new(username.clone(), password.as_str().to_string());
-    let client = AuthClient::new(settings.clone())?;
+    let session_service = SessionService::new(settings.clone());
 
     println!("  Signing in...");
-    let challenge = match client.initiate_signin(&creds).await {
+    let challenge = match session_service.initiate_signin(&creds).await {
         Ok(ch) => ch,
         Err(err) => {
-            creds.password.zeroize();
+            creds.zeroize();
             return Err(anyhow::anyhow!(format_auth_err(&err)));
         }
     };
@@ -308,7 +372,7 @@ async fn cmd_login(settings: &Settings, username_arg: Option<String>) -> Result<
         let mut otp_raw = match prompt_otp("OTP code: ")? {
             Some(code) => code,
             None => {
-                creds.password.zeroize();
+                creds.zeroize();
                 eprintln!("Cancelled.");
                 return Ok(ExitCode::from(130));
             }
@@ -317,7 +381,7 @@ async fn cmd_login(settings: &Settings, username_arg: Option<String>) -> Result<
         otp_raw.zeroize();
 
         println!("  Verifying OTP...");
-        let token_res = client.verify_otp(&creds, &otp).await;
+        let token_res = session_service.verify_otp(&creds, &otp).await;
         otp.zeroize();
         match token_res {
             Ok(token_data) => break token_data,
@@ -328,16 +392,15 @@ async fn cmd_login(settings: &Settings, username_arg: Option<String>) -> Result<
                 );
             }
             Err(err) => {
-                creds.password.zeroize();
+                creds.zeroize();
                 return Err(anyhow::anyhow!(format_auth_err(&err)));
             }
         }
     };
-    creds.password.zeroize();
+    creds.zeroize();
 
-    let store = TokenStore::os_default(settings);
-    let session = client
-        .commit_authenticated_session(&store, token_data)
+    let session = session_service
+        .commit_authenticated_session(token_data)
         .await
         .map_err(|err| anyhow::anyhow!(format_auth_err(&err)))?;
 
@@ -368,40 +431,91 @@ async fn cmd_login(settings: &Settings, username_arg: Option<String>) -> Result<
 }
 
 fn cmd_logout(settings: &Settings) -> Result<ExitCode> {
-    let store = TokenStore::os_default(settings);
-    store
-        .clear_token()
+    let session_service = SessionService::new(settings.clone());
+    session_service
+        .logout()
         .map_err(|err| anyhow::anyhow!(format_auth_err(&err)))?;
-    clear_profile(settings).context("clear profile.json")?;
     println!("✓ Signed out and local credentials cleared.");
     Ok(ExitCode::SUCCESS)
 }
 
-fn resolve_mapping(
-    settings: &Settings,
-    path: Option<&Path>,
-    update: bool,
-    delete: bool,
-) -> Result<MappingConfig> {
-    let mapping_path = match path {
-        Some(p) => p.to_path_buf(),
-        None => settings.ensure_mapping_file()?,
-    };
-    let overlay_path = if update || delete {
-        Some(settings.ensure_update_overlay_file()?)
+fn format_capabilities(caps: ModuleCapabilities) -> String {
+    let mut labels = Vec::new();
+    if caps.supports_create {
+        labels.push("create");
+    }
+    if caps.supports_update {
+        labels.push("update");
+    }
+    if caps.supports_delete {
+        labels.push("delete");
+    }
+    if caps.supports_export {
+        labels.push("export");
+    }
+    if caps.supports_autofill {
+        labels.push("autofill");
+    }
+    if labels.is_empty() {
+        "none".to_string()
     } else {
-        None
-    };
-    let mapping = load_mapping(&mapping_path, overlay_path.as_deref())?;
-    if delete {
-        Ok(filter_for_delete(&mapping)?)
-    } else {
-        Ok(mapping)
+        labels.join(", ")
     }
 }
 
+fn format_modules_list(registry: &ModuleRegistry) -> String {
+    let modules = registry.list();
+    if modules.is_empty() {
+        return "No modules registered.".to_string();
+    }
+
+    let mut lines = vec![format!(
+        "{:<18} {:<24} {}",
+        "ID", "DISPLAY NAME", "CAPABILITIES"
+    )];
+    for module in modules {
+        let caps = format_capabilities(module.capabilities());
+        lines.push(format!(
+            "{:<18} {:<24} {}",
+            module.id(),
+            module.display_name(Language::En),
+            caps
+        ));
+        let desc = module.description(Language::En);
+        if !desc.trim().is_empty() {
+            lines.push(format!("  {desc}"));
+        }
+    }
+    lines.join("\n")
+}
+
+fn cmd_modules() -> Result<ExitCode> {
+    let registry = ModuleRegistry::with_builtin_modules();
+    println!("{}", format_modules_list(&registry));
+    Ok(ExitCode::SUCCESS)
+}
+
+fn ensure_mode_supported(module: &dyn ClinicalModule, mode: BatchMode) -> Result<()> {
+    let caps = module.capabilities();
+    let supported = match mode {
+        BatchMode::Create => caps.supports_create,
+        BatchMode::Update => caps.supports_update,
+        BatchMode::Delete => caps.supports_delete,
+    };
+    if !supported {
+        anyhow::bail!(
+            "Module '{}' does not support {} operations.",
+            module.id(),
+            mode.as_kind_str()
+        );
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn cmd_template(
     settings: &Settings,
+    module_id: &str,
     output: PathBuf,
     mapping_path: Option<PathBuf>,
     no_examples: bool,
@@ -409,80 +523,196 @@ fn cmd_template(
     update: bool,
     delete: bool,
 ) -> Result<ExitCode> {
-    let mapping = resolve_mapping(settings, mapping_path.as_deref(), update, delete)?;
-    let out = template::make_template(&mapping, &output, !no_examples, !no_protect)?;
+    let (template_mode, batch_mode) = if delete {
+        (TemplateMode::Delete, BatchMode::Delete)
+    } else if update {
+        (TemplateMode::Update, BatchMode::Update)
+    } else {
+        (TemplateMode::Create, BatchMode::Create)
+    };
+
+    let registry = ModuleRegistry::with_builtin_modules();
+    let module = registry.resolve(module_id)?;
+    ensure_mode_supported(&*module, batch_mode)?;
+
+    let batch_service = BatchService::open(settings.clone())?;
+    let out = batch_service.generate_template(
+        module.id(),
+        template_mode,
+        &output,
+        mapping_path.as_deref(),
+        !no_examples,
+        !no_protect,
+    )?;
     println!("✓ Template written to {}", out.display());
     Ok(ExitCode::SUCCESS)
 }
 
 fn cmd_validate(
     settings: &Settings,
+    module_id: &str,
     input: PathBuf,
     mapping_path: Option<PathBuf>,
     delete: bool,
 ) -> Result<ExitCode> {
-    let mapping = resolve_mapping(settings, mapping_path.as_deref(), false, delete)?;
-    let bad = builder::validate_targets(&mapping);
-    if !bad.is_empty() {
-        println!("✗ Mapping uses unknown API field target(s): {bad:?}");
-        return Ok(ExitCode::from(1));
-    }
-    let rows = reader::read_rows(
+    let mode = if delete {
+        BatchMode::Delete
+    } else {
+        BatchMode::Create
+    };
+    let registry = ModuleRegistry::with_builtin_modules();
+    let module = registry.resolve(module_id)?;
+    ensure_mode_supported(&*module, mode)?;
+
+    let profile_service = MappingProfileService::new(settings.clone());
+    let report = ValidationService::validate_with_profile(
+        &profile_service,
+        &*module,
+        mode,
         &input,
-        &mapping,
-        Some(|m: hssk_core::events::Msg| println!("  ⚠ {}", render_en(&m))),
+        mapping_path.as_deref(),
     )?;
 
-    let mut valid = 0usize;
-    let mut invalid = 0usize;
-    for row in &rows {
-        let r = coerce::coerce_row(&row.raw, &mapping, row.row_index);
-        if r.ok() {
-            valid += 1;
-        } else {
-            invalid += 1;
-            let errs: Vec<String> = r.errors.iter().map(render_en).collect();
+    for msg in &report.header_warnings {
+        println!("  ⚠ {}", render_en(msg));
+    }
+
+    for row in &report.rows {
+        if !row.ok() {
+            let errs: Vec<String> = row.errors.iter().map(render_en).collect();
             println!("  row {}: ERROR  {}", row.row_index, errs.join("; "));
         }
-        for w in &r.warnings {
+        for w in &row.warnings {
             println!("  row {}: warn   {}", row.row_index, render_en(w));
         }
     }
-    println!("\n{valid} valid, {invalid} invalid, {} total.", rows.len());
-    Ok(if invalid == 0 {
+
+    println!(
+        "\n{} valid, {} invalid, {} total.",
+        report.valid_rows, report.invalid_rows, report.total_rows
+    );
+    Ok(if report.is_ok() {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)
     })
 }
 
+fn cmd_autofill(
+    settings: &Settings,
+    module_id: &str,
+    input: PathBuf,
+    output: Option<PathBuf>,
+    mapping_path: Option<PathBuf>,
+) -> Result<ExitCode> {
+    let registry = ModuleRegistry::with_builtin_modules();
+    let module = registry.resolve(module_id)?;
+    if !module.capabilities().supports_autofill {
+        anyhow::bail!(
+            "Module '{}' does not support offline record-ID autofill.",
+            module.id()
+        );
+    }
+
+    let db_path = settings.db_file()?;
+    let store = Arc::new(SqliteStore::open(&db_path)?);
+    let mapping_service = MappingProfileService::new(settings.clone());
+    let service = AutofillService::new(store, mapping_service);
+
+    let summary =
+        service.autofill_workbook(&*module, &input, output.as_deref(), mapping_path.as_deref())?;
+
+    println!(
+        "✓ Autofilled workbook written to {}",
+        summary.output_path.display()
+    );
+    println!(
+        "  total: {}, matched: {}, already filled: {}, unmatched: {}",
+        summary.total_rows, summary.matched, summary.already_filled, summary.unmatched
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+fn format_history_table(entries: &[RunHistoryEntry]) -> String {
+    if entries.is_empty() {
+        return "No batch runs recorded.".to_string();
+    }
+
+    let mut lines = vec![format!(
+        "{:<22} {:<16} {:<18} {:<19} {:>5} {:>5} {:>5} {:>5}  {}",
+        "RUN ID", "MODULE", "MODE", "STARTED", "TOTAL", "OK", "FAIL", "SKIP", "STATUS"
+    )];
+    for entry in entries {
+        let r = &entry.record;
+        let mode_label = format!(
+            "{} ({})",
+            r.kind,
+            if r.dry_run { "dry-run" } else { "LIVE" }
+        );
+        let status = if r.aborted {
+            "ABORTED"
+        } else if r.failed_count > 0 {
+            "HAS ERRORS"
+        } else {
+            "OK"
+        };
+        lines.push(format!(
+            "{:<22} {:<16} {:<18} {:<19} {:>5} {:>5} {:>5} {:>5}  {}",
+            r.id,
+            r.module_id,
+            mode_label,
+            r.started_at,
+            r.total_rows,
+            r.ok_count,
+            r.failed_count,
+            r.skipped_count,
+            status
+        ));
+
+        let mut artifacts = Vec::new();
+        if entry.artifacts.results_xlsx.is_some() {
+            artifacts.push("results.xlsx");
+        }
+        if entry.artifacts.failed_rows_xlsx.is_some() {
+            artifacts.push("failed_rows.xlsx");
+        }
+        if artifacts.is_empty() {
+            lines.push(format!("  dir: {}", entry.artifacts.run_dir.display()));
+        } else {
+            lines.push(format!(
+                "  dir: {} [{}]",
+                entry.artifacts.run_dir.display(),
+                artifacts.join(", ")
+            ));
+        }
+    }
+    lines.join("\n")
+}
+
+fn cmd_history(
+    settings: &Settings,
+    module: Option<String>,
+    limit: Option<usize>,
+) -> Result<ExitCode> {
+    let history = HistoryService::open(settings)?;
+    let filter = RunFilter {
+        module_id: module,
+        limit,
+        ..Default::default()
+    };
+    let entries = history.list_runs_with_artifacts(&filter)?;
+    println!("{}", format_history_table(&entries));
+    Ok(ExitCode::SUCCESS)
+}
+
 struct BatchArgs {
+    module: String,
     input: PathBuf,
     mapping: Option<PathBuf>,
     commit: bool,
     limit: Option<usize>,
     delay: Option<f64>,
     yes: bool,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BatchKind {
-    Create,
-    Update,
-    Delete,
-}
-
-fn load_valid_token(settings: &Settings) -> Result<Zeroizing<String>> {
-    let store = TokenStore::os_default(settings);
-    let Some(token_data) = store.load_token() else {
-        anyhow::bail!("No saved authentication token found. Please run `hssk login` first.");
-    };
-    if !token_data.is_valid(settings.token_exp_skew) {
-        anyhow::bail!(
-            "Saved authentication token is expired or expiring soon. Please run `hssk login` first."
-        );
-    }
-    Ok(Zeroizing::new(token_data.token))
 }
 
 fn parse_confirm_answer(answer: &str) -> bool {
@@ -515,49 +745,75 @@ fn confirm_production_with_reader(
     Ok(true)
 }
 
-fn confirm_production(action: &str) -> Result<bool> {
+/// Gate live execution behind `--commit` AND explicit confirmation (`--yes` or interactive `y`).
+fn resolve_execution_mode_with_reader(
+    commit: bool,
+    yes: bool,
+    action: &str,
+    is_tty: bool,
+    reader: &mut dyn BufRead,
+) -> Result<Option<ExecutionMode>> {
+    if !commit {
+        return Ok(Some(ExecutionMode::DryRun));
+    }
+    if yes {
+        return Ok(Some(ExecutionMode::Live(
+            LiveConfirmation::from_cli_commit_confirmed(),
+        )));
+    }
+    if confirm_production_with_reader(action, is_tty, reader)? {
+        Ok(Some(ExecutionMode::Live(
+            LiveConfirmation::from_cli_commit_confirmed(),
+        )))
+    } else {
+        Ok(None)
+    }
+}
+
+fn resolve_execution_mode(commit: bool, yes: bool, action: &str) -> Result<Option<ExecutionMode>> {
     let stdin = io::stdin();
     let is_tty = stdin.is_terminal();
     let mut lock = stdin.lock();
-    confirm_production_with_reader(action, is_tty, &mut lock)
+    resolve_execution_mode_with_reader(commit, yes, action, is_tty, &mut lock)
 }
 
 async fn cmd_batch(
     settings: &Settings,
     args: BatchArgs,
-    kind: BatchKind,
+    batch_mode: BatchMode,
     reset_ledger: bool,
     retry_pending: bool,
 ) -> Result<ExitCode> {
-    let (confirm_action, update_flag, delete_flag) = match kind {
-        BatchKind::Create => ("create", false, false),
-        BatchKind::Update => ("update", true, false),
-        BatchKind::Delete => ("PERMANENTLY DELETE", false, true),
+    let confirm_action = match batch_mode {
+        BatchMode::Create => "create",
+        BatchMode::Update => "update",
+        BatchMode::Delete => "PERMANENTLY DELETE",
     };
 
-    let token = load_valid_token(settings)?;
-    let mapping = resolve_mapping(settings, args.mapping.as_deref(), update_flag, delete_flag)?;
-    let dry_run = !args.commit;
-
-    let mut run_settings = settings.clone();
-    if let Some(delay) = args.delay {
-        if !delay.is_finite() || delay < 0.0 {
-            anyhow::bail!("--delay must be a non-negative finite number");
-        }
-        run_settings.request_delay = delay;
+    if let Some(delay) = args.delay
+        && (!delay.is_finite() || delay < 0.0)
+    {
+        anyhow::bail!("--delay must be a non-negative finite number");
     }
 
-    if !dry_run && !args.yes && !confirm_production(confirm_action)? {
+    let registry = ModuleRegistry::with_builtin_modules();
+    let module = registry.resolve(&args.module)?;
+    ensure_mode_supported(&*module, batch_mode)?;
+
+    let session_service = SessionService::new(settings.clone());
+    let token_data = session_service.load_valid_token_data()?;
+
+    // Pre-validate mapping resolution before asking for live confirmation.
+    let profile_service = MappingProfileService::new(settings.clone());
+    let _ = profile_service.load_for_mode(&*module, batch_mode, args.mapping.as_deref())?;
+
+    let Some(execution_mode) = resolve_execution_mode(args.commit, args.yes, confirm_action)?
+    else {
         return Ok(ExitCode::from(1));
-    }
-
-    let ledger_override = if reset_ledger && kind == BatchKind::Create {
-        let mut led = Ledger::load(&run_settings.ledger_file()?)?;
-        led.reset()?;
-        Some(led)
-    } else {
-        None
     };
+    let dry_run = execution_mode.is_dry_run();
+
+    let batch_service = BatchService::open(settings.clone())?;
 
     let cancel = CancellationToken::new();
     let cancel_sig = cancel.clone();
@@ -584,25 +840,26 @@ async fn cmd_batch(
         }),
     };
 
-    let opts = RunOptions {
+    let req = BatchRunRequest {
+        module_id: module.id().to_string(),
+        batch_mode,
         input_path: args.input,
-        mapping,
-        token,
-        dry_run,
+        explicit_mapping: args.mapping,
+        execution_mode,
         limit: args.limit,
-        settings: run_settings,
-        ledger_override,
+        delay_override: args.delay,
         retry_pending,
+        reset_ledger: reset_ledger && batch_mode == BatchMode::Create,
+        token: Some(Zeroizing::new(token_data.token)),
+        token_exp_unix: token_data.exp,
+        profile: None,
         cancel,
     };
 
-    let summary_res = match kind {
-        BatchKind::Create => runner::run(opts, callbacks).await,
-        BatchKind::Update => runner::run_update(opts, callbacks).await,
-        BatchKind::Delete => runner::run_delete(opts, callbacks).await,
-    };
+    let outcome_res = batch_service.run_batch(req, callbacks).await;
     sig_task.abort();
-    let summary = summary_res?;
+    let outcome = outcome_res?;
+    let summary = &outcome.summary;
 
     println!(
         "\n{}done — {} rows",
@@ -621,36 +878,19 @@ async fn cmd_batch(
     if summary.aborted {
         println!("⚠️  Aborted: {}", summary.abort_reason);
     }
-    println!("Report: {}", summary.run_dir.display());
+    println!("Report: {}", outcome.run_dir.display());
+    if outcome.has_failed_rows_xlsx {
+        println!(
+            "Failed rows workbook: {}",
+            outcome.run_dir.join("failed_rows.xlsx").display()
+        );
+    }
+
     Ok(if summary.aborted {
         ExitCode::from(2)
     } else {
         ExitCode::SUCCESS
     })
-}
-
-async fn cmd_run(
-    settings: &Settings,
-    args: BatchArgs,
-    reset_ledger: bool,
-    retry_pending: bool,
-) -> Result<ExitCode> {
-    cmd_batch(
-        settings,
-        args,
-        BatchKind::Create,
-        reset_ledger,
-        retry_pending,
-    )
-    .await
-}
-
-async fn cmd_update(settings: &Settings, args: BatchArgs) -> Result<ExitCode> {
-    cmd_batch(settings, args, BatchKind::Update, false, false).await
-}
-
-async fn cmd_delete(settings: &Settings, args: BatchArgs) -> Result<ExitCode> {
-    cmd_batch(settings, args, BatchKind::Delete, false, false).await
 }
 
 fn prompt_username(default_user: Option<&str>) -> Result<Option<String>> {
@@ -717,11 +957,28 @@ fn format_auth_err(err: &AuthError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::CommandFactory;
+    use hssk_platform::storage::{RunRecord, StateStore};
+    use std::io::Cursor;
+    use tempfile::TempDir;
+
+    #[test]
+    fn cli_help_renders_all_subcommands() {
+        let mut cmd = Cli::command();
+        let help = cmd.render_help().to_string();
+        for sub in [
+            "login", "logout", "modules", "template", "validate", "autofill", "history", "run",
+            "update", "delete",
+        ] {
+            assert!(
+                help.contains(sub),
+                "expected subcommand {sub:?} in --help output:\n{help}"
+            );
+        }
+    }
 
     #[test]
     fn confirm_production_with_reader_handles_tty_and_non_tty() {
-        use std::io::Cursor;
-
         // Non-interactive stdin aborts even if input buffer would contain "y\n"
         let mut piped = Cursor::new(b"y\n".to_vec());
         assert!(!confirm_production_with_reader("create", false, &mut piped).unwrap());
@@ -750,6 +1007,156 @@ mod tests {
     }
 
     #[test]
+    fn execution_mode_gating_enforces_commit_and_confirmation() {
+        // Default (no --commit) -> DryRun even if --yes or TTY "y"
+        let mut r = Cursor::new(b"y\n".to_vec());
+        let dry = resolve_execution_mode_with_reader(false, true, "create", true, &mut r)
+            .unwrap()
+            .unwrap();
+        assert!(dry.is_dry_run());
+
+        // --commit + --yes -> Live without prompting
+        let mut r = Cursor::new(Vec::<u8>::new());
+        let live_yes = resolve_execution_mode_with_reader(true, true, "create", false, &mut r)
+            .unwrap()
+            .unwrap();
+        assert!(live_yes.is_live());
+
+        // --commit without --yes on non-TTY -> aborted (None)
+        let mut r = Cursor::new(b"y\n".to_vec());
+        assert!(
+            resolve_execution_mode_with_reader(true, false, "create", false, &mut r)
+                .unwrap()
+                .is_none()
+        );
+
+        // --commit without --yes on TTY with "y" -> Live
+        let mut r = Cursor::new(b"y\n".to_vec());
+        let live_prompt = resolve_execution_mode_with_reader(true, false, "update", true, &mut r)
+            .unwrap()
+            .unwrap();
+        assert!(live_prompt.is_live());
+
+        // --commit without --yes on TTY with "n" -> aborted (None)
+        let mut r = Cursor::new(b"n\n".to_vec());
+        assert!(
+            resolve_execution_mode_with_reader(true, false, "delete", true, &mut r)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn cli_parses_module_defaults_and_overrides() {
+        let tpl_def = Cli::try_parse_from(["hssk", "template"]).unwrap();
+        assert!(matches!(
+            tpl_def.command,
+            Commands::Template { ref module, .. } if module == DEFAULT_MODULE_ID
+        ));
+
+        let tpl_custom =
+            Cli::try_parse_from(["hssk", "template", "--module", "custom-mod", "--update"])
+                .unwrap();
+        assert!(matches!(
+            tpl_custom.command,
+            Commands::Template { ref module, update: true, .. } if module == "custom-mod"
+        ));
+
+        let val_def = Cli::try_parse_from(["hssk", "validate", "-i", "in.xlsx"]).unwrap();
+        assert!(matches!(
+            val_def.command,
+            Commands::Validate { ref module, delete: false, .. } if module == DEFAULT_MODULE_ID
+        ));
+
+        let run_def = Cli::try_parse_from(["hssk", "run", "-i", "in.xlsx"]).unwrap();
+        assert!(matches!(
+            run_def.command,
+            Commands::Run {
+                ref module,
+                commit: false,
+                yes: false,
+                ..
+            } if module == DEFAULT_MODULE_ID
+        ));
+    }
+
+    #[test]
+    fn cli_parses_new_subcommands_modules_autofill_history() {
+        let mods = Cli::try_parse_from(["hssk", "modules"]).unwrap();
+        assert!(matches!(mods.command, Commands::Modules));
+
+        let af_def = Cli::try_parse_from(["hssk", "autofill", "-i", "upd.xlsx"]).unwrap();
+        match af_def.command {
+            Commands::Autofill {
+                input,
+                output,
+                mapping,
+                module,
+            } => {
+                assert_eq!(input, PathBuf::from("upd.xlsx"));
+                assert!(output.is_none());
+                assert!(mapping.is_none());
+                assert_eq!(module, DEFAULT_MODULE_ID);
+            }
+            _ => panic!("expected Autofill"),
+        }
+
+        let af_full = Cli::try_parse_from([
+            "hssk",
+            "autofill",
+            "-i",
+            "upd.xlsx",
+            "-o",
+            "out.xlsx",
+            "-m",
+            "custom.yaml",
+            "--module",
+            "medical-history",
+        ])
+        .unwrap();
+        match af_full.command {
+            Commands::Autofill {
+                input,
+                output,
+                mapping,
+                module,
+            } => {
+                assert_eq!(input, PathBuf::from("upd.xlsx"));
+                assert_eq!(output, Some(PathBuf::from("out.xlsx")));
+                assert_eq!(mapping, Some(PathBuf::from("custom.yaml")));
+                assert_eq!(module, "medical-history");
+            }
+            _ => panic!("expected Autofill"),
+        }
+
+        let hist_def = Cli::try_parse_from(["hssk", "history"]).unwrap();
+        assert!(matches!(
+            hist_def.command,
+            Commands::History {
+                module: None,
+                limit: None
+            }
+        ));
+
+        let hist_filt = Cli::try_parse_from([
+            "hssk",
+            "history",
+            "--module",
+            "medical-history",
+            "--limit",
+            "10",
+        ])
+        .unwrap();
+        match hist_filt.command {
+            Commands::History { module, limit } => {
+                assert_eq!(module.as_deref(), Some("medical-history"));
+                assert_eq!(limit, Some(10));
+            }
+            _ => panic!("expected History"),
+        }
+    }
+
+    #[test]
     fn cli_parses_run_update_delete_flags() {
         let run = Cli::try_parse_from([
             "hssk",
@@ -766,6 +1173,8 @@ mod tests {
             "--reset-ledger",
             "--retry-pending",
             "--yes",
+            "--module",
+            "medical-history",
         ])
         .unwrap();
         match run.command {
@@ -778,6 +1187,7 @@ mod tests {
                 reset_ledger,
                 retry_pending,
                 yes,
+                module,
             } => {
                 assert_eq!(input, PathBuf::from("data.xlsx"));
                 assert_eq!(mapping, Some(PathBuf::from("map.yaml")));
@@ -787,6 +1197,7 @@ mod tests {
                 assert!(reset_ledger);
                 assert!(retry_pending);
                 assert!(yes);
+                assert_eq!(module, "medical-history");
             }
             _ => panic!("expected Run"),
         }
@@ -797,8 +1208,9 @@ mod tests {
             Commands::Update {
                 commit: false,
                 yes: false,
+                ref module,
                 ..
-            }
+            } if module == DEFAULT_MODULE_ID
         ));
 
         let del =
@@ -808,8 +1220,102 @@ mod tests {
             Commands::Delete {
                 commit: true,
                 yes: true,
+                ref module,
                 ..
-            }
+            } if module == DEFAULT_MODULE_ID
         ));
+    }
+
+    #[test]
+    fn format_modules_list_includes_medical_history_and_capabilities() {
+        let registry = ModuleRegistry::with_builtin_modules();
+        let output = format_modules_list(&registry);
+        assert!(output.contains("medical-history"));
+        assert!(output.contains("Medical History"));
+        assert!(output.contains("create, update, delete, autofill"));
+    }
+
+    #[test]
+    fn format_history_table_handles_empty_and_populated_runs() {
+        assert_eq!(format_history_table(&[]), "No batch runs recorded.");
+
+        let dir = TempDir::new().unwrap();
+        let run_dir = dir.path().join("run_1");
+        std::fs::create_dir_all(&run_dir).unwrap();
+        std::fs::write(run_dir.join("results.xlsx"), b"xlsx").unwrap();
+
+        let store = Arc::new(SqliteStore::open_in_memory().unwrap());
+        store
+            .record_run(&RunRecord {
+                id: "20261128_140000_dry".to_string(),
+                module_id: "medical-history".to_string(),
+                kind: "create".to_string(),
+                dry_run: true,
+                started_at: "2026-11-28T14:00:00".to_string(),
+                finished_at: Some("2026-11-28T14:00:05".to_string()),
+                duration_ms: 5000,
+                total_rows: 10,
+                ok_count: 10,
+                failed_count: 0,
+                skipped_count: 0,
+                aborted: false,
+                abort_reason: String::new(),
+                run_dir: run_dir.display().to_string(),
+                has_results_xlsx: true,
+                has_failed_rows_xlsx: false,
+            })
+            .unwrap();
+
+        let history = HistoryService::new(store);
+        let entries = history
+            .list_runs_with_artifacts(&RunFilter::default())
+            .unwrap();
+        let table = format_history_table(&entries);
+        assert!(table.contains("20261128_140000_dry"));
+        assert!(table.contains("medical-history"));
+        assert!(table.contains("create (dry-run)"));
+        assert!(table.contains("results.xlsx"));
+        assert!(table.contains("OK"));
+    }
+
+    #[test]
+    fn template_validate_autofill_and_history_work_end_to_end_offline() {
+        let dir = TempDir::new().unwrap();
+        let settings = Settings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+
+        let tpl_path = dir.path().join("tpl.xlsx");
+        let code = cmd_template(
+            &settings,
+            DEFAULT_MODULE_ID,
+            tpl_path.clone(),
+            None,
+            false,
+            false,
+            true,
+            false,
+        )
+        .unwrap();
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert!(tpl_path.is_file());
+
+        let val_code =
+            cmd_validate(&settings, DEFAULT_MODULE_ID, tpl_path.clone(), None, false).unwrap();
+        assert_eq!(val_code, ExitCode::SUCCESS);
+
+        let af_out = dir.path().join("tpl_out.xlsx");
+        let af_code = cmd_autofill(
+            &settings,
+            DEFAULT_MODULE_ID,
+            tpl_path,
+            Some(af_out.clone()),
+            None,
+        )
+        .unwrap();
+        assert_eq!(af_code, ExitCode::SUCCESS);
+        assert!(af_out.is_file());
+
+        let hist_code =
+            cmd_history(&settings, Some(DEFAULT_MODULE_ID.to_string()), Some(5)).unwrap();
+        assert_eq!(hist_code, ExitCode::SUCCESS);
     }
 }
