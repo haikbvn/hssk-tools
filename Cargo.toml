@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/hssk-platform",
+    "crates/hssk-schema",
     "crates/hssk-core",
     "crates/hssk-cli",
     "crates/hssk-gui",
