@@ -3426,7 +3426,7 @@ dependencies = [
 
 [[package]]
 name = "hssk-cli"
-version = "2.0.0-alpha.1"
+version = "2.0.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3439,7 +3439,7 @@ dependencies = [
 
 [[package]]
 name = "hssk-core"
-version = "2.0.0-alpha.1"
+version = "2.0.0"
 dependencies = [
  "base64 0.22.1",
  "calamine",
@@ -3477,7 +3477,7 @@ dependencies = [
 
 [[package]]
 name = "hssk-gui"
-version = "2.0.0-alpha.1"
+version = "2.0.0"
 dependencies = [
  "anyhow",
  "chrono",

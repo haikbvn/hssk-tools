@@ -7,13 +7,14 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "2.0.0-alpha.1"
+version = "2.0.0"
 edition = "2024"
 license = "MIT"
 rust-version = "1.100"
 
 [workspace.dependencies]
 anyhow = "1"
+async-trait = "0.1"
 base64 = "0.22"
 calamine = { version = "0.38", features = ["dates"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
@@ -34,6 +35,7 @@ regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "stream", "charset", "http2", "system-proxy"] }
 rfd = "0.18"
 rpassword = "7"
+rusqlite = { version = "0.32", features = ["bundled"] }
 rust_xlsxwriter = "0.104"
 semver = "1"
 serde = { version = "1", features = ["derive"] }

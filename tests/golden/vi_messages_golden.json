@@ -197,18 +197,6 @@
       "raw": "token may expire before this batch finishes (~10 min needed, ~5 min left) — consider logging in again first",
       "vi": "⚠ Token có thể hết hạn trước khi chạy xong lô này (cần ~10 phút, còn ~5 phút) — nên đăng nhập lại trước khi chạy",
       "en": "token may expire before this batch finishes (~10 min needed, ~5 min left) — consider logging in again first"
-    },
-    "login_waiting": {
-      "kind": "login",
-      "raw": "Please log in in the browser window…",
-      "vi": "Vui lòng đăng nhập trong cửa sổ trình duyệt…",
-      "en": "Please log in in the browser window…"
-    },
-    "login_captured": {
-      "kind": "login",
-      "raw": "Token captured.",
-      "vi": "Đã lấy token.",
-      "en": "Token captured."
     }
   },
   "statuses": {
