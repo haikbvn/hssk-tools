@@ -1,0 +1,1247 @@
+use std::collections::{BTreeMap, HashSet};
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use indexmap::IndexMap;
+use serde_json::{Value, json};
+use tempfile::tempdir;
+
+use hssk_jobs::export_runner::{
+    ExportCallbacks, ExportEta, ExportItem, ExportJob, ExportOptions, ExportPage, ExportProgress,
+    ExportRunner, requires_detail_fetch,
+};
+use hssk_jobs::lock::RunLock;
+use hssk_jobs::mode::{ExecutionMode, LiveConfirmation};
+use hssk_jobs::operation::{BatchMode, BatchOperation, CoercedRow, PreparedRow, SendOutcome};
+use hssk_jobs::runner::{
+    BatchRunner, Callbacks, RowResult, RunOptions, estimate_batch_seconds,
+    token_expiry_warning_from_exp,
+};
+use hssk_platform::CancellationToken;
+use hssk_platform::api::transport::{ApiTransport, DynTransport};
+use hssk_platform::config::Settings;
+use hssk_platform::errors::HsskError;
+use hssk_platform::events::{Language, MessageCode, RowStatus};
+use hssk_platform::storage::{LedgerState, RunFilter, SqliteStore, StateStore};
+use hssk_schema::excel::export_writer::ExportFormat;
+use hssk_schema::excel::failed_rows::{ERROR_COLUMN_HEADER, FAILED_ROWS_FILENAME};
+use hssk_schema::excel::reader::{self, RawRow};
+use hssk_schema::mapping::{
+    ColumnSpec, ColumnType, ComputedSpec, DefaultsSpec, IdentifierSpec, MappingConfig, SearchSpec,
+};
+use hssk_schema::schema::{
+    ExampleVal, ExportSource, FieldDefault, FieldGroup, FieldKind, FieldMeta, FieldSection,
+    RecordSchema, field_by_id_from_fields, patient_detail_targets_from_fields,
+    record_info_targets_from_fields, validate_payload_against_schema,
+};
+
+// ---------------------------------------------------------------------------
+// Shared test schema, mapping, transport, and operation mocks
+// ---------------------------------------------------------------------------
+
+static MOCK_FIELDS: [FieldMeta; 4] = [
+    FieldMeta {
+        id: "medicalRecordInfo.medicalIdentifierCode",
+        api_path: "medicalIdentifierCode",
+        section: FieldSection::Identifier,
+        group: FieldGroup::PatientId,
+        kind: FieldKind::String,
+        default_value: FieldDefault::None,
+        is_desc: false,
+        is_money: false,
+        soft_range: None,
+        export_source: ExportSource::ListSummary,
+        label_vi: "Mã định danh",
+        label_en: "Identifier",
+        hint_vi: "",
+        range_label_vi: "",
+        examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+    },
+    FieldMeta {
+        id: "medicalRecordInfo.examinationDate",
+        api_path: "examinationDate",
+        section: FieldSection::RecordInfo,
+        group: FieldGroup::VisitInfo,
+        kind: FieldKind::Date,
+        default_value: FieldDefault::None,
+        is_desc: false,
+        is_money: false,
+        soft_range: None,
+        export_source: ExportSource::ListSummary,
+        label_vi: "Ngày khám",
+        label_en: "Exam Date",
+        hint_vi: "",
+        range_label_vi: "",
+        examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+    },
+    FieldMeta {
+        id: "patientDetail.pulse",
+        api_path: "pulse",
+        section: FieldSection::PatientDetail,
+        group: FieldGroup::Vitals,
+        kind: FieldKind::Integer,
+        default_value: FieldDefault::None,
+        is_desc: false,
+        is_money: false,
+        soft_range: Some((30.0, 220.0)),
+        export_source: ExportSource::RequiresDetailFetch,
+        label_vi: "Mạch",
+        label_en: "Pulse",
+        hint_vi: "",
+        range_label_vi: "30-220",
+        examples: [ExampleVal::int(75), ExampleVal::EMPTY],
+    },
+    FieldMeta {
+        id: "patientDetail.note",
+        api_path: "note",
+        section: FieldSection::PatientDetail,
+        group: FieldGroup::Diagnosis,
+        kind: FieldKind::String,
+        default_value: FieldDefault::None,
+        is_desc: false,
+        is_money: false,
+        soft_range: None,
+        export_source: ExportSource::RequiresDetailFetch,
+        label_vi: "Ghi chú",
+        label_en: "Note",
+        hint_vi: "",
+        range_label_vi: "",
+        examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+    },
+];
+
+struct MockSchema;
+
+impl RecordSchema for MockSchema {
+    fn module_id(&self) -> &'static str {
+        "mock-clinical"
+    }
+
+    fn fields(&self) -> &'static [FieldMeta] {
+        &MOCK_FIELDS
+    }
+
+    fn record_info_targets(&self) -> HashSet<&'static str> {
+        record_info_targets_from_fields(&MOCK_FIELDS)
+    }
+
+    fn patient_detail_targets(&self) -> HashSet<&'static str> {
+        patient_detail_targets_from_fields(&MOCK_FIELDS)
+    }
+
+    fn field_by_id(&self, id: &str) -> Option<&'static FieldMeta> {
+        field_by_id_from_fields(&MOCK_FIELDS, id)
+    }
+
+    fn validate_payload(&self, payload: &Value) -> Result<(), HsskError> {
+        validate_payload_against_schema(self, payload)
+    }
+}
+
+fn mock_mapping() -> MappingConfig {
+    let mut columns = IndexMap::new();
+    columns.insert(
+        "Mã định danh".to_string(),
+        ColumnSpec {
+            target: "medicalIdentifierCode".to_string(),
+            col_type: ColumnType::Str,
+            required: true,
+            out_format: "%d/%m/%Y %H:%M:%S".to_string(),
+            default_time: None,
+        },
+    );
+    columns.insert(
+        "Ngày khám".to_string(),
+        ColumnSpec {
+            target: "examinationDate".to_string(),
+            col_type: ColumnType::Datetime,
+            required: true,
+            out_format: "%d/%m/%Y %H:%M:%S".to_string(),
+            default_time: Some("08:00:00".to_string()),
+        },
+    );
+    columns.insert(
+        "Mạch".to_string(),
+        ColumnSpec {
+            target: "pulse".to_string(),
+            col_type: ColumnType::Int,
+            required: false,
+            out_format: "%d/%m/%Y %H:%M:%S".to_string(),
+            default_time: None,
+        },
+    );
+
+    MappingConfig {
+        sheet: None,
+        header_row: 1,
+        identifier: IdentifierSpec {
+            column: "Mã định danh".to_string(),
+        },
+        columns,
+        computed: ComputedSpec::default(),
+        search: SearchSpec::default(),
+        defaults: DefaultsSpec::default(),
+    }
+}
+
+fn write_test_xlsx(path: &Path, rows: &[(&str, &str, Option<&str>)]) {
+    let mut wb = rust_xlsxwriter::Workbook::new();
+    let ws = wb.add_worksheet();
+    ws.write_string(0, 0, "Mã định danh").unwrap();
+    ws.write_string(0, 1, "Ngày khám").unwrap();
+    ws.write_string(0, 2, "Mạch").unwrap();
+    for (idx, (id, date, pulse)) in rows.iter().enumerate() {
+        let r = (idx + 1) as u32;
+        if !id.is_empty() {
+            ws.write_string(r, 0, *id).unwrap();
+        }
+        if !date.is_empty() {
+            ws.write_string(r, 1, *date).unwrap();
+        }
+        if let Some(p) = pulse {
+            ws.write_string(r, 2, *p).unwrap();
+        }
+    }
+    wb.save(path).unwrap();
+}
+
+#[derive(Default)]
+struct MockTransport {
+    calls: Vec<String>,
+    cancelled: Arc<AtomicBool>,
+}
+
+#[async_trait::async_trait]
+impl ApiTransport for MockTransport {
+    async fn get_json(
+        &mut self,
+        path: &str,
+        _query: &[(&str, String)],
+    ) -> Result<Value, HsskError> {
+        self.calls.push(format!("GET {path}"));
+        Ok(json!({ "ok": true }))
+    }
+
+    async fn post_json(&mut self, path: &str, body: &Value) -> Result<Value, HsskError> {
+        self.calls.push(format!("POST {path}"));
+        Ok(json!({ "echo": body, "recordId": 9001 }))
+    }
+
+    async fn put_json(&mut self, path: &str, body: &Value) -> Result<Value, HsskError> {
+        self.calls.push(format!("PUT {path}"));
+        Ok(json!({ "echo": body }))
+    }
+
+    async fn delete_json(&mut self, path: &str) -> Result<Value, HsskError> {
+        self.calls.push(format!("DELETE {path}"));
+        Ok(json!({ "deleted": true }))
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+}
+
+#[derive(Clone)]
+enum MockBehavior {
+    Normal,
+    FailPrepareForId { id: String },
+    PatientNotFoundForId { id: String },
+    FailSendForId { id: String },
+    CancelSendForId { id: String },
+}
+
+struct MockBatchOp {
+    mode: BatchMode,
+    uses_ledger: bool,
+    prepare_calls: Arc<AtomicUsize>,
+    send_calls: Arc<AtomicUsize>,
+    behavior: MockBehavior,
+    next_record_id: i64,
+}
+
+impl MockBatchOp {
+    fn new(mode: BatchMode, uses_ledger: bool) -> Self {
+        Self {
+            mode,
+            uses_ledger,
+            prepare_calls: Arc::new(AtomicUsize::new(0)),
+            send_calls: Arc::new(AtomicUsize::new(0)),
+            behavior: MockBehavior::Normal,
+            next_record_id: 7000,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl BatchOperation for MockBatchOp {
+    fn module_id(&self) -> &'static str {
+        "mock-clinical"
+    }
+
+    fn mode(&self) -> BatchMode {
+        self.mode
+    }
+
+    fn uses_ledger(&self) -> bool {
+        self.uses_ledger
+    }
+
+    fn dedup_key(&self, row: &RawRow) -> String {
+        row.dedup_key_for("Mã định danh", Some("Ngày khám"))
+    }
+
+    async fn prepare_row(
+        &mut self,
+        row: &CoercedRow,
+        transport: DynTransport<'_>,
+    ) -> Result<PreparedRow, HsskError> {
+        self.prepare_calls.fetch_add(1, Ordering::SeqCst);
+        let ident = row.identifier().unwrap_or_default();
+
+        match &self.behavior {
+            MockBehavior::FailPrepareForId { id } if id == &ident => {
+                return Err(HsskError::ApiError {
+                    message: "simulated prepare error".to_string(),
+                    status: Some(500),
+                    body: None,
+                });
+            }
+            MockBehavior::PatientNotFoundForId { id } if id == &ident => {
+                return Err(HsskError::PatientNotFound {
+                    message: format!("no patient found for {ident}"),
+                    msg: Some(
+                        hssk_platform::events::Msg::new(MessageCode::RowNoPatient)
+                            .with("query", ident),
+                    ),
+                });
+            }
+            _ => {}
+        }
+
+        // Simulate a lookup GET through DynTransport
+        let _ = transport
+            .get_json("/mock/patient", &[("q", ident.clone())])
+            .await?;
+
+        let payload = json!({
+            "medicalIdentifierCode": ident,
+            "examinationDate": row.values.get("examinationDate").cloned().unwrap_or(Value::Null),
+            "pulse": row.values.get("pulse").cloned().unwrap_or(Value::Null),
+        });
+
+        Ok(PreparedRow::ready(
+            row.row_index,
+            Some(ident.clone()),
+            self.dedup_key_from_coerced(row),
+            payload,
+        )
+        .with_patient_id(Some(json!(1000 + row.row_index as i64)))
+        .with_who(format!("Patient {ident}")))
+    }
+
+    async fn execute_send(
+        &mut self,
+        prepared: &PreparedRow,
+        transport: DynTransport<'_>,
+    ) -> Result<SendOutcome, HsskError> {
+        self.send_calls.fetch_add(1, Ordering::SeqCst);
+        let ident = prepared.identifier.as_deref().unwrap_or("");
+
+        match &self.behavior {
+            MockBehavior::FailSendForId { id } if id == ident => {
+                return Err(HsskError::ApiError {
+                    message: "simulated interrupted send".to_string(),
+                    status: Some(502),
+                    body: None,
+                });
+            }
+            MockBehavior::CancelSendForId { id } if id == ident => {
+                return Err(HsskError::BatchCancelled);
+            }
+            _ => {}
+        }
+
+        let resp = transport
+            .post_json("/mock/create", &prepared.payload)
+            .await?;
+        let rid = self.next_record_id;
+        self.next_record_id += 1;
+
+        let mut outcome = SendOutcome::new(Some(json!(rid)));
+        outcome.detail = Some(resp);
+        Ok(outcome)
+    }
+}
+
+impl MockBatchOp {
+    fn dedup_key_from_coerced(&self, row: &CoercedRow) -> String {
+        let id = row.identifier();
+        let dt = row
+            .raw
+            .get("Ngày khám")
+            .map(|c| c.to_raw_string())
+            .filter(|s| !s.trim().is_empty());
+        hssk_schema::excel::reader::make_dedup_key(id.as_deref(), dt.as_deref())
+    }
+}
+
+fn read_mapping_for_headers(headers: &[&str], id_col: &str) -> MappingConfig {
+    let mut columns = IndexMap::new();
+    for h in headers {
+        columns.insert(
+            (*h).to_string(),
+            ColumnSpec {
+                target: (*h).to_string(),
+                col_type: ColumnType::Str,
+                required: *h == id_col,
+                out_format: "%d/%m/%Y %H:%M:%S".to_string(),
+                default_time: None,
+            },
+        );
+    }
+    MappingConfig {
+        sheet: None,
+        header_row: 1,
+        identifier: IdentifierSpec {
+            column: id_col.to_string(),
+        },
+        columns,
+        computed: ComputedSpec::default(),
+        search: SearchSpec::default(),
+        defaults: DefaultsSpec::default(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 1. ExecutionMode::DryRun vs Live(LiveConfirmation)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn dry_run_writes_payload_json_and_never_executes_send_or_writes_ledger() {
+    let dir = tempdir().unwrap();
+    let settings = Settings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+    let xlsx = dir.path().join("input.xlsx");
+    write_test_xlsx(
+        &xlsx,
+        &[
+            ("001234567890", "17/06/2026", Some("78")),
+            ("001234567891", "18/06/2026", Some("82")),
+        ],
+    );
+
+    let store = SqliteStore::open_in_memory().unwrap();
+    let schema = MockSchema;
+    let mapping = mock_mapping();
+    let mut transport = MockTransport::default();
+    let mut op = MockBatchOp::new(BatchMode::Create, true);
+
+    let opts = RunOptions {
+        input_path: xlsx.clone(),
+        mapping: mapping.clone(),
+        mode: ExecutionMode::DryRun,
+        limit: None,
+        settings: settings.clone(),
+        retry_pending: false,
+        cancel: CancellationToken::new(),
+        token_exp_unix: None,
+    };
+
+    let outcome = BatchRunner::run(
+        &mut op,
+        &schema,
+        &mut transport,
+        &store,
+        &opts,
+        &Callbacks::default(),
+    )
+    .await
+    .unwrap();
+
+    assert!(outcome.dry_run);
+    assert_eq!(outcome.summary.ok_count(), 2);
+    assert_eq!(outcome.summary.failed_count(), 0);
+    assert_eq!(outcome.summary.count(RowStatus::DryRunOk), 2);
+    assert_eq!(op.prepare_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        op.send_calls.load(Ordering::SeqCst),
+        0,
+        "dry-run must NEVER call execute_send"
+    );
+
+    // Payload files written for each prepared row
+    let p2 = outcome.run_dir.join("payloads/row_2.json");
+    let p3 = outcome.run_dir.join("payloads/row_3.json");
+    assert!(p2.exists());
+    assert!(p3.exists());
+    let payload2: Value = serde_json::from_str(&fs::read_to_string(p2).unwrap()).unwrap();
+    assert_eq!(payload2["medicalIdentifierCode"], json!("001234567890"));
+    assert_eq!(payload2["pulse"], json!(78));
+
+    // Ledger must remain completely untouched in DryRun
+    assert!(!store.has_pending("mock-clinical").unwrap());
+    assert_eq!(
+        store
+            .get_state("mock-clinical", "001234567890|17/06/2026")
+            .unwrap(),
+        None
+    );
+
+    // Run history IS recorded with dry_run = true and failed_rows.xlsx absent
+    assert!(outcome.has_results_xlsx);
+    assert!(!outcome.has_failed_rows_xlsx);
+    assert!(!outcome.run_dir.join(FAILED_ROWS_FILENAME).exists());
+
+    // Now run in Live(LiveConfirmation::from_cli_commit_confirmed()) -> calls execute_send & marks done
+    let live_opts = RunOptions {
+        mode: ExecutionMode::Live(LiveConfirmation::from_cli_commit_confirmed()),
+        ..opts
+    };
+    let live_outcome = BatchRunner::run(
+        &mut op,
+        &schema,
+        &mut transport,
+        &store,
+        &live_opts,
+        &Callbacks::default(),
+    )
+    .await
+    .unwrap();
+
+    assert!(!live_outcome.dry_run);
+    assert_eq!(live_outcome.summary.created(), 2);
+    assert_eq!(op.send_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        store
+            .get_state("mock-clinical", "001234567890|17/06/2026")
+            .unwrap(),
+        Some(LedgerState::Done)
+    );
+    assert_eq!(
+        store
+            .lookup_record_id("mock-clinical", "001234567890|17/06/2026")
+            .unwrap(),
+        Some("7000".to_string())
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 2. Write-ahead `pending` crash recovery
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn write_ahead_pending_flags_interrupted_rows_until_retry_pending() {
+    let dir = tempdir().unwrap();
+    let settings = Settings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+    let xlsx = dir.path().join("recovery.xlsx");
+    write_test_xlsx(
+        &xlsx,
+        &[
+            ("ID_OK", "17/06/2026", Some("70")),
+            ("ID_CRASH", "17/06/2026", Some("72")),
+        ],
+    );
+
+    let store = SqliteStore::open_in_memory().unwrap();
+    let schema = MockSchema;
+    let mapping = mock_mapping();
+    let mut transport = MockTransport::default();
+
+    // Run 1: ID_OK succeeds; ID_CRASH is interrupted during execute_send -> remains pending!
+    let mut op1 = MockBatchOp::new(BatchMode::Create, true);
+    op1.behavior = MockBehavior::FailSendForId {
+        id: "ID_CRASH".to_string(),
+    };
+    let opts1 = RunOptions {
+        input_path: xlsx.clone(),
+        mapping: mapping.clone(),
+        mode: ExecutionMode::Live(LiveConfirmation::from_gui_modal_confirmed()),
+        limit: None,
+        settings: settings.clone(),
+        retry_pending: false,
+        cancel: CancellationToken::new(),
+        token_exp_unix: None,
+    };
+
+    let run1 = BatchRunner::run(
+        &mut op1,
+        &schema,
+        &mut transport,
+        &store,
+        &opts1,
+        &Callbacks::default(),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(run1.summary.created(), 1);
+    assert_eq!(run1.summary.count(RowStatus::Failed), 1);
+    assert_eq!(
+        store
+            .get_state("mock-clinical", "ID_OK|17/06/2026")
+            .unwrap(),
+        Some(LedgerState::Done)
+    );
+    assert_eq!(
+        store
+            .get_state("mock-clinical", "ID_CRASH|17/06/2026")
+            .unwrap(),
+        Some(LedgerState::Pending)
+    );
+    assert!(store.has_pending("mock-clinical").unwrap());
+
+    // Run 2 without retry_pending: ID_OK is SkippedAlready, ID_CRASH is PendingVerify (0 sends!)
+    let mut op2 = MockBatchOp::new(BatchMode::Create, true);
+    let run2 = BatchRunner::run(
+        &mut op2,
+        &schema,
+        &mut transport,
+        &store,
+        &opts1,
+        &Callbacks::default(),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(run2.summary.skipped_count(), 1);
+    assert_eq!(run2.summary.count(RowStatus::PendingVerify), 1);
+    assert_eq!(run2.summary.failed_count(), 1);
+    assert_eq!(op2.send_calls.load(Ordering::SeqCst), 0);
+    assert!(run2.has_failed_rows_xlsx);
+
+    // Run 3 with retry_pending = true: ID_OK still skipped, ID_CRASH retried & marked done!
+    let mut op3 = MockBatchOp::new(BatchMode::Create, true);
+    let opts3 = RunOptions {
+        retry_pending: true,
+        ..opts1
+    };
+    let run3 = BatchRunner::run(
+        &mut op3,
+        &schema,
+        &mut transport,
+        &store,
+        &opts3,
+        &Callbacks::default(),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(run3.summary.skipped_count(), 1);
+    assert_eq!(run3.summary.created(), 1);
+    assert_eq!(run3.summary.failed_count(), 0);
+    assert_eq!(op3.send_calls.load(Ordering::SeqCst), 1);
+    assert!(!store.has_pending("mock-clinical").unwrap());
+    assert_eq!(
+        store
+            .get_state("mock-clinical", "ID_CRASH|17/06/2026")
+            .unwrap(),
+        Some(LedgerState::Done)
+    );
+    assert!(!run3.has_failed_rows_xlsx);
+}
+
+#[tokio::test]
+async fn write_ahead_pending_survives_batch_cancelled_during_send() {
+    let dir = tempdir().unwrap();
+    let settings = Settings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+    let xlsx = dir.path().join("abort.xlsx");
+    write_test_xlsx(&xlsx, &[("ID_ABORT", "17/06/2026", Some("75"))]);
+
+    let store = SqliteStore::open_in_memory().unwrap();
+    let schema = MockSchema;
+    let mapping = mock_mapping();
+    let mut transport = MockTransport::default();
+    let mut op = MockBatchOp::new(BatchMode::Create, true);
+    op.behavior = MockBehavior::CancelSendForId {
+        id: "ID_ABORT".to_string(),
+    };
+
+    let opts = RunOptions {
+        input_path: xlsx,
+        mapping,
+        mode: ExecutionMode::Live(LiveConfirmation::from_cli_commit_confirmed()),
+        limit: None,
+        settings,
+        retry_pending: false,
+        cancel: CancellationToken::new(),
+        token_exp_unix: None,
+    };
+
+    let outcome = BatchRunner::run(
+        &mut op,
+        &schema,
+        &mut transport,
+        &store,
+        &opts,
+        &Callbacks::default(),
+    )
+    .await
+    .unwrap();
+
+    assert!(outcome.summary.aborted);
+    assert_eq!(
+        store
+            .get_state("mock-clinical", "ID_ABORT|17/06/2026")
+            .unwrap(),
+        Some(LedgerState::Pending)
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 3. BatchRunner end-to-end reports & RunRecord SQLite insert
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn batch_runner_e2e_reports_failed_rows_xlsx_and_run_record() {
+    let dir = tempdir().unwrap();
+    let settings = Settings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+    let xlsx = dir.path().join("mixed.xlsx");
+    write_test_xlsx(
+        &xlsx,
+        &[
+            ("PAT_OK", "17/06/2026", Some("76")),
+            ("", "17/06/2026", Some("80")), // Invalid: blank required identifier
+            ("PAT_MISSING", "17/06/2026", Some("88")), // NoPatient from prepare_row
+            ("PAT_OK_2", "18/06/2026", Some("250")), // Created + soft-range warning
+        ],
+    );
+
+    let store = SqliteStore::open_in_memory().unwrap();
+    let schema = MockSchema;
+    let mapping = mock_mapping();
+    let mut transport = MockTransport::default();
+    let mut op = MockBatchOp::new(BatchMode::Create, true);
+    op.behavior = MockBehavior::PatientNotFoundForId {
+        id: "PAT_MISSING".to_string(),
+    };
+
+    let seen_rows: Arc<Mutex<Vec<RowResult>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_rows_cb = seen_rows.clone();
+    let progress_updates: Arc<Mutex<Vec<(usize, usize)>>> = Arc::new(Mutex::new(Vec::new()));
+    let progress_cb = progress_updates.clone();
+
+    let callbacks = Callbacks {
+        on_progress: Arc::new(move |cur, tot| progress_cb.lock().unwrap().push((cur, tot))),
+        on_row: Arc::new(move |r| seen_rows_cb.lock().unwrap().push(r)),
+        on_log: Arc::new(|_| {}),
+    };
+
+    let opts = RunOptions {
+        input_path: xlsx,
+        mapping,
+        mode: ExecutionMode::Live(LiveConfirmation::from_cli_commit_confirmed()),
+        limit: None,
+        settings,
+        retry_pending: false,
+        cancel: CancellationToken::new(),
+        token_exp_unix: None,
+    };
+
+    let outcome = BatchRunner::run(&mut op, &schema, &mut transport, &store, &opts, &callbacks)
+        .await
+        .unwrap();
+
+    assert_eq!(outcome.summary.total, 4);
+    assert_eq!(outcome.summary.ok_count(), 2);
+    assert_eq!(outcome.summary.failed_count(), 2);
+    assert_eq!(outcome.summary.skipped_count(), 0);
+    assert_eq!(seen_rows.lock().unwrap().len(), 4);
+    assert!(!progress_updates.lock().unwrap().is_empty());
+
+    // Verify all report files exist
+    let csv_path = outcome.run_dir.join("results.csv");
+    let xlsx_path = outcome.run_dir.join("results.xlsx");
+    let failed_path = outcome.run_dir.join(FAILED_ROWS_FILENAME);
+    let events_path = outcome.run_dir.join("events.jsonl");
+    let meta_path = outcome.run_dir.join("run_meta.json");
+
+    assert!(csv_path.exists());
+    assert!(xlsx_path.exists());
+    assert!(failed_path.exists());
+    assert!(events_path.exists());
+    assert!(meta_path.exists());
+    assert!(outcome.has_results_xlsx);
+    assert!(outcome.has_failed_rows_xlsx);
+
+    // Verify results.csv has UTF-8 BOM + 4 records
+    let csv_bytes = fs::read(&csv_path).unwrap();
+    assert!(csv_bytes.starts_with(b"\xEF\xBB\xBF"));
+    let mut rdr = csv::Reader::from_reader(&csv_bytes[3..]);
+    let csv_rows: Vec<csv::StringRecord> = rdr.records().map(|r| r.unwrap()).collect();
+    assert_eq!(csv_rows.len(), 4);
+    assert_eq!(&csv_rows[0][1], "PAT_OK");
+    assert_eq!(&csv_rows[0][2], "CREATED");
+    assert_eq!(&csv_rows[1][2], "INVALID");
+    assert_eq!(&csv_rows[2][2], "NO_PATIENT");
+    assert_eq!(&csv_rows[3][2], "CREATED");
+    assert!(csv_rows[3][6].contains("pulse=250"));
+
+    // Verify results.xlsx is readable and contains all 4 rows
+    let res_map = read_mapping_for_headers(
+        &[
+            "row",
+            "identifier",
+            "status",
+            "patientId",
+            "recordId",
+            "message",
+            "warnings",
+            "timestamp",
+        ],
+        "row",
+    );
+    let xlsx_rows = reader::read_rows::<fn(_)>(&xlsx_path, &res_map, None).unwrap();
+    assert_eq!(xlsx_rows.len(), 4);
+    assert_eq!(xlsx_rows[0].cell_str("status"), Some("CREATED"));
+    assert_eq!(xlsx_rows[2].cell_str("status"), Some("NO_PATIENT"));
+
+    // Verify failed_rows.xlsx contains ONLY the 2 failed rows + preserved columns + "Lỗi / Ghi chú"
+    let failed_map = read_mapping_for_headers(
+        &["Mã định danh", "Ngày khám", "Mạch", ERROR_COLUMN_HEADER],
+        "Ngày khám",
+    );
+    let failed_rows = reader::read_rows::<fn(_)>(&failed_path, &failed_map, None).unwrap();
+    assert_eq!(failed_rows.len(), 2);
+    assert_eq!(failed_rows[0].cell_str("Mã định danh"), None);
+    assert_eq!(failed_rows[0].cell_str("Mạch"), Some("80"));
+    assert!(failed_rows[0].cell_str(ERROR_COLUMN_HEADER).is_some());
+    assert_eq!(failed_rows[1].cell_str("Mã định danh"), Some("PAT_MISSING"));
+    assert_eq!(failed_rows[1].cell_str("Mạch"), Some("88"));
+    assert!(
+        failed_rows[1]
+            .cell_str(ERROR_COLUMN_HEADER)
+            .unwrap()
+            .contains("No patient found")
+    );
+
+    // Verify events.jsonl has 4 compact JSON lines (valid JSON per line)
+    let events_text = fs::read_to_string(&events_path).unwrap();
+    let event_lines: Vec<Value> = events_text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(event_lines.len(), 4);
+    assert_eq!(event_lines[0]["status"], json!("CREATED"));
+    assert_eq!(event_lines[2]["status"], json!("NO_PATIENT"));
+
+    // Verify RunRecord inserted in SQLite
+    let runs = store
+        .list_runs(&RunFilter {
+            module_id: Some("mock-clinical".to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(runs.len(), 1);
+    let rec = &runs[0];
+    assert_eq!(rec.id, outcome.run_id);
+    assert_eq!(rec.kind, "create");
+    assert!(!rec.dry_run);
+    assert_eq!(rec.total_rows, 4);
+    assert_eq!(rec.ok_count, 2);
+    assert_eq!(rec.failed_count, 2);
+    assert_eq!(rec.skipped_count, 0);
+    assert!(rec.has_results_xlsx);
+    assert!(rec.has_failed_rows_xlsx);
+}
+
+#[tokio::test]
+async fn batch_runner_limit_and_token_expiry_warning() {
+    let dir = tempdir().unwrap();
+    let mut settings = Settings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+    settings.request_delay = 1.0;
+    settings.jitter = 0.3;
+
+    assert_eq!(estimate_batch_seconds(10, &settings), 10.0 * 2.0 * 1.95);
+    let warn = token_expiry_warning_from_exp(60, 100, &settings, Some(0.0)).unwrap();
+    assert_eq!(warn.code, MessageCode::LogTokenShort);
+
+    let xlsx = dir.path().join("limit.xlsx");
+    write_test_xlsx(
+        &xlsx,
+        &[
+            ("A", "17/06/2026", None),
+            ("B", "17/06/2026", None),
+            ("C", "17/06/2026", None),
+        ],
+    );
+
+    let store = SqliteStore::open_in_memory().unwrap();
+    let mut transport = MockTransport::default();
+    let mut op = MockBatchOp::new(BatchMode::Update, false);
+
+    let logs = Arc::new(Mutex::new(Vec::new()));
+    let logs_cb = logs.clone();
+
+    let opts = RunOptions {
+        input_path: xlsx,
+        mapping: mock_mapping(),
+        mode: ExecutionMode::Live(LiveConfirmation::from_cli_commit_confirmed()),
+        limit: Some(2),
+        settings,
+        retry_pending: false,
+        cancel: CancellationToken::new(),
+        token_exp_unix: Some(1), // already expired -> triggers LogTokenShort
+    };
+
+    let outcome = BatchRunner::run(
+        &mut op,
+        &MockSchema,
+        &mut transport,
+        &store,
+        &opts,
+        &Callbacks {
+            on_log: Arc::new(move |ev| logs_cb.lock().unwrap().push(ev)),
+            ..Callbacks::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(outcome.summary.total, 2);
+    assert_eq!(outcome.summary.updated(), 2);
+    assert!(!outcome.has_failed_rows_xlsx);
+    assert!(
+        logs.lock()
+            .unwrap()
+            .iter()
+            .any(|ev| ev.code == Some(MessageCode::LogTokenShort))
+    );
+}
+
+#[tokio::test]
+async fn batch_runner_handles_prepare_error_without_calling_send_or_ledger() {
+    let dir = tempdir().unwrap();
+    let settings = Settings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+    let xlsx = dir.path().join("prep_err.xlsx");
+    write_test_xlsx(&xlsx, &[("ERR_PREP", "17/06/2026", Some("70"))]);
+
+    let store = SqliteStore::open_in_memory().unwrap();
+    let mut transport = MockTransport::default();
+    let mut op = MockBatchOp::new(BatchMode::Create, true);
+    op.behavior = MockBehavior::FailPrepareForId {
+        id: "ERR_PREP".to_string(),
+    };
+
+    let opts = RunOptions {
+        input_path: xlsx,
+        mapping: mock_mapping(),
+        mode: ExecutionMode::Live(LiveConfirmation::from_cli_commit_confirmed()),
+        limit: None,
+        settings,
+        retry_pending: false,
+        cancel: CancellationToken::new(),
+        token_exp_unix: None,
+    };
+
+    let outcome = BatchRunner::run(
+        &mut op,
+        &MockSchema,
+        &mut transport,
+        &store,
+        &opts,
+        &Callbacks::default(),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(outcome.summary.failed_count(), 1);
+    assert_eq!(outcome.summary.count(RowStatus::Failed), 1);
+    assert_eq!(op.send_calls.load(Ordering::SeqCst), 0);
+    assert!(!store.has_pending("mock-clinical").unwrap());
+    assert!(outcome.has_failed_rows_xlsx);
+}
+
+// ---------------------------------------------------------------------------
+// 4. ExportRunner: pagination, detail-fetch gating, cancellation, ExportEta
+// ---------------------------------------------------------------------------
+
+struct MockExportJob {
+    pages: Vec<ExportPage>,
+    pages_fetched: Vec<usize>,
+    detail_calls: Vec<String>,
+    cancel_after_page: Option<(usize, CancellationToken)>,
+}
+
+#[async_trait::async_trait]
+impl ExportJob for MockExportJob {
+    fn module_id(&self) -> &'static str {
+        "mock-export"
+    }
+
+    fn page_size(&self) -> usize {
+        2
+    }
+
+    async fn fetch_page(
+        &mut self,
+        page: usize,
+        _page_size: usize,
+        transport: DynTransport<'_>,
+    ) -> Result<ExportPage, HsskError> {
+        let _ = transport
+            .get_json("/mock/export", &[("page", page.to_string())])
+            .await?;
+        self.pages_fetched.push(page);
+        let res = self.pages.get(page - 1).cloned().unwrap_or_default();
+        if let Some((trigger_page, ref tok)) = self.cancel_after_page
+            && page == trigger_page
+        {
+            tok.cancel();
+        }
+        Ok(res)
+    }
+
+    async fn fetch_detail(
+        &mut self,
+        item: &ExportItem,
+        transport: DynTransport<'_>,
+    ) -> Result<BTreeMap<String, Value>, HsskError> {
+        let rid = item.record_id.clone().unwrap_or_default();
+        let _ = transport
+            .get_json(&format!("/mock/export/{rid}"), &[])
+            .await?;
+        self.detail_calls.push(rid.clone());
+        let mut map = BTreeMap::new();
+        map.insert("pulse".to_string(), json!(72));
+        map.insert("note".to_string(), json!(format!("detail-{rid}")));
+        Ok(map)
+    }
+}
+
+fn sample_export_pages() -> Vec<ExportPage> {
+    let make_item = |id: &str, date: &str, rid: &str| {
+        let mut fields = BTreeMap::new();
+        fields.insert("medicalIdentifierCode".to_string(), json!(id));
+        fields.insert("examinationDate".to_string(), json!(date));
+        ExportItem {
+            record_id: Some(rid.to_string()),
+            fields,
+        }
+    };
+    vec![
+        ExportPage {
+            items: vec![
+                make_item("ID1", "01/06/2026", "101"),
+                make_item("ID2", "02/06/2026", "102"),
+            ],
+            total_count: Some(3),
+            has_more: true,
+        },
+        ExportPage {
+            items: vec![make_item("ID3", "03/06/2026", "103")],
+            total_count: Some(3),
+            has_more: false,
+        },
+    ]
+}
+
+#[tokio::test]
+async fn export_runner_paginates_and_gates_detail_fetch() {
+    let dir = tempdir().unwrap();
+    let store = SqliteStore::open_in_memory().unwrap();
+    let mut transport = MockTransport::default();
+
+    // 1. Summary-only fields -> zero fetch_detail calls
+    let summary_fields = vec![MOCK_FIELDS[0], MOCK_FIELDS[1]];
+    assert!(!requires_detail_fetch(&summary_fields));
+
+    let csv_out = dir.path().join("summary.csv");
+    let mut job_summary = MockExportJob {
+        pages: sample_export_pages(),
+        pages_fetched: Vec::new(),
+        detail_calls: Vec::new(),
+        cancel_after_page: None,
+    };
+
+    let progresses: Arc<Mutex<Vec<ExportProgress>>> = Arc::new(Mutex::new(Vec::new()));
+    let prog_cb = progresses.clone();
+
+    let res_summary = ExportRunner::run(
+        &mut job_summary,
+        &mut transport,
+        Some(&store),
+        &ExportOptions {
+            out_path: csv_out.clone(),
+            format: ExportFormat::Csv,
+            fields: summary_fields,
+            language: Language::En,
+            limit: None,
+            cancel: CancellationToken::new(),
+        },
+        &ExportCallbacks {
+            on_progress: Arc::new(move |p| prog_cb.lock().unwrap().push(p)),
+            ..ExportCallbacks::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(res_summary.exported_count, 3);
+    assert_eq!(res_summary.pages_fetched, 2);
+    assert_eq!(res_summary.detail_fetches, 0);
+    assert!(!res_summary.aborted);
+    assert_eq!(job_summary.pages_fetched, vec![1, 2]);
+    assert!(job_summary.detail_calls.is_empty());
+    assert_eq!(progresses.lock().unwrap().len(), 3);
+    assert_eq!(progresses.lock().unwrap()[2].percent, Some(100.0));
+
+    let csv_text = fs::read_to_string(&csv_out).unwrap();
+    assert!(csv_text.contains("Identifier,Exam Date"));
+    assert!(csv_text.contains("ID1,01/06/2026"));
+    assert!(csv_text.contains("ID3,03/06/2026"));
+
+    // 2. Selecting a RequiresDetailFetch field -> triggers fetch_detail per item
+    let detail_fields = vec![MOCK_FIELDS[0], MOCK_FIELDS[2], MOCK_FIELDS[3]];
+    assert!(requires_detail_fetch(&detail_fields));
+
+    let xlsx_out = dir.path().join("detail.xlsx");
+    let mut job_detail = MockExportJob {
+        pages: sample_export_pages(),
+        pages_fetched: Vec::new(),
+        detail_calls: Vec::new(),
+        cancel_after_page: None,
+    };
+
+    let res_detail = ExportRunner::run(
+        &mut job_detail,
+        &mut transport,
+        Some(&store),
+        &ExportOptions {
+            out_path: xlsx_out.clone(),
+            format: ExportFormat::Xlsx,
+            fields: detail_fields,
+            language: Language::Vi,
+            limit: None,
+            cancel: CancellationToken::new(),
+        },
+        &ExportCallbacks::default(),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(res_detail.exported_count, 3);
+    assert_eq!(res_detail.detail_fetches, 3);
+    assert_eq!(job_detail.detail_calls, vec!["101", "102", "103"]);
+    assert!(xlsx_out.exists());
+
+    let detail_map = read_mapping_for_headers(&["Mã định danh", "Mạch", "Ghi chú"], "Mã định danh");
+    let read_back = reader::read_rows::<fn(_)>(&xlsx_out, &detail_map, None).unwrap();
+    assert_eq!(read_back.len(), 3);
+    assert_eq!(read_back[0].cell_str("Ghi chú"), Some("detail-101"));
+    assert_eq!(read_back[2].cell_str("Mạch"), Some("72"));
+}
+
+#[tokio::test]
+async fn export_runner_cancellation_mid_pagination_flushes_partial_output() {
+    let dir = tempdir().unwrap();
+    let cancel = CancellationToken::new();
+    let mut transport = MockTransport::default();
+
+    // Cancel fires right after page 1 is fetched, so item 1 in page 1 stops on cancel check before detail fetch
+    let mut job = MockExportJob {
+        pages: sample_export_pages(),
+        pages_fetched: Vec::new(),
+        detail_calls: Vec::new(),
+        cancel_after_page: Some((1, cancel.clone())),
+    };
+
+    let out_path = dir.path().join("partial.csv");
+    let res = ExportRunner::run(
+        &mut job,
+        &mut transport,
+        None,
+        &ExportOptions {
+            out_path: out_path.clone(),
+            format: ExportFormat::Csv,
+            fields: vec![MOCK_FIELDS[0], MOCK_FIELDS[2]],
+            language: Language::En,
+            limit: None,
+            cancel,
+        },
+        &ExportCallbacks::default(),
+    )
+    .await
+    .unwrap();
+
+    assert!(res.aborted);
+    assert_eq!(res.pages_fetched, 1);
+    assert_eq!(res.exported_count, 0);
+    assert!(job.detail_calls.is_empty());
+    assert!(out_path.exists());
+}
+
+#[test]
+fn export_eta_progress_and_remaining_time_calculation() {
+    let mut eta = ExportEta::new(Some(100));
+    assert_eq!(eta.progress_ratio(), Some(0.0));
+    assert_eq!(eta.percent(), Some(0.0));
+    assert_eq!(eta.eta_seconds_at(Duration::from_secs(5)), None);
+
+    eta.update(25, None);
+    assert_eq!(eta.progress_ratio(), Some(0.25));
+    assert_eq!(eta.percent(), Some(25.0));
+    assert!((eta.rows_per_sec_at(Duration::from_secs(5)) - 5.0).abs() < 1e-9);
+    // 75 remaining at 5 rows/sec => 15.0 seconds remaining
+    assert!((eta.eta_seconds_at(Duration::from_secs(5)).unwrap() - 15.0).abs() < 1e-9);
+
+    eta.update(100, None);
+    assert_eq!(eta.progress_ratio(), Some(1.0));
+    assert_eq!(eta.eta_seconds_at(Duration::from_secs(20)), Some(0.0));
+
+    let zero_total = ExportEta::new(Some(0));
+    assert_eq!(zero_total.progress_ratio(), Some(1.0));
+    assert_eq!(zero_total.eta_seconds_at(Duration::from_secs(1)), Some(0.0));
+
+    let unknown_total = ExportEta::new(None);
+    assert_eq!(unknown_total.progress_ratio(), None);
+    assert_eq!(unknown_total.eta_seconds_at(Duration::from_secs(1)), None);
+}
+
+// ---------------------------------------------------------------------------
+// 5. RunLock mutual exclusion
+// ---------------------------------------------------------------------------
+
+#[test]
+fn run_lock_enforces_mutual_exclusion_until_dropped() {
+    let dir = tempdir().unwrap();
+    let lock_path = dir.path().join("hssk.lock");
+
+    let guard = RunLock::acquire(&lock_path).unwrap();
+    let second = RunLock::acquire(&lock_path);
+    assert!(
+        matches!(second, Err(HsskError::AlreadyRunning)),
+        "expected AlreadyRunning while RunLock is held"
+    );
+
+    drop(guard);
+
+    let reacquired = RunLock::acquire(&lock_path);
+    assert!(
+        reacquired.is_ok(),
+        "RunLock must be re-acquirable after drop"
+    );
+
+    // Also verify acquire_for_settings works cleanly
+    drop(reacquired);
+    let settings = Settings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+    let g1 = RunLock::acquire_for_settings(&settings).unwrap();
+    assert!(matches!(
+        RunLock::acquire_for_settings(&settings),
+        Err(HsskError::AlreadyRunning)
+    ));
+    drop(g1);
+
+    // Quick sanity check on PK zip header for any generated xlsx if needed
+    let mut header = [0u8; 2];
+    let dummy_xlsx = dir.path().join("dummy.xlsx");
+    write_test_xlsx(&dummy_xlsx, &[("1", "01/01/2026", None)]);
+    File::open(&dummy_xlsx)
+        .unwrap()
+        .read_exact(&mut header)
+        .unwrap();
+    assert_eq!(&header, b"PK");
+}
