@@ -1,5 +1,6 @@
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::{App, Hsla, Window, px, rgb};
+use hssk_platform::events::RowStatus;
 
 /// Apply HSSK's clinical teal palette and GitHub Primer semantic tokens on top of the OS theme.
 pub fn sync_and_apply_hssk_theme(window: Option<&mut Window>, cx: &mut App) {
@@ -81,7 +82,7 @@ fn apply_light_palette(theme: &mut Theme) {
 }
 
 fn apply_dark_palette(theme: &mut Theme) {
-    let teal = Hsla::from(rgb(0x2FB8B2));
+    let teal = Hsla::from(rgb(0x2CA8A3));
     let teal_hover = Hsla::from(rgb(0x3EC9C3));
     let teal_active = Hsla::from(rgb(0x239D98));
     let dark_fg = Hsla::from(rgb(0x072322));
@@ -142,6 +143,7 @@ fn apply_dark_palette(theme: &mut Theme) {
     theme.colors.info_foreground = Hsla::from(rgb(0x061932));
 }
 
+/// Subtle translucent surface tint derived from a semantic accent color.
 pub fn surface_tint(color: Hsla, is_dark: bool) -> Hsla {
     color.alpha(if is_dark { 0.16 } else { 0.10 })
 }
@@ -156,11 +158,10 @@ pub enum SemanticTone {
     Muted,
 }
 
-/// Map a pipeline [`hssk_core::events::RowStatus`] to its clinical semantic tone.
+/// Map a pipeline [`RowStatus`] to its clinical semantic tone.
 ///
-/// Matches Plan 011 / 015d: `PendingVerify` uses `Warning` (amber), never muted grey.
-pub fn status_tone(status: hssk_core::events::RowStatus) -> SemanticTone {
-    use hssk_core::events::RowStatus;
+/// `PendingVerify` uses `Warning` (amber), never muted grey.
+pub fn status_tone(status: RowStatus) -> SemanticTone {
     match status {
         RowStatus::Created | RowStatus::Updated | RowStatus::Deleted => SemanticTone::Success,
         RowStatus::DryRunOk => SemanticTone::Info,
@@ -219,7 +220,6 @@ pub fn production_banner_colors(theme: &Theme) -> (Hsla, Hsla, Hsla) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hssk_core::events::RowStatus;
 
     #[test]
     fn status_tone_mapping_matches_clinical_spec() {

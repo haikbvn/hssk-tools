@@ -1,0 +1,367 @@
+use crate::i18n::keys::TextKey;
+
+pub fn tr_vi(key: TextKey) -> &'static str {
+    match key {
+        TextKey::AppTitle => "HSSK Tools",
+        TextKey::AppSubtitle => "Công cụ nhập liệu Hồ sơ sức khỏe an toàn",
+        TextKey::LangSwitchLabel => "EN",
+
+        // Terms
+        TextKey::TermsTitle => "Điều khoản sử dụng & Cam kết an toàn",
+        TextKey::TermsSubtitle => {
+            "Vui lòng đọc kỹ trước khi sử dụng công cụ với dữ liệu cơ sở y tế."
+        }
+        TextKey::TermsTabResponsibility => "Trách nhiệm",
+        TextKey::TermsTabPrivacy => "Quyền riêng tư",
+        TextKey::TermsTabSecurity => "Bảo mật",
+        TextKey::TermsBodyResponsibility => {
+            "1. Công cụ hỗ trợ tạo, cập nhật hoặc xóa hàng loạt hồ sơ sức khỏe từ bảng tính Excel.\n\n\
+             2. Mặc định mọi lượt chạy đều ở chế độ CHẠY THỬ (Dry-run) — không gửi dữ liệu thật cho tới khi bạn chủ động tắt Chạy thử và xác nhận.\n\n\
+             3. Người vận hành chịu trách nhiệm kiểm tra kết quả sau chạy thử, đảm bảo đúng mã định danh, đúng cơ sở y tế (CSYT) và đúng phạm vi dữ liệu trước khi ghi thật."
+        }
+        TextKey::TermsBodyPrivacy => {
+            "1. Ứng dụng giao tiếp trực tiếp qua HTTPS tới cổng api.hososuckhoe.com.vn của bạn.\n\n\
+             2. Không gửi dữ liệu bệnh nhân hay thông tin đăng nhập tới bất kỳ máy chủ trung gian hoặc dịch vụ bên thứ ba nào.\n\n\
+             3. Mật khẩu và mã OTP chỉ tồn tại tạm thời trong bộ nhớ khi đăng nhập và không bao giờ được lưu xuống đĩa hay tệp nhật ký."
+        }
+        TextKey::TermsBodySecurity => {
+            "1. Token phiên làm việc (Bearer JWT) được lưu an toàn trong Apple Keychain (macOS) hoặc Windows Credential Manager.\n\n\
+             2. Chuyển hướng HTTP bất ngờ trong quá trình xác thực bị từ chối tự động; tệp nhật ký cục bộ tự động che toàn bộ token, mật khẩu và OTP.\n\n\
+             3. Bạn có thể chuyển đổi tài khoản hoặc đăng xuất bất kỳ lúc nào để xóa sạch token và thông tin CSYT đã lưu."
+        }
+        TextKey::TermsAccept => "Tôi đồng ý & Tiếp tục",
+        TextKey::TermsDecline => "Không đồng ý (Thoát)",
+
+        // Login
+        TextKey::LoginTitle => "Đăng nhập cổng HSSK",
+        TextKey::LoginSubtitle => "Xác thực trực tiếp hai bước với hệ thống Hồ sơ sức khỏe.",
+        TextKey::StepCredentials => "1. Tài khoản",
+        TextKey::StepOtp => "2. Mã OTP",
+        TextKey::UsernameLabel => "Tên đăng nhập",
+        TextKey::UsernamePlaceholder => "Ví dụ: admin_20045_hssk",
+        TextKey::PasswordLabel => "Mật khẩu",
+        TextKey::PasswordPlaceholder => "Nhập mật khẩu cổng HSSK",
+        TextKey::SignInCta => "Tiếp tục nhận mã OTP",
+        TextKey::SigningInCta => "Đang xác thực tài khoản...",
+        TextKey::OtpTitle => "Nhập mã xác thực OTP",
+        TextKey::OtpSentHintPrefix => "Mã OTP đã được gửi tới số:",
+        TextKey::OtpLabel => "Mã OTP (giữ nguyên số 0 ở đầu nếu có)",
+        TextKey::OtpPlaceholder => "Nhập mã 6 chữ số",
+        TextKey::OtpHint => "Nhấn Enter để xác nhận hoặc Esc để quay lại.",
+        TextKey::VerifyOtpCta => "Xác nhận & Đăng nhập",
+        TextKey::VerifyingOtpCta => "Đang kiểm tra OTP...",
+        TextKey::BackCta => "Quay lại",
+        TextKey::ResendOtpCta => "Gửi lại OTP",
+        TextKey::ContinueOfflineCta => "Tiếp tục ngoại tuyến (Kiểm tra / Tạo file mẫu)",
+        TextKey::CancelSwitchCta => "Hủy, quay lại phiên hiện tại",
+        TextKey::AuthErrTitle => "Không thể hoàn tất đăng nhập",
+
+        // Grouped Navigation Rail
+        TextKey::NavGroupClinical => "Hồ sơ lâm sàng",
+        TextKey::NavGroupTools => "Công cụ",
+        TextKey::NavHistory => "Lịch sử chạy",
+        TextKey::NavSettings => "Cài đặt",
+
+        // Workspace header & safety stepper
+        TextKey::GuiAlreadyRunning => "HSSK Tools đang chạy. Vui lòng dùng cửa sổ đang mở.",
+        TextKey::StepperLogin => "Đăng nhập",
+        TextKey::StepperFile => "File",
+        TextKey::StepperValidated => "Đã kiểm tra",
+        TextKey::StepperDryRun => "Chạy thử",
+        TextKey::StepperCommit => "Gửi thật",
+        TextKey::SessionOnline => "Phiên đang hoạt động",
+        TextKey::SessionOffline => "Chế độ ngoại tuyến",
+        TextKey::SessionExpiring => "Sắp hết hạn",
+        TextKey::SessionExpired => "Phiên đã hết hạn",
+        TextKey::ProfileUnavailableBadge => "Chưa tải được hồ sơ CSYT",
+        TextKey::RetryProfileCta => "Thử tải hồ sơ",
+        TextKey::SwitchAccountCta => "Đổi tài khoản",
+        TextKey::SignOutCta => "Đăng xuất",
+        TextKey::SignInHeaderCta => "Đăng nhập",
+        TextKey::DryRunSafetyPill => "Chạy thử an toàn",
+        TextKey::LiveModeSafetyPill => "CHẾ ĐỘ GỬI THẬT",
+
+        // Menus & toolbar
+        TextKey::MenuFile => "Tệp",
+        TextKey::MenuOpenExcel => "Chọn file Excel…",
+        TextKey::MenuOpenRecent => "Mở gần đây",
+        TextKey::MenuRecentEmpty => "(chưa có file nào)",
+        TextKey::MenuOpenReportsRoot => "Mở thư mục báo cáo (tất cả các lần chạy)",
+        TextKey::MenuPurgeReports => "Xoá báo cáo cũ…",
+        TextKey::MenuSettings => "Cài đặt",
+        TextKey::MenuPreferences => "Cài đặt…",
+        TextKey::MenuHelp => "Trợ giúp",
+        TextKey::MenuUserGuide => "Hướng dẫn sử dụng",
+        TextKey::MenuSupportBundle => "Xuất gói hỗ trợ…",
+        TextKey::MenuTerms => "Điều khoản sử dụng",
+        TextKey::MenuPrivacy => "Chính sách bảo mật",
+        TextKey::MenuSecurity => "Bảo mật",
+        TextKey::MenuSponsor => "Ủng hộ nhà phát triển…",
+        TextKey::MenuAbout => "Về HSSK Tools",
+        TextKey::MenuQuit => "Thoát HSSK Tools",
+        TextKey::FooterSponsor => "Ủng hộ nhà phát triển",
+
+        // Data & Run control cards
+        TextKey::GroupData => "1 · Dữ liệu Excel",
+        TextKey::GroupRun => "2 · Thiết lập & Chạy",
+        TextKey::BtnChooseExcel => "Chọn file Excel…",
+        TextKey::LblNoFile => "Chưa chọn file — kéo thả file .xlsx vào đây",
+        TextKey::DropZonePrompt => "Kéo thả file Excel (.xlsx / .xlsm) vào đây hoặc bấm Chọn file",
+        TextKey::BtnRecentFiles => "Gần đây",
+        TextKey::BtnTemplate => "Mẫu Excel…",
+        TextKey::BtnOpenMapping => "Mở file mapping",
+        TextKey::BtnValidate => "Kiểm tra",
+        TextKey::BtnAutofillRecordId => "Tự điền Mã hồ sơ",
+        TextKey::TipAutofillRecordId => {
+            "Đối chiếu ngoại tuyến với lịch sử các lần tạo hồ sơ trước đây để điền sẵn cột Mã hồ sơ vào bản sao mới."
+        }
+        TextKey::MsgAutofillSummary => "Đã đối chiếu Mã hồ sơ ngoại tuyến",
+        TextKey::LblAutofillMatched => "Đã điền",
+        TextKey::LblAutofillAlreadyFilled => "Đã có sẵn",
+        TextKey::LblAutofillUnmatched => "Chưa khớp",
+        TextKey::BtnOpenAutofilled => "Mở file đã điền",
+        TextKey::DropInvalidFile => "Chỉ hỗ trợ file bảng tính Excel (.xlsx hoặc .xlsm).",
+        TextKey::LblMode => "Chế độ:",
+        TextKey::ModeCreate => "Tạo mới",
+        TextKey::ModeUpdate => "Cập nhật",
+        TextKey::ModeDelete => "Xoá",
+        TextKey::LblDelay => "Độ trễ (s):",
+        TextKey::LblLimit => "Giới hạn (0 = tất cả):",
+        TextKey::ChkDryRun => "Chạy thử (không gửi)",
+        TextKey::ChkRetryPending => "Gửi lại hàng chờ xác minh (--retry-pending)",
+        TextKey::TipRetryPending => {
+            "Chỉ bật sau khi bạn đã kiểm tra trên website hososuckhoe.com.vn và chắc chắn các hồ sơ ở trạng thái 'Cần kiểm tra lại' chưa tồn tại — nếu đã tồn tại, gửi lại sẽ tạo trùng!"
+        }
+        TextKey::BtnStartDryRun => "Bắt đầu chạy thử",
+        TextKey::BtnStartCreateLive => "⚠ ĐẨY DỮ LIỆU THẬT",
+        TextKey::BtnStartUpdateLive => "⚠ CẬP NHẬT DỮ LIỆU THẬT",
+        TextKey::BtnStartDeleteLive => "⚠ XOÁ HỒ SƠ THẬT",
+        TextKey::BtnStop => "Dừng",
+        TextKey::BannerProductionCreate => {
+            "⚠ PRODUCTION — đang gửi hồ sơ y tế THẬT lên hososuckhoe.com.vn"
+        }
+        TextKey::BannerProductionUpdate => {
+            "⚠ PRODUCTION — đang CẬP NHẬT hồ sơ y tế THẬT trên hososuckhoe.com.vn"
+        }
+        TextKey::BannerProductionDelete => {
+            "⚠ PRODUCTION — đang XOÁ VĨNH VIỄN hồ sơ y tế THẬT trên hososuckhoe.com.vn"
+        }
+        TextKey::TipMode => {
+            "Tạo hồ sơ mới, Cập nhật hoặc Xoá hồ sơ có sẵn (Cập nhật/Xoá cần cột medicalRecordId)."
+        }
+        TextKey::TipDelay => {
+            "Số giây chờ giữa các dòng (0.2–10.0s). Tăng lên nếu máy chủ giới hạn tốc độ."
+        }
+        TextKey::TipLimit => {
+            "Chỉ xử lý tối đa số dòng này (0 = tất cả). Tiện cho lần chạy thử nhanh."
+        }
+        TextKey::TipDryRun => "Khi bật, không gửi gì cả — chỉ dựng và ghi dữ liệu để kiểm tra.",
+        TextKey::TipChooseExcel => "Chọn file Excel cần tải lên.",
+        TextKey::TipValidate => "Kiểm tra file ngoại tuyến — không gọi mạng.",
+        TextKey::TipStop => "Dừng sau dòng đang xử lý.",
+        TextKey::TipStartReady => "Bắt đầu xử lý file đã chọn.",
+        TextKey::TipStartBusy => "Đang có một thao tác chạy.",
+        TextKey::TipStartNeedLogin => "Đăng nhập trước để bật nút Bắt đầu.",
+        TextKey::TipStartNeedFile => "Chọn file Excel để bật nút Bắt đầu.",
+        TextKey::TipStartNeedBoth => "Đăng nhập và chọn file Excel để bật nút Bắt đầu.",
+        TextKey::TipStartNeedFacility => {
+            "Chưa có Mã cơ sở y tế (CSYT). Hãy bấm 'Thử tải hồ sơ' hoặc đặt healthfacilitiesId trong mapping.yaml."
+        }
+        TextKey::InlineFacilityMissing => {
+            "Chưa xác định được Mã cơ sở y tế (CSYT) từ hồ sơ đăng nhập hoặc mapping.yaml. Hãy bấm 'Thử tải hồ sơ' trên thanh trên cùng hoặc mở file mapping để bổ sung healthfacilitiesId."
+        }
+
+        // Progress, counters, results table & filters
+        TextKey::ColRow => "Hàng",
+        TextKey::ColIdentifier => "Mã định danh",
+        TextKey::ColStatus => "Trạng thái",
+        TextKey::ColPatientId => "Mã BN",
+        TextKey::ColRecordId => "Mã hồ sơ",
+        TextKey::ColMessage => "Ghi chú",
+        TextKey::CounterOk => "thành công",
+        TextKey::CounterSkipped => "bỏ qua",
+        TextKey::CounterFailed => "lỗi",
+        TextKey::CounterAborted => "dừng",
+        TextKey::CounterValid => "hợp lệ",
+        TextKey::CounterWarns => "cảnh báo",
+        TextKey::CounterInvalid => "không hợp lệ",
+        TextKey::PhFilter => "Lọc dòng…",
+        TextKey::ChkProblemsOnly => "Chỉ dòng có vấn đề",
+        TextKey::FilterAllStatuses => "Tất cả trạng thái",
+        TextKey::TipStatusFilter => "Chỉ hiện các dòng có trạng thái này.",
+        TextKey::BtnClearLog => "Xoá nhật ký",
+        TextKey::LogPlaceholder => "Nhật ký chạy…",
+        TextKey::EmptyResults => "Chọn file Excel rồi Kiểm tra, hoặc Chạy thử.",
+        TextKey::BtnExportCsv => "Xuất CSV…",
+        TextKey::BtnOpenResults => "Mở bảng kết quả",
+        TextKey::BtnOpenFailedRows => "Mở file dòng lỗi",
+        TextKey::TipOpenFailedRows => {
+            "Mở bảng tính failed_rows.xlsx chỉ gồm các dòng gặp lỗi kèm cột lý do."
+        }
+        TextKey::BtnOpenReport => "Mở thư mục báo cáo",
+        TextKey::CtxCopyCell => "Sao chép ô",
+        TextKey::CtxCopyRow => "Sao chép dòng",
+        TextKey::CtxCopyAll => "Sao chép tất cả đang hiện",
+        TextKey::ValStatusInvalid => "Không hợp lệ",
+        TextKey::ValStatusWarning => "Cảnh báo",
+        TextKey::MsgNoIssues => "Không có lỗi.",
+        TextKey::LblAbortedToken => "Đã dừng — token hết hạn.",
+        TextKey::LblAbortedServer => "Đã dừng — lỗi máy chủ.",
+        TextKey::LblCancelled => "Đã hủy.",
+        TextKey::LblError => "Lỗi.",
+        TextKey::MsgTokenExpiredAbort => {
+            "Token đăng nhập đã hết hạn. Hãy bấm 'Đăng nhập' / 'Đổi tài khoản', sau đó nhấn Bắt đầu lại — các hàng đã gửi sẽ được tự động bỏ qua."
+        }
+        TextKey::MsgRateLimitedAbort => {
+            "Máy chủ đang bận hoặc tạm thời không thể kết nối. Chờ vài phút và nhấn Bắt đầu lại — các hàng đã gửi sẽ được tự động bỏ qua."
+        }
+        TextKey::MsgRunCancelled => "Đã hủy chạy.",
+        TextKey::LogTokenLow => "⚠ Token đăng nhập sắp hết hạn — đăng nhập lại nếu lô dữ liệu lớn.",
+        TextKey::LogTokenExpired => "⛔ Token đăng nhập đã hết hạn — vui lòng đăng nhập lại.",
+
+        // Run History view
+        TextKey::HistoryTitle => "Lịch sử chạy",
+        TextKey::HistorySubtitle => {
+            "Tra cứu các lần chạy thử và đẩy dữ liệu đã lưu trong cơ sở dữ liệu cục bộ."
+        }
+        TextKey::HistoryRefresh => "Làm mới",
+        TextKey::HistoryFilterAll => "Tất cả",
+        TextKey::HistoryFilterDryRun => "Chạy thử",
+        TextKey::HistoryFilterLive => "Gửi thật",
+        TextKey::HistoryFilterCreate => "Tạo mới",
+        TextKey::HistoryFilterUpdate => "Cập nhật",
+        TextKey::HistoryFilterDelete => "Xoá",
+        TextKey::HistoryOpenResults => "Mở kết quả",
+        TextKey::HistoryOpenFailedRows => "Mở file dòng lỗi",
+        TextKey::HistoryOpenFolder => "Mở thư mục",
+        TextKey::HistoryEmptyTitle => "Chưa có lịch sử chạy",
+        TextKey::HistoryEmptyDesc => {
+            "Chạy thử hoặc đẩy dữ liệu từ một quy trình lâm sàng để lưu lịch sử tại đây."
+        }
+        TextKey::HistoryColTime => "Thời gian",
+        TextKey::HistoryColModule => "Phân hệ",
+        TextKey::HistoryColMode => "Chế độ",
+        TextKey::HistoryColCounts => "Kết quả (OK / Lỗi / Bỏ qua)",
+        TextKey::HistoryColActions => "Tệp kết quả",
+        TextKey::HistoryBadgeAborted => "Đã dừng giữa chừng",
+
+        // Maintenance, updates & close guard
+        TextKey::DlgPurgeTitle => "Xoá báo cáo cũ",
+        TextKey::DlgStillStopping => "Đang dừng thao tác",
+        TextKey::MsgStillStopping => "Thao tác đang dừng — vui lòng chờ một lát.",
+        TextKey::DlgTemplateError => "Lỗi tạo mẫu",
+        TextKey::DlgValidation => "Kiểm tra",
+        TextKey::DlgMappingError => "Lỗi mapping",
+        TextKey::DlgRunFailed => "Chạy thất bại",
+        TextKey::MsgUpdateNeedsRecordId => {
+            "Chế độ cập nhật cần cột medicalRecordId (required: true) trong mapping.update.yaml."
+        }
+        TextKey::MsgDeleteNeedsRecordId => {
+            "Chế độ xoá cần cột medicalRecordId (required: true) trong mapping.update.yaml."
+        }
+        TextKey::UpdateLink => "Tải về",
+        TextKey::UpdateDownloadInstall => "Tải về & Cài đặt",
+        TextKey::UpdateDownloaded => "Đã tải và xác minh xong bản cập nhật.",
+        TextKey::UpdateVerifyFailed => {
+            "Bản cập nhật tải về không xác minh được — hãy thử lại hoặc tải thủ công."
+        }
+        TextKey::UpdateDownloadFailed => {
+            "Không tải được bản cập nhật — hãy thử lại hoặc tải thủ công."
+        }
+        TextKey::UpdateOpenInBrowser => "Mở trong trình duyệt",
+        TextKey::UpdateCancel => "Hủy tải",
+        TextKey::UpdateInstallWinTitle => "Cài đặt bản cập nhật",
+        TextKey::UpdateInstallWinConfirm => {
+            "Trình cài đặt sẽ mở và ứng dụng này sẽ đóng để hoàn tất cập nhật.\n\nTiếp tục?"
+        }
+        TextKey::UpdateInstallMacHint => {
+            "Kéo HSSK Tools vào thư mục Applications để thay bản cũ, rồi mở lại ứng dụng."
+        }
+
+        // Dialogs
+        TextKey::DlgConfirmPushTitle => "Xác nhận đẩy dữ liệu THẬT",
+        TextKey::MsgConfirmPushCreate => {
+            "Thao tác này sẽ TẠO hồ sơ y tế THẬT trên hososuckhoe.com.vn.\n\nTiếp tục?"
+        }
+        TextKey::MsgConfirmPushUpdate => {
+            "Thao tác này sẽ CẬP NHẬT hồ sơ y tế THẬT trên hososuckhoe.com.vn.\n\nTiếp tục?"
+        }
+        TextKey::MsgConfirmPushDelete => {
+            "Thao tác này sẽ XOÁ VĨNH VIỄN hồ sơ y tế trên hososuckhoe.com.vn.\n\nTiếp tục?"
+        }
+        TextKey::MsgNotValidatedWarn => "⚠ File này chưa được kiểm tra.\n\n",
+        TextKey::BtnConfirmPush => "Xác nhận",
+        TextKey::BtnCancel => "Hủy",
+        TextKey::BtnOk => "OK",
+        TextKey::BtnApply => "Áp dụng",
+        TextKey::BtnClose => "Đóng",
+        TextKey::BtnYes => "Có",
+        TextKey::BtnNo => "Không",
+
+        TextKey::DlgPrefsTitle => "Cài đặt",
+        TextKey::TabGeneral => "Chung",
+        TextKey::TabRecordDefaults => "Cài đặt hồ sơ",
+        TextKey::GrpRunDefaults => "Cài đặt chạy mặc định (nạp khi khởi động)",
+        TextKey::GrpAppSettings => "Ứng dụng",
+        TextKey::LblDelayRows => "Độ trễ giữa các hàng (s):",
+        TextKey::LblRowLimit => "Giới hạn hàng (0 = tất cả):",
+        TextKey::ChkDryRunDefault => "Chạy thử mặc định (không gửi)",
+        TextKey::ChkCheckUpdates => "Kiểm tra phiên bản mới khi khởi động",
+        TextKey::TipCheckUpdates => {
+            "Âm thầm hỏi GitHub về bản phát hành mới nhất mỗi lần mở. Tải về và cài đặt luôn cần bạn bấm để bắt đầu."
+        }
+        TextKey::ChkAutoPurge => "Xoá báo cáo cũ hơn thời hạn lưu trữ khi khởi động",
+        TextKey::TipAutoPurge => {
+            "Khi bật, mỗi lần khởi động sẽ xoá vĩnh viễn các thư mục báo cáo cũ hơn thời hạn lưu trữ (mặc định 90 ngày). Mặc định tắt."
+        }
+        TextKey::DlgAutoPurgeEnableTitle => "Bật tự động dọn dẹp?",
+        TextKey::LblLanguage => "Ngôn ngữ:",
+        TextKey::TipLanguage => "Đổi ngôn ngữ giao diện ngay khi bấm Áp dụng hoặc OK.",
+        TextKey::NoteRecordDefaults => {
+            "Các giá trị này được gán vào mỗi hồ sơ tải lên khi cột Excel tương ứng bị trống hoặc thiếu. Giá trị từng hàng trong Excel luôn được ưu tiên."
+        }
+        TextKey::GrpRecordDefaults => "Giá trị mặc định của hồ sơ",
+        TextKey::TipFacilityLocked => "Gắn theo tài khoản đang đăng nhập — không thể sửa tại đây.",
+        TextKey::PhNotLoggedIn => "(chưa đăng nhập)",
+        TextKey::BtnRestoreRunDefaults => "Khôi phục cài đặt chạy",
+        TextKey::BtnRestoreRecordDefaults => "Khôi phục cài đặt hồ sơ",
+        TextKey::MsgPrefsApplied => "Đã lưu cài đặt.",
+        TextKey::DlgDiscardTitle => "Thay đổi chưa lưu",
+        TextKey::MsgDiscardChanges => {
+            "Bạn có thay đổi chưa lưu trong Cài đặt.\nBỏ các thay đổi này?"
+        }
+        TextKey::BtnDiscard => "Bỏ thay đổi",
+        TextKey::BtnKeepEditing => "Tiếp tục chỉnh sửa",
+
+        TextKey::GuideTitle => "HSSK Tools — Hướng dẫn sử dụng",
+        TextKey::LegalInfoTitle => "HSSK Tools — Pháp lý & Bảo mật",
+        TextKey::TabTerms => "Điều khoản sử dụng",
+        TextKey::TabPrivacy => "Chính sách bảo mật",
+        TextKey::TabSecurity => "Bảo mật",
+
+        TextKey::SponsorTitle => "Ủng hộ HSSK Tools",
+        TextKey::SponsorIntro => {
+            "Nếu HSSK Tools giúp ích cho bạn, một chút ủng hộ sẽ giúp duy trì và phát triển ứng dụng miễn phí."
+        }
+        TextKey::SponsorMomoCaption => "Ví MoMo",
+        TextKey::SponsorMomoDetails => "(quét mã QR bằng ứng dụng MoMo)",
+        TextKey::SponsorThanks => "Cảm ơn bạn đã ủng hộ!",
+
+        TextKey::DlgSupportTitle => "Xuất gói hỗ trợ",
+        TextKey::MsgSupportIntro => {
+            "Tạo tệp zip gồm nhật ký ứng dụng (đã che bí mật), cấu hình ánh xạ và thông tin phiên bản để gửi cho bộ phận hỗ trợ. Mã đăng nhập, hồ sơ đã lưu và cơ sở dữ liệu cục bộ sẽ không bao giờ được đưa vào."
+        }
+        TextKey::ChkSupportEvents => {
+            "Kèm nhật ký sự kiện của lần chạy gần nhất (có thể chứa mã bệnh nhân)"
+        }
+        TextKey::BtnExportSupport => "Lưu gói hỗ trợ…",
+
+        TextKey::AboutTitle => "Về HSSK Tools",
+        TextKey::AboutDescription => {
+            "Đẩy hàng loạt dữ liệu khám sức khoẻ từ Excel lên cổng Hồ sơ sức khoẻ quốc gia."
+        }
+        TextKey::AboutOpenPortal => "Mở hososuckhoe.com.vn",
+        TextKey::BtnReloadMapping => "Tải lại mapping",
+        TextKey::BtnCopy => "Sao chép",
+    }
+}

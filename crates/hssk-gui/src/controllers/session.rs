@@ -1,0 +1,315 @@
+use std::sync::Arc;
+
+use gpui_kit::{Context, EventEmitter, Window};
+use hssk_app::{
+    BatchMode, FacilityReadiness, MappingConfig, SessionService, check_facility_readiness,
+};
+use hssk_platform::auth::{
+    AuthSession, Credentials, OtpCode, ProfileData, ProfileOutcome, TokenData,
+};
+use hssk_platform::errors::AuthError;
+use zeroize::Zeroize;
+
+use crate::app::async_bridge::{spawn_tokio_once, spawn_tokio_once_in};
+use crate::app::root::WorkspaceSession;
+
+/// Observable session state owned by [`SessionController`].
+#[derive(Debug, Clone)]
+pub enum SessionState {
+    Offline,
+    Authenticated {
+        token: TokenData,
+        profile: Option<ProfileData>,
+    },
+}
+
+impl SessionState {
+    pub fn from_workspace_session(session: WorkspaceSession) -> Self {
+        match session {
+            WorkspaceSession::Offline => Self::Offline,
+            WorkspaceSession::Authenticated { token, profile } => {
+                Self::Authenticated { token, profile }
+            }
+        }
+    }
+
+    pub fn to_workspace_session(&self) -> WorkspaceSession {
+        match self {
+            Self::Offline => WorkspaceSession::Offline,
+            Self::Authenticated { token, profile } => WorkspaceSession::Authenticated {
+                token: token.clone(),
+                profile: profile.clone(),
+            },
+        }
+    }
+}
+
+/// Events emitted by [`SessionController`].
+#[derive(Debug, Clone)]
+pub enum SessionEvent {
+    ChallengeSent {
+        masked_phone: String,
+    },
+    Authenticated {
+        session: AuthSession,
+        username: String,
+    },
+    AuthFailed(AuthError),
+    ProfileRefreshed(ProfileOutcome),
+    SignedOut,
+}
+
+/// GPUI entity controller managing authentication, token restoration, and facility profile hydration.
+pub struct SessionController {
+    service: SessionService,
+    tokio_rt: Arc<tokio::runtime::Runtime>,
+    state: SessionState,
+    pending_creds: Option<Credentials>,
+    masked_phone: Option<String>,
+    busy: bool,
+    attempt_id: u64,
+    last_error: Option<AuthError>,
+}
+
+impl EventEmitter<SessionEvent> for SessionController {}
+
+impl Drop for SessionController {
+    fn drop(&mut self) {
+        self.clear_ephemeral_secrets();
+    }
+}
+
+impl SessionController {
+    pub fn new(
+        service: SessionService,
+        tokio_rt: Arc<tokio::runtime::Runtime>,
+        initial_state: SessionState,
+    ) -> Self {
+        Self {
+            service,
+            tokio_rt,
+            state: initial_state,
+            pending_creds: None,
+            masked_phone: None,
+            busy: false,
+            attempt_id: 0,
+            last_error: None,
+        }
+    }
+
+    pub fn state(&self) -> &SessionState {
+        &self.state
+    }
+
+    pub fn set_state(&mut self, state: SessionState, cx: &mut Context<Self>) {
+        self.state = state;
+        cx.notify();
+    }
+
+    pub fn is_authenticated(&self) -> bool {
+        matches!(self.state, SessionState::Authenticated { .. })
+    }
+
+    pub fn token(&self) -> Option<&TokenData> {
+        match &self.state {
+            SessionState::Authenticated { token, .. } => Some(token),
+            SessionState::Offline => None,
+        }
+    }
+
+    pub fn profile(&self) -> Option<&ProfileData> {
+        match &self.state {
+            SessionState::Authenticated { profile, .. } => profile.as_ref(),
+            SessionState::Offline => None,
+        }
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.busy
+    }
+
+    pub fn masked_phone(&self) -> Option<&str> {
+        self.masked_phone.as_deref()
+    }
+
+    pub fn last_error(&self) -> Option<&AuthError> {
+        self.last_error.as_ref()
+    }
+
+    pub fn clear_ephemeral_secrets(&mut self) {
+        if let Some(mut creds) = self.pending_creds.take() {
+            creds.zeroize();
+        }
+        self.masked_phone = None;
+    }
+
+    /// Evaluate live-push facility readiness for `mode` and optional `mapping`.
+    pub fn facility_readiness(
+        &self,
+        mode: BatchMode,
+        mapping: Option<&MappingConfig>,
+    ) -> FacilityReadiness {
+        check_facility_readiness(mode, self.profile(), mapping)
+    }
+
+    /// Restore any valid persisted token and cached profile from local storage.
+    pub fn restore(&mut self, cx: &mut Context<Self>) {
+        let restored = self.service.restore_session();
+        let skew = self.service.settings().token_exp_skew;
+        self.state = match restored.token {
+            Some(token) if token.is_valid(skew) => SessionState::Authenticated {
+                token,
+                profile: restored.profile,
+            },
+            _ => SessionState::Offline,
+        };
+        cx.notify();
+    }
+
+    /// Step 1 of 2-step sign-in (`signin_v2`).
+    pub fn initiate_signin(&mut self, creds: Credentials, window: &Window, cx: &mut Context<Self>) {
+        self.attempt_id = self.attempt_id.wrapping_add(1);
+        let req_attempt = self.attempt_id;
+        self.busy = true;
+        self.last_error = None;
+        self.pending_creds = Some(creds.clone());
+        cx.notify();
+
+        let svc = self.service.clone();
+        spawn_tokio_once_in(
+            self.tokio_rt.clone(),
+            window,
+            cx,
+            async move { svc.initiate_signin(&creds).await },
+            move |this, res, _window, cx| {
+                if this.attempt_id != req_attempt {
+                    return;
+                }
+                this.busy = false;
+                match res {
+                    Ok(challenge) => {
+                        this.masked_phone = Some(challenge.masked_phone.clone());
+                        this.last_error = None;
+                        cx.emit(SessionEvent::ChallengeSent {
+                            masked_phone: challenge.masked_phone,
+                        });
+                    }
+                    Err(err) => {
+                        if matches!(err, AuthError::InvalidCredentials { .. }) {
+                            this.clear_ephemeral_secrets();
+                        }
+                        this.last_error = Some(err.clone());
+                        cx.emit(SessionEvent::AuthFailed(err));
+                    }
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    /// Step 2 of 2-step sign-in (`check-otp` + token persistence + profile hydration).
+    pub fn verify_otp(&mut self, mut otp: OtpCode, window: &Window, cx: &mut Context<Self>) {
+        let Some(creds) = self.pending_creds.clone() else {
+            otp.zeroize();
+            let err = AuthError::OtpRejected {
+                message: "missing pending credentials".to_string(),
+            };
+            self.last_error = Some(err.clone());
+            cx.emit(SessionEvent::AuthFailed(err));
+            cx.notify();
+            return;
+        };
+
+        self.attempt_id = self.attempt_id.wrapping_add(1);
+        let req_attempt = self.attempt_id;
+        self.busy = true;
+        self.last_error = None;
+        let otp_for_task = otp.clone();
+        let username = creds.username.clone();
+        otp.zeroize();
+        cx.notify();
+
+        let svc = self.service.clone();
+        spawn_tokio_once_in(
+            self.tokio_rt.clone(),
+            window,
+            cx,
+            async move { svc.verify_otp_and_commit(&creds, &otp_for_task).await },
+            move |this, res, _window, cx| {
+                if this.attempt_id != req_attempt {
+                    return;
+                }
+                this.busy = false;
+                match res {
+                    Ok(session) => {
+                        this.clear_ephemeral_secrets();
+                        this.last_error = None;
+                        let profile = match &session.profile {
+                            ProfileOutcome::Loaded(p) => Some(p.clone()),
+                            ProfileOutcome::Unavailable { .. } => None,
+                        };
+                        this.state = SessionState::Authenticated {
+                            token: session.token.clone(),
+                            profile,
+                        };
+                        cx.emit(SessionEvent::Authenticated { session, username });
+                    }
+                    Err(err) => {
+                        this.last_error = Some(err.clone());
+                        cx.emit(SessionEvent::AuthFailed(err));
+                    }
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    /// Refresh facility profile metadata for the active token.
+    pub fn refresh_profile(&mut self, cx: &mut Context<Self>) {
+        let Some(token_str) = self.token().map(|t| t.token.clone()) else {
+            return;
+        };
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        cx.notify();
+
+        let svc = self.service.clone();
+        spawn_tokio_once(
+            self.tokio_rt.clone(),
+            cx,
+            async move { svc.refresh_profile(&token_str).await },
+            move |this, res, cx| {
+                this.busy = false;
+                match res {
+                    Ok(outcome) => {
+                        if let ProfileOutcome::Loaded(ref p) = outcome
+                            && let SessionState::Authenticated { profile, .. } = &mut this.state
+                        {
+                            *profile = Some(p.clone());
+                        }
+                        cx.emit(SessionEvent::ProfileRefreshed(outcome));
+                    }
+                    Err(err) => {
+                        this.last_error = Some(err.clone());
+                        cx.emit(SessionEvent::AuthFailed(err));
+                    }
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    /// Clear persisted token and cached profile and transition to [`SessionState::Offline`].
+    pub fn sign_out(&mut self, cx: &mut Context<Self>) {
+        self.clear_ephemeral_secrets();
+        if let Err(err) = self.service.logout() {
+            tracing::warn!(error = %err, "failed to clear session on sign-out");
+        }
+        self.state = SessionState::Offline;
+        self.last_error = None;
+        cx.emit(SessionEvent::SignedOut);
+        cx.notify();
+    }
+}

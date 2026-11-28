@@ -7,8 +7,8 @@ pub const ASSET_SPONSOR_MOMO: &str = "hssk/sponsor/momo.png";
 /// Embedded asset key for the HSSK Tools application icon.
 pub const ASSET_APP_ICON: &str = "hssk/icon.png";
 
-const MOMO_PNG: &[u8] = include_bytes!("../../../assets/sponsor/momo.png");
-const APP_ICON_PNG: &[u8] = include_bytes!("../../../packaging/assets/icon.png");
+const MOMO_PNG: &[u8] = include_bytes!("../../../../assets/sponsor/momo.png");
+const APP_ICON_PNG: &[u8] = include_bytes!("../../../../packaging/assets/icon.png");
 
 /// Combined asset source serving embedded HSSK images plus `gpui-kit` bundled icons.
 #[derive(Clone, Copy, Debug, Default)]
