@@ -5,29 +5,33 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariants as _, Toggle, ToggleVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::resizable::{
-    ResizablePanelEvent, ResizableState, resizable_panel, v_resizable,
+    ResizablePanelEvent, ResizableState, h_resizable, resizable_panel, v_resizable,
 };
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::table::{Column, ColumnSort, DataTable, TableDelegate, TableState};
+use gpui_kit::component::table::{
+    Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableState,
+};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, Window, div, px,
+    App, AppContext as _, ClipboardItem, Context, Entity, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, Pixels, Render, Styled as _, Subscription, Window, div, px,
+    relative, rems,
 };
 use hssk_app::{FAILED_ROWS_FILENAME, RowOutcome};
 use hssk_platform::events::{Language, Msg, RowStatus};
 use serde_json::Value;
 
-use crate::app::theme::{SemanticTone, pill_bg, status_tone, tone_color};
+use crate::app::theme::{SemanticTone, recessed_bg, status_tone};
+use crate::components::{KeyValueGrid, KeyValueItem, PillTabBar, PillTabItem, StatusBadge};
 use crate::i18n::{
     TextKey, format_progress_status, render_all, render_validation_row, tr, translate_status,
 };
@@ -51,6 +55,120 @@ pub const ALL_ROW_STATUSES: &[RowStatus] = &[
     RowStatus::AuthExpired,
     RowStatus::RateLimited,
 ];
+
+/// Active main tab inside [`ResultsPanel`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ResultsTab {
+    #[default]
+    Table,
+    Logs,
+}
+
+/// Pure, unit-testable layout & selection chrome state for [`ResultsPanel`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResultsChromeState {
+    pub results_tab: ResultsTab,
+    pub split_view: bool,
+    pub inspector_open: bool,
+    pub inspector_user_hidden: bool,
+    /// Domain identity (`ResultRow::row_index`) of the selected Excel row.
+    pub selected_row_id: Option<usize>,
+    pub unread_log_warning: bool,
+}
+
+impl ResultsChromeState {
+    pub fn new(initial_split_view: bool) -> Self {
+        Self {
+            results_tab: ResultsTab::Table,
+            split_view: initial_split_view,
+            inspector_open: true,
+            inspector_user_hidden: false,
+            selected_row_id: None,
+            unread_log_warning: false,
+        }
+    }
+
+    pub fn select_tab(&mut self, tab: ResultsTab) {
+        self.results_tab = tab;
+        if tab == ResultsTab::Logs {
+            self.unread_log_warning = false;
+        }
+    }
+
+    pub fn toggle_split_view(&mut self) {
+        self.split_view = !self.split_view;
+        if self.split_view {
+            self.results_tab = ResultsTab::Table;
+            self.unread_log_warning = false;
+        }
+    }
+
+    pub fn toggle_inspector(&mut self, first_visible_row_id: Option<usize>) {
+        self.inspector_open = !self.inspector_open;
+        self.inspector_user_hidden = !self.inspector_open;
+        if self.inspector_open && self.selected_row_id.is_none() {
+            self.selected_row_id = first_visible_row_id;
+        }
+    }
+
+    pub fn close_inspector(&mut self) {
+        self.inspector_open = false;
+        self.inspector_user_hidden = true;
+    }
+
+    pub fn on_select_row(&mut self, row_id: usize) {
+        self.selected_row_id = Some(row_id);
+        if !self.inspector_user_hidden {
+            self.inspector_open = true;
+        }
+    }
+
+    pub fn on_double_click_row(&mut self, row_id: usize) {
+        self.selected_row_id = Some(row_id);
+        self.inspector_open = true;
+        self.inspector_user_hidden = false;
+    }
+
+    pub fn on_clear_selection(&mut self) {
+        self.selected_row_id = None;
+    }
+
+    pub fn on_log_warning(&mut self) {
+        if self.results_tab == ResultsTab::Table && !self.split_view {
+            self.unread_log_warning = true;
+        }
+    }
+
+    pub fn on_reset(&mut self) {
+        self.selected_row_id = None;
+        self.unread_log_warning = false;
+    }
+
+    /// Resolve the current `selected_row_id` against `model`, clearing it if filtered out.
+    pub fn reconcile_selection(&mut self, model: &ResultTableModel) -> Option<usize> {
+        let row_id = self.selected_row_id?;
+        match model.visible_index_for_row(row_id) {
+            Some(v_ix) => Some(v_ix),
+            None => {
+                self.selected_row_id = None;
+                None
+            }
+        }
+    }
+}
+
+/// Full row detail snapshot rendered in the right-side Row Detail Inspector.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RowDetail {
+    pub row_index: usize,
+    pub identifier: String,
+    pub status_label: String,
+    pub tone: SemanticTone,
+    pub patient_id: String,
+    pub record_id: String,
+    pub message: String,
+    pub row_tsv: String,
+}
 
 /// Validation finding for a single Excel row (offline pass).
 #[derive(Debug, Clone)]
@@ -240,9 +358,13 @@ impl LogBuffer {
         self.lines.is_empty()
     }
 
+    pub fn line_count(&self) -> usize {
+        self.lines.len()
+    }
+
     #[cfg(test)]
     pub fn len(&self) -> usize {
-        self.lines.len()
+        self.line_count()
     }
 
     pub fn joined(&self) -> String {
@@ -417,6 +539,34 @@ impl ResultTableModel {
         self.all_rows.get(raw_ix)
     }
 
+    pub fn visible_index_for_row(&self, row_index: usize) -> Option<usize> {
+        self.visible_indices.iter().position(|&raw_ix| {
+            self.all_rows
+                .get(raw_ix)
+                .is_some_and(|row| row.row_index == row_index)
+        })
+    }
+
+    pub fn row_index_at_visible(&self, visible_row_ix: usize) -> Option<usize> {
+        self.visible_row(visible_row_ix).map(|row| row.row_index)
+    }
+
+    /// Build a full localized detail snapshot for the currently selected visible row.
+    pub fn selected_row_detail(&self, visible_row_ix: Option<usize>) -> Option<RowDetail> {
+        let idx = visible_row_ix?;
+        let row = self.visible_row(idx)?;
+        Some(RowDetail {
+            row_index: row.row_index,
+            identifier: row.identifier.clone(),
+            status_label: row.status_label(self.lang).to_string(),
+            tone: row.tone,
+            patient_id: row.patient_id.clone(),
+            record_id: row.record_id.clone(),
+            message: row.message_text(self.lang),
+            row_tsv: self.row_tsv(idx),
+        })
+    }
+
     pub fn cell_text_visible(&self, visible_row_ix: usize, visible_col_ix: usize) -> String {
         let Some(row) = self.visible_row(visible_row_ix) else {
             return String::new();
@@ -551,7 +701,7 @@ fn write_csv_line(w: &mut impl Write, fields: &[String]) -> std::io::Result<()> 
     w.write_all(b"\r\n")
 }
 
-/// Counter pill item displayed beside the progress status line.
+/// Counter pill item displayed inline in the results sub-bar.
 #[derive(Debug, Clone)]
 pub struct CounterBadge {
     pub label_key: TextKey,
@@ -573,15 +723,17 @@ impl ResultsTableDelegate {
         }
     }
 
-    fn column_width(logical_col: usize) -> f32 {
-        match logical_col {
-            0 => 68.0,
-            1 => 145.0,
+    fn column_width(logical_col: usize, cx: &App) -> f32 {
+        let base = match logical_col {
+            0 => 62.0,
+            1 => 140.0,
             2 => 165.0,
-            3 => 105.0,
-            4 => 110.0,
-            _ => 420.0,
-        }
+            3 => 100.0,
+            4 => 108.0,
+            _ => 380.0,
+        };
+        let scale = f32::from(cx.theme().font_size) / 16.0;
+        (base * scale).round()
     }
 }
 
@@ -594,7 +746,7 @@ impl TableDelegate for ResultsTableDelegate {
         self.model.visible_count()
     }
 
-    fn column(&self, col_ix: usize, _cx: &App) -> Column {
+    fn column(&self, col_ix: usize, cx: &App) -> Column {
         let logical = self
             .model
             .visible_column_ids()
@@ -615,8 +767,8 @@ impl TableDelegate for ResultsTableDelegate {
             ColumnSort::Default
         };
         let mut col = Column::new(key, self.model.column_header(logical))
-            .width(px(Self::column_width(logical)))
-            .min_width(px(56.0))
+            .width(px(Self::column_width(logical, cx)))
+            .min_width(px(52.0))
             .movable(false)
             .sort(sort);
         if logical == 0 {
@@ -655,9 +807,8 @@ impl TableDelegate for ResultsTableDelegate {
         };
 
         if logical == 2 {
-            let fg = tone_color(theme, row.tone);
-            let bg = pill_bg(theme, row.tone);
             let label = row.status_label(lang);
+            let tone = row.tone;
             return h_flex()
                 .id(("cell", row_ix * 16 + col_ix))
                 .size_full()
@@ -674,32 +825,30 @@ impl TableDelegate for ResultsTableDelegate {
                         table.delegate_mut().last_clicked_col = col_ix;
                     }),
                 )
-                .child(
-                    div()
-                        .px(px(9.0))
-                        .py(px(2.0))
-                        .rounded(px(999.0))
-                        .bg(bg)
-                        .border_1()
-                        .border_color(fg.alpha(0.32))
-                        .text_xs()
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .text_color(fg)
-                        .truncate()
-                        .child(label),
-                )
+                .child(StatusBadge::new(label, tone).dot())
                 .into_any_element();
         }
 
-        let text = row.logical_cell(logical, lang);
+        let raw_text = row.logical_cell(logical, lang);
+        let is_mono = matches!(logical, 0 | 1 | 3 | 4);
+        let is_muted = matches!(logical, 0 | 3 | 4);
+        let display_text = if matches!(logical, 3 | 4) && raw_text.is_empty() {
+            "—".to_string()
+        } else {
+            raw_text
+        };
+
         div()
             .id(("cell", row_ix * 16 + col_ix))
             .size_full()
             .flex()
             .items_center()
             .when(logical == 0, |this| this.justify_end())
+            .when(is_mono, |this| {
+                this.font_family(theme.mono_font_family.clone())
+            })
             .text_xs()
-            .text_color(if logical == 0 {
+            .text_color(if is_muted {
                 theme.muted_foreground
             } else {
                 theme.foreground
@@ -717,7 +866,7 @@ impl TableDelegate for ResultsTableDelegate {
                     table.delegate_mut().last_clicked_col = col_ix;
                 }),
             )
-            .child(text)
+            .child(display_text)
             .into_any_element()
     }
 
@@ -776,21 +925,26 @@ impl TableDelegate for ResultsTableDelegate {
             .size_full()
             .items_center()
             .justify_center()
-            .px(px(16.0))
+            .px_4()
             .text_sm()
             .text_color(theme.muted_foreground)
             .child(msg)
     }
 }
 
-/// Complete Results Panel with progress bar, summary counters, debounced filter bar,
-/// resizable log/table split pane, `120ms` batch row inserts, copy/context menu, and CSV export.
+/// Edge-to-edge Linear-style Results Panel with `Bảng kết quả` / `Nhật ký` pill tabs,
+/// optional log/table split view, resizable & dismissible Right Row Detail Inspector,
+/// debounced filtering, `120ms` batch row inserts, and compact `34px` progress/artifact footer.
 pub struct ResultsPanel {
     lang: Language,
     table_state: Entity<TableState<ResultsTableDelegate>>,
     filter_input: Entity<InputState>,
     resizable_state: Entity<ResizableState>,
+    inspector_resizable: Entity<ResizableState>,
     splitter_ratio: f32,
+    last_font_size: Pixels,
+    chrome: ResultsChromeState,
+    syncing_table_selection: bool,
     logs: LogBuffer,
     counts: HashMap<RowStatus, usize>,
     counter_badges: Vec<CounterBadge>,
@@ -814,6 +968,7 @@ impl ResultsPanel {
     pub fn new(
         lang: Language,
         initial_splitter_ratio: f32,
+        initial_split_view: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -833,6 +988,7 @@ impl ResultsPanel {
         });
 
         let resizable_state = cx.new(|_| ResizableState::default());
+        let inspector_resizable = cx.new(|_| ResizableState::default());
 
         let sub_filter = cx.subscribe_in(
             &filter_input,
@@ -859,12 +1015,65 @@ impl ResultsPanel {
             },
         );
 
+        let last_font_size = cx.theme().font_size;
+        let obs_theme = cx.observe_global::<gpui_kit::component::Theme>(|this, cx| {
+            let fs = cx.theme().font_size;
+            if fs != this.last_font_size {
+                this.last_font_size = fs;
+                this.table_state.update(cx, |table, cx| table.refresh(cx));
+                cx.notify();
+            }
+        });
+
+        let obs_table = cx.observe(&table_state, |this, _, cx| {
+            this.sync_selection(cx);
+        });
+
+        let sub_table = cx.subscribe(&table_state, |this, table, ev: &TableEvent, cx| {
+            if this.syncing_table_selection {
+                return;
+            }
+            match ev {
+                TableEvent::SelectRow(row_ix) => {
+                    if let Some(row_id) = table
+                        .read(cx)
+                        .delegate()
+                        .model
+                        .row_index_at_visible(*row_ix)
+                    {
+                        this.chrome.on_select_row(row_id);
+                        cx.notify();
+                    }
+                }
+                TableEvent::DoubleClickedRow(row_ix) => {
+                    if let Some(row_id) = table
+                        .read(cx)
+                        .delegate()
+                        .model
+                        .row_index_at_visible(*row_ix)
+                    {
+                        this.chrome.on_double_click_row(row_id);
+                        cx.notify();
+                    }
+                }
+                TableEvent::ClearSelection => {
+                    this.chrome.on_clear_selection();
+                    cx.notify();
+                }
+                _ => {}
+            }
+        });
+
         Self {
             lang,
             table_state,
             filter_input,
             resizable_state,
+            inspector_resizable,
             splitter_ratio: initial_splitter_ratio.clamp(0.15, 0.75),
+            last_font_size,
+            chrome: ResultsChromeState::new(initial_split_view),
+            syncing_table_selection: false,
             logs: LogBuffer::default(),
             counts: HashMap::new(),
             counter_badges: Vec::new(),
@@ -881,12 +1090,16 @@ impl ResultsPanel {
             last_results_file: None,
             last_failed_rows_file: None,
             last_failed_count: 0,
-            _subs: vec![sub_filter, sub_resize],
+            _subs: vec![sub_filter, sub_resize, obs_theme, obs_table, sub_table],
         }
     }
 
     pub fn splitter_ratio(&self) -> f32 {
         self.splitter_ratio
+    }
+
+    pub fn is_split_view(&self) -> bool {
+        self.chrome.split_view
     }
 
     pub fn set_language(&mut self, lang: Language, window: &mut Window, cx: &mut Context<Self>) {
@@ -899,6 +1112,7 @@ impl ResultsPanel {
             table.refresh(cx);
             cx.notify();
         });
+        self.sync_selection(cx);
         cx.notify();
     }
 
@@ -913,17 +1127,21 @@ impl ResultsPanel {
         self.progress_total = 0;
         self.status_text.clear();
         self.logs.clear();
+        self.chrome.on_reset();
         self.last_run_dir = None;
         self.last_results_file = None;
         self.last_failed_rows_file = None;
         self.last_failed_count = 0;
         self.run_start = Instant::now();
 
+        self.syncing_table_selection = true;
         self.table_state.update(cx, |table, cx| {
             table.delegate_mut().model.reset(for_validation);
+            table.clear_selection(cx);
             table.refresh(cx);
             cx.notify();
         });
+        self.syncing_table_selection = false;
         cx.notify();
     }
 
@@ -948,6 +1166,11 @@ impl ResultsPanel {
 
     pub fn append_log(&mut self, message: &str, cx: &mut Context<Self>) {
         self.logs.push(message);
+        cx.notify();
+    }
+
+    pub fn mark_log_warning(&mut self, cx: &mut Context<Self>) {
+        self.chrome.on_log_warning();
         cx.notify();
     }
 
@@ -994,6 +1217,28 @@ impl ResultsPanel {
         cx.notify();
     }
 
+    fn sync_selection(&mut self, cx: &mut Context<Self>) {
+        let (target_visible, current_table_sel) = {
+            let table = self.table_state.read(cx);
+            (
+                self.chrome.reconcile_selection(&table.delegate().model),
+                table.selected_row(),
+            )
+        };
+        if target_visible != current_table_sel {
+            self.syncing_table_selection = true;
+            self.table_state.update(cx, |table, cx| {
+                if let Some(v_ix) = target_visible {
+                    table.set_selected_row(v_ix, cx);
+                } else {
+                    table.clear_selection(cx);
+                }
+            });
+            self.syncing_table_selection = false;
+            cx.notify();
+        }
+    }
+
     /// Flush buffered rows immediately (called on finish, abort, export, or copy-all).
     pub fn flush_now(&mut self, cx: &mut Context<Self>) {
         self.flush_epoch = self.flush_epoch.wrapping_add(1);
@@ -1008,6 +1253,7 @@ impl ResultsPanel {
             }
             (added, default_sort, visible)
         });
+        self.sync_selection(cx);
         if flushed > 0 && default_sort && visible_count > 0 {
             self.table_state.update(cx, |table, cx| {
                 table.scroll_to_row(visible_count.saturating_sub(1), cx);
@@ -1026,9 +1272,12 @@ impl ResultsPanel {
         self.flush_now(cx);
         let text = {
             let table = self.table_state.read(cx);
-            table
-                .selected_row()
-                .map(|row_ix| table.delegate().model.row_tsv(row_ix))
+            let model = &table.delegate().model;
+            self.chrome
+                .selected_row_id
+                .and_then(|id| model.visible_index_for_row(id))
+                .or_else(|| table.selected_row())
+                .map(|row_ix| model.row_tsv(row_ix))
                 .filter(|s| !s.is_empty())
         };
         if let Some(tsv) = text {
@@ -1068,6 +1317,7 @@ impl ResultsPanel {
                         table.delegate_mut().model.set_filter_text(query);
                         cx.notify();
                     });
+                    panel.sync_selection(cx);
                     cx.notify();
                 }
             });
@@ -1080,6 +1330,7 @@ impl ResultsPanel {
             table.delegate_mut().model.set_status_filter(key);
             cx.notify();
         });
+        self.sync_selection(cx);
         cx.notify();
     }
 
@@ -1088,6 +1339,7 @@ impl ResultsPanel {
             table.delegate_mut().model.set_problems_only(only);
             cx.notify();
         });
+        self.sync_selection(cx);
         cx.notify();
     }
 
@@ -1173,6 +1425,7 @@ impl ResultsPanel {
                         Language::En => format!("CSV export failed: {err}"),
                     };
                     panel.append_log(&msg, cx);
+                    panel.mark_log_warning(cx);
                 }
             });
         })
@@ -1188,17 +1441,373 @@ impl ResultsPanel {
             StatusFilterKey::Run(status) => translate_status(status, self.lang),
         }
     }
+
+    fn render_log_body(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let lang = self.lang;
+        let mono_font = theme.mono_font_family.clone();
+
+        if self.logs.is_empty() {
+            div()
+                .font_family(mono_font)
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(tr(lang, TextKey::LogPlaceholder))
+                .into_any_element()
+        } else {
+            div()
+                .font_family(mono_font)
+                .text_xs()
+                .line_height(relative(1.5))
+                .text_color(theme.foreground)
+                .whitespace_normal()
+                .child(self.logs.joined())
+                .into_any_element()
+        }
+    }
+
+    fn render_full_logs_view(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let lang = self.lang;
+        let logs_empty = self.logs.is_empty();
+        let line_count = self.logs.line_count();
+        let joined = self.logs.joined();
+
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .bg(theme.popover)
+            .child(
+                h_flex()
+                    .h_8()
+                    .flex_shrink_0()
+                    .px_4()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .bg(recessed_bg(theme))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_color(theme.muted_foreground)
+                            .child(format!(
+                                "{} ({line_count})",
+                                tr(lang, TextKey::TabEngineLogs)
+                            )),
+                    )
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                Button::new("results-copy-log")
+                                    .secondary()
+                                    .compact()
+                                    .xsmall()
+                                    .icon(IconName::Copy)
+                                    .label(tr(lang, TextKey::BtnCopyLog))
+                                    .disabled(logs_empty)
+                                    .on_click(move |_, _, cx| {
+                                        if !joined.is_empty() {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                joined.clone(),
+                                            ));
+                                        }
+                                    }),
+                            )
+                            .child(
+                                Button::new("results-clear-log")
+                                    .ghost()
+                                    .compact()
+                                    .xsmall()
+                                    .icon(IconName::Trash)
+                                    .label(tr(lang, TextKey::BtnClearLog))
+                                    .disabled(logs_empty)
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        this.logs.clear();
+                                        this.chrome.unread_log_warning = false;
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .id("results-log-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .child(div().p_3p5().child(self.render_log_body(cx))),
+            )
+    }
+
+    fn render_inspector(
+        &self,
+        detail: RowDetail,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let lang = self.lang;
+        let id_display = if detail.identifier.is_empty() {
+            "—".to_string()
+        } else {
+            detail.identifier.clone()
+        };
+        let pid_display = if detail.patient_id.is_empty() {
+            "—".to_string()
+        } else {
+            detail.patient_id.clone()
+        };
+        let rid_display = if detail.record_id.is_empty() {
+            "—".to_string()
+        } else {
+            detail.record_id.clone()
+        };
+        let msg_display = if detail.message.is_empty() {
+            "—".to_string()
+        } else {
+            detail.message.clone()
+        };
+        let msg_copy = detail.message.clone();
+        let row_copy = detail.row_tsv.clone();
+
+        v_flex()
+            .size_full()
+            .bg(recessed_bg(theme))
+            .child(
+                h_flex()
+                    .h(rems(2.125))
+                    .flex_shrink_0()
+                    .px_3()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .truncate()
+                            .child(format!(
+                                "{} #{}",
+                                tr(lang, TextKey::InspectorTitle),
+                                detail.row_index
+                            )),
+                    )
+                    .child(
+                        Button::new("results-inspector-close")
+                            .ghost()
+                            .compact()
+                            .xsmall()
+                            .icon(IconName::X)
+                            .accessibility_label("Close row inspector")
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.chrome.close_inspector();
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .id("results-inspector-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .child(
+                        v_flex()
+                            .p_3()
+                            .gap_3()
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(StatusBadge::new(detail.status_label, detail.tone).dot())
+                                    .child(
+                                        div()
+                                            .font_family(theme.mono_font_family.clone())
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(format!(
+                                                "{} #{}",
+                                                tr(lang, TextKey::ColRow),
+                                                detail.row_index
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                KeyValueGrid::new(vec![
+                                    KeyValueItem::new(tr(lang, TextKey::ColIdentifier), id_display)
+                                        .muted(detail.identifier.is_empty()),
+                                    KeyValueItem::new(tr(lang, TextKey::ColPatientId), pid_display)
+                                        .muted(detail.patient_id.is_empty()),
+                                    KeyValueItem::new(tr(lang, TextKey::ColRecordId), rid_display)
+                                        .muted(detail.record_id.is_empty()),
+                                ])
+                                .columns(2),
+                            )
+                            .child(
+                                v_flex()
+                                    .gap_1p5()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme.muted_foreground)
+                                            .child(tr(lang, TextKey::InspectorDetailHeading)),
+                                    )
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .p_2p5()
+                                            .rounded(theme.radius_tokens().md)
+                                            .border_1()
+                                            .border_color(theme.border)
+                                            .bg(theme.popover)
+                                            .text_xs()
+                                            .line_height(relative(1.5))
+                                            .text_color(if detail.message.is_empty() {
+                                                theme.muted_foreground
+                                            } else {
+                                                theme.foreground
+                                            })
+                                            .whitespace_normal()
+                                            .child(msg_display),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(
+                                        Button::new("results-inspector-copy-msg")
+                                            .secondary()
+                                            .compact()
+                                            .xsmall()
+                                            .icon(IconName::Copy)
+                                            .label(tr(lang, TextKey::InspectorCopyMessage))
+                                            .disabled(msg_copy.is_empty())
+                                            .on_click(move |_, _, cx| {
+                                                if !msg_copy.is_empty() {
+                                                    cx.write_to_clipboard(
+                                                        ClipboardItem::new_string(msg_copy.clone()),
+                                                    );
+                                                }
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new("results-inspector-copy-row")
+                                            .secondary()
+                                            .compact()
+                                            .xsmall()
+                                            .icon(IconName::Copy)
+                                            .label(tr(lang, TextKey::InspectorCopyRow))
+                                            .disabled(row_copy.is_empty())
+                                            .on_click(move |_, _, cx| {
+                                                if !row_copy.is_empty() {
+                                                    cx.write_to_clipboard(
+                                                        ClipboardItem::new_string(row_copy.clone()),
+                                                    );
+                                                }
+                                            }),
+                                    ),
+                            ),
+                    ),
+            )
+    }
+
+    fn render_table_with_inspector(
+        &self,
+        selected_detail: Option<RowDetail>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let table_view = div().size_full().min_w_0().child(
+            DataTable::new(&self.table_state)
+                .stripe(true)
+                .bordered(false)
+                .with_size(Size::Small),
+        );
+
+        if self.chrome.inspector_open
+            && let Some(detail) = selected_detail
+        {
+            div()
+                .flex_1()
+                .min_h_0()
+                .size_full()
+                .overflow_hidden()
+                .child(
+                    h_resizable("results-table-inspector-split")
+                        .with_state(&self.inspector_resizable)
+                        .child(
+                            resizable_panel()
+                                .size_range(px(360.0)..px(2400.0)) // ResizablePanel::size_range takes Pixels
+                                .child(table_view),
+                        )
+                        .child(
+                            resizable_panel()
+                                .size(px(310.0)) // ResizablePanel::size takes Pixels
+                                .size_range(px(240.0)..px(560.0)) // ResizablePanel::size_range takes Pixels
+                                .child(self.render_inspector(detail, cx)),
+                        ),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .flex_1()
+                .min_h_0()
+                .size_full()
+                .overflow_hidden()
+                .child(table_view)
+                .into_any_element()
+        }
+    }
 }
 
 impl Render for ResultsPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
         let lang = self.lang;
-        let for_validation = self.table_state.read(cx).delegate().model.for_validation();
-        let active_filter = self.table_state.read(cx).delegate().model.status_filter();
-        let problems_only = self.table_state.read(cx).delegate().model.problems_only();
-        let has_rows = self.table_state.read(cx).delegate().model.total_rows() > 0
-            || self.table_state.read(cx).delegate().model.pending_count() > 0;
+        let (popover_bg, recessed, border_color, muted_fg, primary_color, mono_font) = {
+            let theme = cx.theme();
+            (
+                theme.popover,
+                recessed_bg(theme),
+                theme.border,
+                theme.muted_foreground,
+                theme.primary,
+                theme.mono_font_family.clone(),
+            )
+        };
+        let (
+            for_validation,
+            active_filter,
+            problems_only,
+            has_rows,
+            visible_count,
+            selected_detail,
+        ) = {
+            let table = self.table_state.read(cx);
+            let model = &table.delegate().model;
+            let selected_ix = self
+                .chrome
+                .selected_row_id
+                .and_then(|id| model.visible_index_for_row(id));
+            (
+                model.for_validation(),
+                model.status_filter(),
+                model.problems_only(),
+                model.total_rows() > 0 || model.pending_count() > 0,
+                model.visible_count(),
+                model.selected_row_detail(selected_ix),
+            )
+        };
+        let log_lines = self.logs.line_count();
         let active_filter_label = self.active_status_filter_label(cx);
         let pct = if self.progress_started && self.progress_total > 0 {
             ((self.progress_done as f32 / self.progress_total as f32) * 100.0).clamp(0.0, 100.0)
@@ -1207,57 +1816,54 @@ impl Render for ResultsPanel {
         };
         let panel_entity = cx.entity().downgrade();
 
-        // Progress + Counters row
-        let progress_row = h_flex()
-            .items_center()
-            .gap(px(10.0))
-            .child(
-                div().flex_1().child(
-                    Progress::new("results-progress")
-                        .with_size(Size::Medium)
-                        .value(pct)
-                        .color(theme.primary),
-                ),
+        // Compact PillTabBar: Bảng kết quả / Nhật ký
+        let weak_table_tab = panel_entity.clone();
+        let weak_logs_tab = panel_entity.clone();
+        let tab_bar = PillTabBar::new(vec![
+            PillTabItem::new(
+                "results-tab-table",
+                tr(lang, TextKey::TabResultsTable),
+                self.chrome.results_tab == ResultsTab::Table,
+                move |_, cx| {
+                    let _ = weak_table_tab.update(cx, |p, cx| {
+                        p.chrome.select_tab(ResultsTab::Table);
+                        cx.notify();
+                    });
+                },
             )
-            .when(self.progress_started, |this| {
-                this.child(
-                    div()
-                        .text_xs()
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .text_color(theme.foreground)
-                        .child(format!("{}%", pct.round() as u32)),
-                )
-            })
-            .when(!self.status_text.is_empty(), |this| {
-                this.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(self.status_text.clone()),
-                )
-            })
-            .children(self.counter_badges.iter().filter(|b| b.count > 0).map(|b| {
-                let color = tone_color(theme, b.tone);
-                div()
-                    .px(px(7.0))
-                    .py(px(2.0))
-                    .rounded(px(999.0))
-                    .bg(pill_bg(theme, b.tone))
-                    .text_xs()
-                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                    .text_color(color)
-                    .child(format!("{} {}", b.count, tr(lang, b.label_key)))
-            }));
+            .icon(IconName::Table2)
+            .count(visible_count),
+            PillTabItem::new(
+                "results-tab-logs",
+                tr(lang, TextKey::TabEngineLogs),
+                self.chrome.results_tab == ResultsTab::Logs,
+                move |_, cx| {
+                    let _ = weak_logs_tab.update(cx, |p, cx| {
+                        p.chrome.select_tab(ResultsTab::Logs);
+                        cx.notify();
+                    });
+                },
+            )
+            .icon(IconName::Terminal)
+            .count(log_lines)
+            .warning_dot(self.chrome.unread_log_warning),
+        ])
+        .compact(true);
 
-        // Filter bar
+        let visible_counters: Vec<&CounterBadge> =
+            self.counter_badges.iter().filter(|b| b.count > 0).collect();
+
+        // Status dropdown
+        let weak_status = panel_entity.clone();
         let status_dropdown = Button::new("results-status-filter")
             .secondary()
             .compact()
+            .xsmall()
             .dropdown_caret(true)
             .tooltip(tr(lang, TextKey::TipStatusFilter))
             .label(active_filter_label)
             .dropdown_menu(move |mut menu, _window, _cx| {
-                let weak_all = panel_entity.clone();
+                let weak_all = weak_status.clone();
                 menu = menu.item(
                     PopupMenuItem::new(tr(lang, TextKey::FilterAllStatuses))
                         .checked(active_filter == StatusFilterKey::All)
@@ -1273,7 +1879,7 @@ impl Render for ResultsPanel {
                         (StatusFilterKey::ValInvalid, TextKey::ValStatusInvalid),
                         (StatusFilterKey::ValWarning, TextKey::ValStatusWarning),
                     ] {
-                        let weak = panel_entity.clone();
+                        let weak = weak_status.clone();
                         menu = menu.item(
                             PopupMenuItem::new(tr(lang, text_key))
                                 .checked(active_filter == key)
@@ -1287,7 +1893,7 @@ impl Render for ResultsPanel {
                 } else {
                     for &st in ALL_ROW_STATUSES {
                         let key = StatusFilterKey::Run(st);
-                        let weak = panel_entity.clone();
+                        let weak = weak_status.clone();
                         menu = menu.item(
                             PopupMenuItem::new(translate_status(st, lang))
                                 .checked(active_filter == key)
@@ -1302,123 +1908,279 @@ impl Render for ResultsPanel {
                 menu
             });
 
-        let filter_row = h_flex()
+        // Split view & Inspector toggle icon buttons
+        let split_active = self.chrome.split_view;
+        let inspector_active = self.chrome.inspector_open;
+
+        let split_toggle_btn = Toggle::new("results-toggle-split")
+            .outline()
+            .xsmall()
+            .checked(split_active)
+            .tooltip(tr(lang, TextKey::TooltipSplitView))
+            .icon(Icon::new(IconName::Rows2).with_size(Size::XSmall))
+            .on_click(cx.listener(|this, _checked: &bool, _window, cx| {
+                this.chrome.toggle_split_view();
+                cx.notify();
+            }));
+
+        let inspector_toggle_btn = Toggle::new("results-toggle-inspector")
+            .outline()
+            .xsmall()
+            .checked(inspector_active)
+            .tooltip(tr(lang, TextKey::TooltipToggleInspector))
+            .icon(Icon::new(IconName::PanelRight).with_size(Size::XSmall))
+            .on_click(cx.listener(|this, _checked: &bool, _window, cx| {
+                let first_row_id = this
+                    .table_state
+                    .read(cx)
+                    .delegate()
+                    .model
+                    .row_index_at_visible(0);
+                this.chrome.toggle_inspector(first_row_id);
+                this.sync_selection(cx);
+                cx.notify();
+            }));
+
+        // Top 36px Sub-bar
+        let sub_bar = h_flex()
+            .h_9()
+            .flex_shrink_0()
+            .px_4()
             .items_center()
-            .gap(px(8.0))
+            .justify_between()
+            .gap_2()
+            .border_b_1()
+            .border_color(border_color)
             .child(
-                div()
-                    .flex_1()
-                    .child(Input::new(&self.filter_input).with_size(Size::Small)),
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .child(tab_bar)
+                    .when(!visible_counters.is_empty(), |this| {
+                        this.child(div().w_px().h_4().bg(border_color)).child(
+                            h_flex().items_center().gap_1().children(
+                                visible_counters.into_iter().map(|b| {
+                                    StatusBadge::new(
+                                        format!("{} {}", b.count, tr(lang, b.label_key)),
+                                        b.tone,
+                                    )
+                                }),
+                            ),
+                        )
+                    }),
             )
-            .child(status_dropdown)
             .child(
-                Checkbox::new("results-problems-only")
-                    .label(tr(lang, TextKey::ChkProblemsOnly))
-                    .checked(problems_only)
-                    .on_change(cx.listener(|this, checked: &bool, _window, cx| {
-                        this.set_problems_only(*checked, cx);
-                    })),
-            )
-            .child(
-                Button::new("results-clear-log")
-                    .ghost()
-                    .compact()
-                    .icon(IconName::Trash)
-                    .label(tr(lang, TextKey::BtnClearLog))
-                    .on_click(cx.listener(|this, _, _window, cx| {
-                        this.logs.clear();
-                        cx.notify();
-                    })),
+                h_flex()
+                    .items_center()
+                    .gap_1p5()
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .w(rems(9.25))
+                            .child(Input::new(&self.filter_input).with_size(Size::XSmall)),
+                    )
+                    .child(status_dropdown)
+                    .child(
+                        Checkbox::new("results-problems-only")
+                            .xsmall()
+                            .label(tr(lang, TextKey::ChkProblemsOnly))
+                            .checked(problems_only)
+                            .on_change(cx.listener(|this, checked: &bool, _window, cx| {
+                                this.set_problems_only(*checked, cx);
+                            })),
+                    )
+                    .child(split_toggle_btn)
+                    .child(inspector_toggle_btn),
             );
 
-        // Top log pane
-        let mono_font = theme.mono_font_family.clone();
-        let log_content = if self.logs.is_empty() {
-            div()
-                .font_family(mono_font)
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(tr(lang, TextKey::LogPlaceholder))
-                .into_any_element()
-        } else {
-            div()
-                .font_family(mono_font)
-                .text_xs()
-                .line_height(px(17.0))
-                .text_color(theme.foreground)
-                .child(self.logs.joined())
-                .into_any_element()
+        // Main Content (flex_1, min_h_0)
+        let main_content = match self.chrome.results_tab {
+            ResultsTab::Logs => self.render_full_logs_view(cx).into_any_element(),
+            ResultsTab::Table if self.chrome.split_view => {
+                let logs_empty = self.logs.is_empty();
+                let joined = self.logs.joined();
+                let split_log_pane = v_flex()
+                    .size_full()
+                    .bg(recessed)
+                    .border_b_1()
+                    .border_color(border_color)
+                    .child(
+                        h_flex()
+                            .h(rems(1.625))
+                            .flex_shrink_0()
+                            .px_3()
+                            .items_center()
+                            .justify_between()
+                            .border_b_1()
+                            .border_color(border_color)
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_family(mono_font)
+                                    .text_color(muted_fg)
+                                    .child(format!(
+                                        "{} ({log_lines})",
+                                        tr(lang, TextKey::TabEngineLogs)
+                                    )),
+                            )
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        Button::new("results-split-copy-log")
+                                            .ghost()
+                                            .compact()
+                                            .xsmall()
+                                            .icon(IconName::Copy)
+                                            .label(tr(lang, TextKey::BtnCopyLog))
+                                            .disabled(logs_empty)
+                                            .on_click(move |_, _, cx| {
+                                                if !joined.is_empty() {
+                                                    cx.write_to_clipboard(
+                                                        ClipboardItem::new_string(joined.clone()),
+                                                    );
+                                                }
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new("results-split-clear-log")
+                                            .ghost()
+                                            .compact()
+                                            .xsmall()
+                                            .icon(IconName::Trash)
+                                            .label(tr(lang, TextKey::BtnClearLog))
+                                            .disabled(logs_empty)
+                                            .on_click(cx.listener(|this, _, _window, cx| {
+                                                this.logs.clear();
+                                                this.chrome.unread_log_warning = false;
+                                                cx.notify();
+                                            })),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("results-split-log-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scrollbar()
+                            .child(div().px_3().py_2().child(self.render_log_body(cx))),
+                    );
+
+                let table_area = self.render_table_with_inspector(selected_detail, cx);
+                let initial_log_height = px((self.splitter_ratio * 340.0).clamp(72.0, 220.0));
+
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(
+                        v_resizable("results-log-table-split")
+                            .with_state(&self.resizable_state)
+                            .child(
+                                resizable_panel()
+                                    .size(initial_log_height) // ResizablePanel::size takes Pixels
+                                    .size_range(px(64.0)..px(320.0)) // ResizablePanel::size_range takes Pixels
+                                    .child(split_log_pane),
+                            )
+                            .child(
+                                resizable_panel()
+                                    .size_range(px(140.0)..px(1200.0)) // ResizablePanel::size_range takes Pixels
+                                    .child(table_area),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            ResultsTab::Table => self
+                .render_table_with_inspector(selected_detail, cx)
+                .into_any_element(),
         };
 
-        let log_pane = div()
-            .id("results-log-scroll")
-            .size_full()
-            .p(px(10.0))
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.background)
-            .overflow_y_scrollbar()
-            .child(log_content);
-
-        // Bottom virtualized DataTable
-        let table_pane = div().size_full().child(
-            DataTable::new(&self.table_state)
-                .stripe(true)
-                .bordered(true)
-                .with_size(Size::Small),
-        );
-
-        let initial_log_height = px((self.splitter_ratio * 340.0).clamp(72.0, 220.0));
-        let split_area = div().flex_1().min_h(px(220.0)).child(
-            v_resizable("results-log-table-split")
-                .with_state(&self.resizable_state)
-                .child(
-                    resizable_panel()
-                        .size(initial_log_height)
-                        .size_range(px(64.0)..px(320.0))
-                        .child(log_pane),
-                )
-                .child(
-                    resizable_panel()
-                        .size_range(px(140.0)..px(1200.0))
-                        .child(table_pane),
-                ),
-        );
-
-        // Bottom export & open buttons
+        // Bottom 34px Footer
         let open_results_path = self.last_results_file.clone();
         let open_failed_path = self
             .last_failed_rows_file
             .clone()
             .filter(|_| self.last_failed_count > 0);
         let open_report_path = self.last_run_dir.clone();
-        let bottom_bar = h_flex()
+        let failed_count = self.last_failed_count;
+
+        let footer_status = if !self.status_text.is_empty() {
+            if self.progress_started && self.progress_total > 0 {
+                format!("{}% · {}", pct.round() as u32, self.status_text)
+            } else {
+                self.status_text.clone()
+            }
+        } else if self.progress_started {
+            format!("{}%", pct.round() as u32)
+        } else {
+            String::new()
+        };
+
+        let footer = h_flex()
+            .h(rems(2.125))
+            .flex_shrink_0()
+            .px_4()
             .items_center()
             .justify_between()
-            .gap(px(8.0))
+            .gap_2()
+            .border_t_1()
+            .border_color(border_color)
+            .bg(recessed)
             .child(
-                Button::new("results-export-csv")
-                    .secondary()
-                    .compact()
-                    .icon(IconName::Download)
-                    .label(tr(lang, TextKey::BtnExportCsv))
-                    .disabled(!has_rows)
-                    .on_click(cx.listener(|this, _, _window, cx| {
-                        this.export_csv(cx);
-                    })),
+                h_flex()
+                    .items_center()
+                    .gap_2p5()
+                    .min_w_0()
+                    .child(
+                        div().w_24().flex_shrink_0().child(
+                            Progress::new("results-progress")
+                                .with_size(Size::XSmall)
+                                .value(pct)
+                                .color(primary_color),
+                        ),
+                    )
+                    .when(!footer_status.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(muted_fg)
+                                .child(footer_status),
+                        )
+                    })
+                    .child(
+                        Button::new("results-export-csv")
+                            .secondary()
+                            .compact()
+                            .xsmall()
+                            .icon(IconName::Download)
+                            .label(tr(lang, TextKey::BtnExportCsv))
+                            .disabled(!has_rows)
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.export_csv(cx);
+                            })),
+                    ),
             )
             .child(
                 h_flex()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap_1p5()
+                    .flex_shrink_0()
                     .when_some(open_failed_path, |this, failed_path| {
+                        let label =
+                            format!("{} ({failed_count})", tr(lang, TextKey::BtnOpenFailedRows));
                         this.child(
                             Button::new("results-open-failed-rows")
-                                .secondary()
+                                .danger()
+                                .outline()
                                 .compact()
+                                .xsmall()
                                 .icon(IconName::TriangleAlert)
-                                .label(tr(lang, TextKey::BtnOpenFailedRows))
+                                .label(label)
                                 .tooltip(tr(lang, TextKey::TipOpenFailedRows))
                                 .on_click(move |_, _, _| {
                                     let _ = open::that(&failed_path);
@@ -1429,6 +2191,7 @@ impl Render for ResultsPanel {
                         Button::new("results-open-xlsx")
                             .secondary()
                             .compact()
+                            .xsmall()
                             .icon(IconName::FileSpreadsheet)
                             .label(tr(lang, TextKey::BtnOpenResults))
                             .disabled(open_results_path.is_none())
@@ -1442,6 +2205,7 @@ impl Render for ResultsPanel {
                         Button::new("results-open-dir")
                             .secondary()
                             .compact()
+                            .xsmall()
                             .icon(IconName::FolderOpen)
                             .label(tr(lang, TextKey::BtnOpenReport))
                             .disabled(open_report_path.is_none())
@@ -1454,18 +2218,13 @@ impl Render for ResultsPanel {
             );
 
         v_flex()
+            .size_full()
             .flex_1()
-            .min_h(px(280.0))
-            .p(px(14.0))
-            .gap(px(10.0))
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.popover)
-            .child(progress_row)
-            .child(filter_row)
-            .child(split_area)
-            .child(bottom_bar)
+            .min_h_0()
+            .bg(popover_bg)
+            .child(sub_bar)
+            .child(main_content)
+            .child(footer)
     }
 }
 
@@ -1616,15 +2375,151 @@ mod tests {
     }
 
     #[test]
-    fn log_buffer_enforces_5000_line_cap() {
+    fn log_buffer_enforces_5000_line_cap_and_reports_line_count() {
         let mut buf = LogBuffer::default();
+        assert_eq!(buf.line_count(), 0);
+        buf.push("first\nsecond");
+        assert_eq!(buf.line_count(), 2);
+        buf.clear();
+        assert_eq!(buf.line_count(), 0);
+
         for i in 0..5050 {
             buf.push(&format!("line-{i}"));
         }
         assert_eq!(buf.len(), LOG_MAX_LINES);
+        assert_eq!(buf.line_count(), LOG_MAX_LINES);
         let text = buf.joined();
         assert!(!text.contains("line-0\n"));
         assert!(text.contains("line-50\n"));
         assert!(text.ends_with("line-5049"));
+    }
+
+    #[test]
+    fn selected_row_detail_returns_full_fields_and_respects_bounds() {
+        let mut model = ResultTableModel::new(Language::Vi);
+        model.enqueue(ResultRow::from_outcome(&make_outcome(
+            4,
+            "027085001927",
+            RowStatus::Failed,
+            "Chi tiết lỗi dài đầy đủ không bị cắt ngắn",
+        )));
+        model.flush_pending();
+
+        assert_eq!(model.selected_row_detail(None), None);
+        assert_eq!(model.selected_row_detail(Some(9)), None);
+
+        let detail = model.selected_row_detail(Some(0)).expect("row 0 detail");
+        assert_eq!(detail.row_index, 4);
+        assert_eq!(detail.identifier, "027085001927");
+        assert_eq!(detail.patient_id, "1004");
+        assert_eq!(detail.record_id, "2004");
+        assert_eq!(detail.tone, SemanticTone::Danger);
+        assert!(detail.message.contains("Chi tiết lỗi dài đầy đủ"));
+        assert!(detail.row_tsv.contains("027085001927"));
+    }
+
+    #[test]
+    fn results_tab_split_view_and_inspector_chrome_transitions() {
+        assert_eq!(ResultsTab::default(), ResultsTab::Table);
+
+        let mut st = ResultsChromeState::new(false);
+        assert_eq!(st.results_tab, ResultsTab::Table);
+        assert!(!st.split_view);
+        assert!(st.inspector_open);
+        assert_eq!(st.selected_row_id, None);
+        assert!(!st.unread_log_warning);
+
+        // Warning while on Table tab without split view lights unread warning dot
+        st.on_log_warning();
+        assert!(st.unread_log_warning);
+
+        // Switching to Logs clears unread warning dot
+        st.select_tab(ResultsTab::Logs);
+        assert_eq!(st.results_tab, ResultsTab::Logs);
+        assert!(!st.unread_log_warning);
+
+        // Toggling split view on forces Table tab and clears warning dot
+        st.toggle_split_view();
+        assert!(st.split_view);
+        assert_eq!(st.results_tab, ResultsTab::Table);
+        st.on_log_warning();
+        assert!(!st.unread_log_warning);
+
+        // Selecting a row tracks domain row_id; manual close stays hidden on subsequent clicks
+        st.on_select_row(12);
+        assert_eq!(st.selected_row_id, Some(12));
+        assert!(st.inspector_open);
+
+        st.close_inspector();
+        assert!(!st.inspector_open);
+        assert!(st.inspector_user_hidden);
+
+        st.on_select_row(15);
+        assert_eq!(st.selected_row_id, Some(15));
+        assert!(!st.inspector_open);
+
+        // Double click re-opens inspector even if manually hidden
+        st.on_double_click_row(7);
+        assert_eq!(st.selected_row_id, Some(7));
+        assert!(st.inspector_open);
+        assert!(!st.inspector_user_hidden);
+
+        // Clear selection clears selected_row_id
+        st.on_clear_selection();
+        assert_eq!(st.selected_row_id, None);
+
+        // Re-opening inspector via toggle picks first visible row id if nothing is selected
+        st.close_inspector();
+        st.toggle_inspector(Some(4));
+        assert!(st.inspector_open);
+        assert_eq!(st.selected_row_id, Some(4));
+    }
+
+    #[test]
+    fn selection_persists_by_row_index_across_sort_and_filter_and_clears_when_hidden() {
+        let mut model = ResultTableModel::new(Language::En);
+        model.enqueue(ResultRow::from_outcome(&make_outcome(
+            10,
+            "BN-10",
+            RowStatus::Created,
+            "ok 10",
+        )));
+        model.enqueue(ResultRow::from_outcome(&make_outcome(
+            2,
+            "BN-2",
+            RowStatus::Failed,
+            "error 2",
+        )));
+        model.enqueue(ResultRow::from_outcome(&make_outcome(
+            30,
+            "BN-30",
+            RowStatus::Failed,
+            "error 30",
+        )));
+        model.flush_pending();
+
+        let mut chrome = ResultsChromeState::new(false);
+        // Select Excel row #2 (initially at visible index 1)
+        let row_id = model.row_index_at_visible(1).unwrap();
+        assert_eq!(row_id, 2);
+        chrome.on_select_row(row_id);
+
+        // Sort descending by Row column -> order becomes [30, 10, 2]; row #2 moves to visible index 2
+        model.set_sort(0, ColumnSort::Descending);
+        assert_eq!(model.visible_index_for_row(2), Some(2));
+        assert_eq!(chrome.reconcile_selection(&model), Some(2));
+        assert_eq!(chrome.selected_row_id, Some(2));
+
+        // Filter to problems_only -> order becomes [30, 2]; row #2 moves to visible index 1
+        model.set_problems_only(true);
+        assert_eq!(model.visible_index_for_row(2), Some(1));
+        assert_eq!(chrome.reconcile_selection(&model), Some(1));
+        assert_eq!(chrome.selected_row_id, Some(2));
+
+        // Filter text hides row #2 -> selection clears cleanly
+        model.set_filter_text("BN-30");
+        assert_eq!(model.visible_index_for_row(2), None);
+        assert_eq!(chrome.reconcile_selection(&model), None);
+        assert_eq!(chrome.selected_row_id, None);
     }
 }

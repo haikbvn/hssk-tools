@@ -15,6 +15,13 @@ pub enum NavGroup {
     Tools,
 }
 
+/// A single titled section of module-specific user guide documentation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GuideSection {
+    pub heading: &'static str,
+    pub body: &'static str,
+}
+
 /// Capabilities declared by a [`ClinicalModule`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModuleCapabilities {
@@ -53,6 +60,11 @@ pub trait ClinicalModule: Send + Sync {
     ) -> Result<Box<dyn BatchOperation>, HsskError> {
         self.make_batch_op(mode, mapping)
     }
+
+    /// Module-specific user guide sections rendered in the GUI Guide view.
+    fn user_guide(&self, _lang: Language) -> &'static [GuideSection] {
+        &[]
+    }
 }
 
 /// Extensible contract for future paginated clinical record export modules (e.g. `record-export`).
@@ -63,4 +75,9 @@ pub trait ExportModule: Send + Sync {
     fn description(&self, lang: Language) -> &'static str;
     fn schema(&self) -> &dyn RecordSchema;
     fn make_export_job(&self) -> Result<Box<dyn ExportJob>, HsskError>;
+
+    /// Module-specific user guide sections rendered in the GUI Guide view.
+    fn user_guide(&self, _lang: Language) -> &'static [GuideSection] {
+        &[]
+    }
 }

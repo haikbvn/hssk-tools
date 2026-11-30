@@ -29,8 +29,8 @@ pub fn tr_en(key: TextKey) -> &'static str {
              2. Unexpected HTTP redirects during authentication are automatically rejected, and local log files redact all tokens, passwords, and OTPs.\n\n\
              3. You can switch accounts or sign out at any time to wipe the stored token and cached facility profile."
         }
-        TextKey::TermsAccept => "Accept & Continue",
-        TextKey::TermsDecline => "Decline & Exit",
+        TextKey::TermsAccept => "Accept & continue",
+        TextKey::TermsDecline => "Decline & exit",
 
         // Login
         TextKey::LoginTitle => "Sign in to HSSK Portal",
@@ -43,15 +43,15 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::UsernamePlaceholder => "e.g. admin_20045_hssk",
         TextKey::PasswordLabel => "Password",
         TextKey::PasswordPlaceholder => "Enter portal password",
-        TextKey::SignInCta => "Continue & Send OTP",
-        TextKey::SigningInCta => "Verifying credentials...",
-        TextKey::OtpTitle => "Enter Verification Code",
+        TextKey::SignInCta => "Continue & send OTP",
+        TextKey::SigningInCta => "Verifying credentials…",
+        TextKey::OtpTitle => "Enter verification code",
         TextKey::OtpSentHintPrefix => "Verification code sent to:",
         TextKey::OtpLabel => "OTP code (leading zeros preserved)",
         TextKey::OtpPlaceholder => "6-digit verification code",
         TextKey::OtpHint => "Press Enter to verify or Esc to go back.",
-        TextKey::VerifyOtpCta => "Verify & Sign In",
-        TextKey::VerifyingOtpCta => "Verifying OTP...",
+        TextKey::VerifyOtpCta => "Verify & sign in",
+        TextKey::VerifyingOtpCta => "Verifying OTP…",
         TextKey::BackCta => "Back",
         TextKey::ResendOtpCta => "Resend OTP",
         TextKey::ContinueOfflineCta => "Continue offline (Validate / Template)",
@@ -78,10 +78,10 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::SessionExpiring => "Expiring Soon",
         TextKey::SessionExpired => "Session Expired",
         TextKey::ProfileUnavailableBadge => "Facility profile unavailable",
-        TextKey::RetryProfileCta => "Retry Profile",
-        TextKey::SwitchAccountCta => "Switch Account",
-        TextKey::SignOutCta => "Sign Out",
-        TextKey::SignInHeaderCta => "Sign In",
+        TextKey::RetryProfileCta => "Retry profile",
+        TextKey::SwitchAccountCta => "Switch account",
+        TextKey::SignOutCta => "Sign out",
+        TextKey::SignInHeaderCta => "Sign in",
         TextKey::DryRunSafetyPill => "Safe Dry-Run",
         TextKey::LiveModeSafetyPill => "LIVE PRODUCTION",
 
@@ -139,9 +139,9 @@ pub fn tr_en(key: TextKey) -> &'static str {
             "Only enable after checking hososuckhoe.com.vn to confirm 'Needs verification' rows do not already exist — otherwise re-sending will create duplicates!"
         }
         TextKey::BtnStartDryRun => "Start dry-run",
-        TextKey::BtnStartCreateLive => "⚠ PUSH live records",
-        TextKey::BtnStartUpdateLive => "⚠ UPDATE live records",
-        TextKey::BtnStartDeleteLive => "⚠ DELETE live records",
+        TextKey::BtnStartCreateLive => "Push live records",
+        TextKey::BtnStartUpdateLive => "Update live records",
+        TextKey::BtnStartDeleteLive => "Delete live records",
         TextKey::BtnStop => "Stop",
         TextKey::BannerProductionCreate => {
             "⚠ PRODUCTION — this sends LIVE medical records to hososuckhoe.com.vn"
@@ -173,10 +173,10 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::TipStartNeedFile => "Choose an Excel file to enable Start.",
         TextKey::TipStartNeedBoth => "Sign in and choose an Excel file to enable Start.",
         TextKey::TipStartNeedFacility => {
-            "Missing Health Facility ID (CSYT). Click 'Retry Profile' or set healthfacilitiesId in mapping.yaml."
+            "Missing Health Facility ID (CSYT). Click 'Retry profile' or set healthfacilitiesId in mapping.yaml."
         }
         TextKey::InlineFacilityMissing => {
-            "Health Facility ID (CSYT) is missing from both your signed-in profile and mapping.yaml. Click 'Retry Profile' in the header or set healthfacilitiesId in mapping.yaml."
+            "Health Facility ID (CSYT) is missing from both your signed-in profile and mapping.yaml. Click 'Retry profile' in the account menu or set healthfacilitiesId in mapping.yaml."
         }
 
         // Progress, counters, results table & filters
@@ -270,7 +270,7 @@ pub fn tr_en(key: TextKey) -> &'static str {
             "Delete mode requires a medicalRecordId column (required: true) in mapping.update.yaml."
         }
         TextKey::UpdateLink => "Download",
-        TextKey::UpdateDownloadInstall => "Download & Install",
+        TextKey::UpdateDownloadInstall => "Download & install",
         TextKey::UpdateDownloaded => "Update downloaded and verified.",
         TextKey::UpdateVerifyFailed => {
             "The downloaded update failed verification — try again, or download manually."
@@ -326,9 +326,7 @@ pub fn tr_en(key: TextKey) -> &'static str {
         }
         TextKey::DlgAutoPurgeEnableTitle => "Enable automatic cleanup?",
         TextKey::LblLanguage => "Language:",
-        TextKey::TipLanguage => {
-            "Changes the interface language immediately when you press Apply or OK."
-        }
+        TextKey::TipLanguage => "Changes the interface language immediately when you save changes.",
         TextKey::NoteRecordDefaults => {
             "These values are stamped on every uploaded record when the matching Excel column is blank or absent. Per-row Excel values always take precedence."
         }
@@ -364,7 +362,7 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::ChkSupportEvents => {
             "Include latest run's event log (may contain patient identifiers)"
         }
-        TextKey::BtnExportSupport => "Save Support Bundle…",
+        TextKey::BtnExportSupport => "Save support bundle…",
 
         TextKey::AboutTitle => "About HSSK Tools",
         TextKey::AboutDescription => {
@@ -373,5 +371,95 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::AboutOpenPortal => "Open hososuckhoe.com.vn",
         TextKey::BtnReloadMapping => "Reload mapping",
         TextKey::BtnCopy => "Copy",
+
+        // Theme & status bar
+        TextKey::LblTheme => "Appearance",
+        TextKey::ThemeSystem => "System",
+        TextKey::ThemeLight => "Light",
+        TextKey::ThemeDark => "Dark",
+        TextKey::TooltipCollapseSidebar => "Collapse sidebar",
+        TextKey::TooltipExpandSidebar => "Expand sidebar",
+        TextKey::TooltipBack => "Back",
+        TextKey::TooltipForward => "Forward",
+        TextKey::TooltipNewTab => "Open tab",
+        TextKey::NavGroupHelp => "Help & Legal",
+        TextKey::LblValidatedBadge => "Validated",
+        TextKey::BtnLoadAutofilled => "Load into workspace",
+
+        // Safety switch & results
+        TextKey::SafetyModeDryRun => "Dry-run",
+        TextKey::SafetyModeLive => "Live",
+        TextKey::TabResultsTable => "Results table",
+        TextKey::TabEngineLogs => "Engine logs",
+        TextKey::TooltipSplitView => "Toggle split logs & table",
+        TextKey::TooltipToggleInspector => "Toggle row inspector",
+        TextKey::InspectorTitle => "Row details",
+        TextKey::InspectorNoSelection => "Select a row in the table to inspect its full message.",
+        TextKey::InspectorDetailHeading => "Full diagnostic message",
+        TextKey::InspectorCopyMessage => "Copy message",
+        TextKey::InspectorCopyRow => "Copy TSV row",
+        TextKey::BtnCopyLog => "Copy logs",
+
+        // History search & filters
+        TextKey::HistorySearchPlaceholder => "Search date, run folder…",
+        TextKey::HistoryFilterModeAll => "Mode: All",
+
+        // Inline Settings
+        TextKey::SettingsTitle => "Settings",
+        TextKey::SettingsSubtitle => {
+            "Configure appearance, batch defaults, and clinical record defaults."
+        }
+        TextKey::TabBatchDefaults => "Batch defaults",
+        TextKey::TabLegalSupport => "Legal & Support",
+        TextKey::GrpAppearance => "Appearance & Language",
+        TextKey::GrpMaintenance => "Application & Maintenance",
+        TextKey::BtnOpenReportsFolder => "Open reports folder",
+        TextKey::BtnPurgeOldReports => "Purge old reports…",
+        TextKey::UnsavedChangesBanner => "You have unsaved changes.",
+        TextKey::BtnSaveChanges => "Save changes",
+        TextKey::BtnDiscardChanges => "Discard changes",
+        TextKey::BtnRestoreDefaults => "Restore defaults",
+
+        // Onboarding trust panel
+        TextKey::LoginTrustDirectHttps => "Direct HTTPS connection to api.hososuckhoe.com.vn",
+        TextKey::LoginTrustKeychain => "Session token stored securely in OS Keychain",
+        TextKey::LoginTrustDryRunDefault => "Always defaults to safe Dry-run mode",
+        TextKey::LoginTrustFooter => "No intermediary server · No telemetry",
+
+        // Module config, per-tool guide & unified Guide view
+        TextKey::TabModuleConfig => "Config",
+        TextKey::TooltipModuleGuide => "Guide for this tool",
+        TextKey::NavGuide => "Guide",
+        TextKey::GuideTabCore => "Overview & Safety",
+        TextKey::GuideSubtitle => "Shared safety workflow and per-tool documentation",
+        TextKey::GuideEmptyTool => "No tool-specific guide is available for this module yet.",
+        TextKey::BtnOpenUpdateMapping => "Open update mapping",
+        TextKey::GrpMappingFiles => "Column mapping files",
+        TextKey::NoteMappingFiles => {
+            "Open this tool's YAML mapping files to match your clinic's Excel columns, or reload after editing."
+        }
+
+        // Auth page refinements
+        TextKey::LoginSwitchTitle => "Switch HSSK account",
+        TextKey::LoginErrEmptyUsername => "Enter your username.",
+        TextKey::LoginErrEmptyPassword => "Enter your password.",
+        TextKey::LoginErrEmptyOtp => "Enter the OTP code from your SMS.",
+
+        // Consequential action labels, View menu & interface scale
+        TextKey::BtnConfirmPushCreate => "Create live records",
+        TextKey::BtnConfirmPushUpdate => "Update live records",
+        TextKey::BtnConfirmPushDelete => "Delete live records",
+        TextKey::BtnPurgeConfirm => "Delete reports",
+        TextKey::BtnEnableAutoPurge => "Enable auto-purge",
+        TextKey::BtnInstallAndRestart => "Install & restart",
+        TextKey::BtnLater => "Later",
+        TextKey::MenuView => "View",
+        TextKey::MenuZoomIn => "Zoom In",
+        TextKey::MenuZoomOut => "Zoom Out",
+        TextKey::MenuZoomReset => "Actual Size",
+        TextKey::MenuToggleSidebar => "Toggle Sidebar",
+        TextKey::LblUiZoom => "Interface scale",
+        TextKey::TipUiZoom => "Scale typography, spacing, and controls together (85%–135%).",
+        TextKey::BtnZoomReset => "Reset to 100%",
     }
 }

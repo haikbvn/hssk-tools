@@ -5,7 +5,7 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size, WindowExt as _, v_flex};
 use gpui_kit::{
     App, AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, Styled as _, Window, div, px,
+    Render, Styled as _, Window, div, px, relative, rems,
 };
 use hssk_platform::events::Language;
 
@@ -51,7 +51,7 @@ pub fn legal_body(lang: Language, tab: usize) -> &'static str {
              • Hồ sơ người vận hành: tên hiển thị và Mã cơ sở y tế (CSYT) lưu cục bộ.\n\n\
              2. Cách sử dụng & Lưu trữ\n\
              • Mọi dữ liệu bệnh nhân truyền trực tiếp tới api.hososuckhoe.com.vn qua HTTPS. Không có máy chủ trung gian, phân tích hay telemetry bên thứ ba.\n\
-             • Sổ cái cục bộ (ledger.jsonl) và thư mục báo cáo chạy chứa dữ liệu nhạy cảm — quản lý theo quy định của cơ sở y tế và Nghị định 13/2023/NĐ-CP."
+             • Sổ cái cục bộ (hssk.db) và thư mục báo cáo chạy chứa dữ liệu nhạy cảm — quản lý theo quy định của cơ sở y tế và Nghị định 13/2023/NĐ-CP."
         }
         (Language::En, 1) => {
             "PRIVACY POLICY\n\n\
@@ -104,10 +104,10 @@ impl Render for LegalDialogBody {
         let body = legal_body(lang, self.active_tab);
 
         v_flex()
-            .gap(px(12.0))
+            .gap_3()
             .child(
                 TabBar::new("legal-dialog-tabs")
-                    .segmented()
+                    .underline()
                     .with_size(Size::Small)
                     .selected_index(self.active_tab)
                     .on_click(cx.listener(|this, idx: &usize, _window, cx| {
@@ -121,17 +121,20 @@ impl Render for LegalDialogBody {
             .child(
                 div()
                     .id("legal-dialog-scroll")
-                    .h(px(360.0))
-                    .p(px(14.0))
-                    .rounded(px(10.0))
+                    .h(rems(22.5))
+                    .rounded(theme.radius_tokens().lg)
                     .border_1()
                     .border_color(theme.border)
-                    .bg(theme.background)
+                    .bg(theme.secondary)
                     .overflow_y_scrollbar()
-                    .text_xs()
-                    .line_height(px(20.0))
-                    .text_color(theme.foreground)
-                    .child(body),
+                    .child(
+                        div()
+                            .p_4()
+                            .text_xs()
+                            .line_height(relative(1.65))
+                            .text_color(theme.foreground)
+                            .child(body),
+                    ),
             )
     }
 }
@@ -145,6 +148,7 @@ pub fn open_legal_dialog(lang: Language, initial_tab: usize, window: &mut Window
     window.open_dialog(cx, move |dialog, _window, _cx| {
         dialog
             .title(tr(lang, TextKey::LegalInfoTitle))
+            // Documented API exception: Dialog::width requires Pixels.
             .width(px(640.0))
             .centered()
             .keyboard(true)
@@ -152,7 +156,7 @@ pub fn open_legal_dialog(lang: Language, initial_tab: usize, window: &mut Window
             .footer(
                 DialogFooter::new().child(
                     Button::new("legal-close")
-                        .primary()
+                        .secondary()
                         .label(tr(lang, TextKey::BtnClose))
                         .on_click(|_, window, cx| {
                             window.close_dialog(cx);
@@ -183,6 +187,10 @@ mod tests {
                 assert!(
                     !text.contains("chromium"),
                     "unexpected chromium text in tab {tab}"
+                );
+                assert!(
+                    !text.contains("ledger.jsonl"),
+                    "obsolete ledger.jsonl reference in tab {tab}"
                 );
             }
             assert!(legal_body(lang, 1).contains("Keychain"));

@@ -10,7 +10,7 @@ use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, IntoElement, ParentElement as _, Render, Styled as _, Window,
-    div, px,
+    div, px, relative,
 };
 use hssk_platform::config::Settings;
 use hssk_platform::events::Language;
@@ -142,21 +142,21 @@ impl Render for SupportDialogState {
         let lang = self.lang;
 
         v_flex()
-            .gap(px(14.0))
+            .gap_3p5()
             .child(
                 div()
                     .text_sm()
-                    .line_height(px(21.0))
+                    .line_height(relative(1.5))
                     .text_color(theme.foreground)
                     .child(tr(lang, TextKey::MsgSupportIntro)),
             )
             .child(
                 div()
-                    .p(px(10.0))
-                    .rounded(px(8.0))
+                    .p_3()
+                    .rounded(theme.radius_tokens().lg)
                     .border_1()
                     .border_color(theme.border)
-                    .bg(theme.background)
+                    .bg(theme.secondary)
                     .child(
                         Checkbox::new("support-include-events")
                             .label(tr(lang, TextKey::ChkSupportEvents))
@@ -197,6 +197,7 @@ pub fn open_support_dialog(
 
         dialog
             .title(tr(lang, TextKey::DlgSupportTitle))
+            // Documented API exception: Dialog::width requires Pixels.
             .width(px(500.0))
             .centered()
             .keyboard(true)

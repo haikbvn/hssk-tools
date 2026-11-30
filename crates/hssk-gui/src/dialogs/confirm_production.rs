@@ -7,12 +7,21 @@ use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, Size, WindowExt as _, h_flex, v_flex,
 };
-use gpui_kit::{App, FocusHandle, ParentElement as _, Styled as _, Window, div, px};
+use gpui_kit::{App, FocusHandle, ParentElement as _, Styled as _, Window, div, px, relative};
 use hssk_app::{BatchMode, ExecutionMode, LiveConfirmation};
 use hssk_platform::events::Language;
 
 use crate::app::theme::surface_tint;
 use crate::i18n::{TextKey, tr};
+
+/// Resolve the mode-specific danger button label key for [`open_confirm_production_dialog`].
+pub fn confirm_button_key(mode: BatchMode) -> TextKey {
+    match mode {
+        BatchMode::Create => TextKey::BtnConfirmPushCreate,
+        BatchMode::Update => TextKey::BtnConfirmPushUpdate,
+        BatchMode::Delete => TextKey::BtnConfirmPushDelete,
+    }
+}
 
 /// Logical action for [`ConfirmProductionState`], unit-tested to ensure Cancel is always default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,6 +92,7 @@ pub fn build_confirm_message(
 /// [`ExecutionMode::Live`] strictly inside the confirm click handler.
 pub fn open_confirm_production_dialog(
     lang: Language,
+    mode: BatchMode,
     message: String,
     on_confirm: impl Fn(ExecutionMode, &mut Window, &mut App) + 'static,
     window: &mut Window,
@@ -92,6 +102,7 @@ pub fn open_confirm_production_dialog(
     let cancel_focus: FocusHandle = cx.focus_handle().tab_stop(true);
     let initial_focus = Rc::new(Cell::new(true));
     let on_confirm = Rc::new(on_confirm);
+    let confirm_key = confirm_button_key(mode);
 
     window.open_dialog(cx, move |dialog, window, cx| {
         if initial_focus.replace(false) && policy.initial_focus == ConfirmAction::Cancel {
@@ -100,11 +111,13 @@ pub fn open_confirm_production_dialog(
 
         let theme = cx.theme();
         let is_dark = theme.is_dark();
+        let radius = theme.radius_tokens();
         let on_confirm_click = on_confirm.clone();
         let cancel_focus_btn = cancel_focus.clone();
 
         dialog
             .title(tr(lang, TextKey::DlgConfirmPushTitle))
+            // Documented API exception: Dialog::width requires Pixels.
             .width(px(480.0))
             .centered()
             .overlay_closable(false)
@@ -114,22 +127,32 @@ pub fn open_confirm_production_dialog(
             .child(
                 h_flex()
                     .items_start()
-                    .gap(px(12.0))
-                    .p(px(12.0))
-                    .rounded(px(10.0))
+                    .gap_3()
+                    .p_3p5()
+                    .rounded(radius.lg)
                     .border_1()
-                    .border_color(theme.danger.alpha(0.35))
+                    .border_color(theme.danger.alpha(0.32))
                     .bg(surface_tint(theme.danger, is_dark))
                     .child(
-                        Icon::new(IconName::TriangleAlert)
-                            .with_size(Size::Medium)
-                            .text_color(theme.danger),
+                        div()
+                            .size_7()
+                            .rounded(radius.md)
+                            .bg(theme.danger.alpha(if is_dark { 0.20 } else { 0.14 }))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .flex_shrink_0()
+                            .child(
+                                Icon::new(IconName::TriangleAlert)
+                                    .with_size(Size::Small)
+                                    .text_color(theme.danger),
+                            ),
                     )
                     .child(
                         v_flex().flex_1().child(
                             div()
                                 .text_sm()
-                                .line_height(px(21.0))
+                                .line_height(relative(1.5))
                                 .text_color(theme.foreground)
                                 .child(message.clone()),
                         ),
@@ -150,7 +173,7 @@ pub fn open_confirm_production_dialog(
                         Button::new("confirm-prod-ok")
                             .danger()
                             .icon(IconName::TriangleAlert)
-                            .label(tr(lang, TextKey::BtnConfirmPush))
+                            .label(tr(lang, confirm_key))
                             .on_click(move |_, window, cx| {
                                 let mode = ExecutionMode::Live(
                                     LiveConfirmation::from_gui_modal_confirmed(),
@@ -188,5 +211,21 @@ mod tests {
         let clean_update = build_confirm_message(Language::En, BatchMode::Update, true, 0);
         assert!(!clean_update.contains("not been validated"));
         assert!(clean_update.contains("UPDATE LIVE"));
+    }
+
+    #[test]
+    fn confirm_button_key_matches_batch_mode() {
+        assert_eq!(
+            confirm_button_key(BatchMode::Create),
+            TextKey::BtnConfirmPushCreate
+        );
+        assert_eq!(
+            confirm_button_key(BatchMode::Update),
+            TextKey::BtnConfirmPushUpdate
+        );
+        assert_eq!(
+            confirm_button_key(BatchMode::Delete),
+            TextKey::BtnConfirmPushDelete
+        );
     }
 }

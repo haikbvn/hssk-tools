@@ -14,11 +14,14 @@ use hssk_platform::config::Settings;
 use hssk_platform::errors::HsskError;
 use hssk_platform::events::Language;
 use hssk_platform::storage::{SqliteStore, StateStore};
-use hssk_platform::ui_settings::{UiSettings, WindowGeometry};
+use hssk_platform::ui_settings::{
+    DEFAULT_UI_ZOOM, ThemePreference, UiSettings, WindowGeometry, clamp_ui_zoom, step_ui_zoom_in,
+    step_ui_zoom_out,
+};
 
-use crate::app::actions::QuitApp;
+use crate::app::actions::{QuitApp, ZoomIn, ZoomOut, ZoomReset};
 use crate::app::menus::build_app_menus;
-use crate::app::theme::sync_and_apply_hssk_theme;
+use crate::app::theme::{apply_hssk_theme, apply_ui_zoom};
 
 /// Mode used when displaying the login flow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +46,7 @@ pub enum NavTarget {
     ClinicalModule(String),
     History,
     Settings,
+    Guide,
 }
 
 /// Shared application services and runtime handles owned by the GPUI shell.
@@ -125,6 +129,53 @@ impl AppServices {
         cx.set_menus(build_app_menus(lang));
     }
 
+    pub fn current_theme(&self) -> ThemePreference {
+        self.ui_settings.lock().map(|u| u.theme).unwrap_or_default()
+    }
+
+    pub fn set_theme(
+        &self,
+        pref: ThemePreference,
+        window: Option<&mut Window>,
+        cx: &mut gpui_kit::App,
+    ) {
+        if let Ok(mut ui) = self.ui_settings.lock() {
+            ui.theme = pref;
+        }
+        self.save_ui_settings();
+        apply_hssk_theme(pref, self.current_ui_zoom(), window, cx);
+    }
+
+    pub fn current_ui_zoom(&self) -> f32 {
+        self.ui_settings
+            .lock()
+            .map(|u| clamp_ui_zoom(u.ui_zoom))
+            .unwrap_or(DEFAULT_UI_ZOOM)
+    }
+
+    pub fn set_ui_zoom(&self, zoom: f32, cx: &mut gpui_kit::App) {
+        let clamped = clamp_ui_zoom(zoom);
+        if let Ok(mut ui) = self.ui_settings.lock() {
+            ui.ui_zoom = clamped;
+        }
+        self.save_ui_settings();
+        apply_ui_zoom(clamped, cx);
+    }
+
+    pub fn zoom_in(&self, cx: &mut gpui_kit::App) {
+        let next = step_ui_zoom_in(self.current_ui_zoom());
+        self.set_ui_zoom(next, cx);
+    }
+
+    pub fn zoom_out(&self, cx: &mut gpui_kit::App) {
+        let next = step_ui_zoom_out(self.current_ui_zoom());
+        self.set_ui_zoom(next, cx);
+    }
+
+    pub fn zoom_reset(&self, cx: &mut gpui_kit::App) {
+        self.set_ui_zoom(DEFAULT_UI_ZOOM, cx);
+    }
+
     /// Restore a valid persisted session if available; otherwise return `None`.
     pub fn restore_valid_session(&self) -> Option<WorkspaceSession> {
         let restored = self.session_service.restore_session();
@@ -192,8 +243,11 @@ impl<Terms: 'static, Login: 'static, Workspace: 'static> AppRootView<Terms, Logi
         window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Self {
-        let appearance_sub = window.observe_window_appearance(|window, cx| {
-            sync_and_apply_hssk_theme(Some(window), cx);
+        let services_for_appearance = services.clone();
+        let appearance_sub = window.observe_window_appearance(move |window, cx| {
+            let pref = services_for_appearance.current_theme();
+            let ui_zoom = services_for_appearance.current_ui_zoom();
+            apply_hssk_theme(pref, ui_zoom, Some(window), cx);
         });
         Self {
             state: AppRootState::new(services),
@@ -233,6 +287,15 @@ where
                 this.state.record_window_geometry(window);
                 cx.quit();
             }))
+            .on_action(cx.listener(|this, _: &ZoomIn, _window, cx| {
+                this.state.services.zoom_in(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomOut, _window, cx| {
+                this.state.services.zoom_out(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomReset, _window, cx| {
+                this.state.services.zoom_reset(cx);
+            }))
             .child(child)
     }
 }
@@ -249,15 +312,83 @@ pub fn build_main_window_options(geom: WindowGeometry, version: &str) -> WindowO
         },
     };
     let window_title = format!("HSSK Tools v{version}");
+    let titlebar = if cfg!(target_os = "macos") {
+        TitlebarOptions {
+            title: Some(window_title.into()),
+            appears_transparent: true,
+            traffic_light_position: Some(Point {
+                x: px(14.0),
+                y: px(12.0),
+            }),
+        }
+    } else {
+        TitlebarOptions {
+            title: Some(window_title.into()),
+            ..Default::default()
+        }
+    };
+
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds {
             origin,
             size: Size { width, height },
         })),
-        titlebar: Some(TitlebarOptions {
-            title: Some(window_title.into()),
-            ..Default::default()
+        window_min_size: Some(Size {
+            width: px(960.0),
+            height: px(660.0),
         }),
+        titlebar: Some(titlebar),
         ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn main_window_options_enforce_min_size_and_platform_titlebar() {
+        let opts = build_main_window_options(
+            WindowGeometry {
+                width: 800.0,
+                height: 500.0,
+                x: Some(40.0),
+                y: Some(60.0),
+            },
+            "2.0.0",
+        );
+
+        assert_eq!(
+            opts.window_min_size,
+            Some(Size {
+                width: px(960.0),
+                height: px(660.0),
+            })
+        );
+        match opts.window_bounds {
+            Some(WindowBounds::Windowed(bounds)) => {
+                assert_eq!(bounds.size.width, px(960.0));
+                assert_eq!(bounds.size.height, px(660.0));
+                assert_eq!(bounds.origin.x, px(40.0));
+                assert_eq!(bounds.origin.y, px(60.0));
+            }
+            other => panic!("expected windowed bounds, got {other:?}"),
+        }
+
+        let tb = opts.titlebar.expect("titlebar options present");
+        assert_eq!(tb.title.as_deref(), Some("HSSK Tools v2.0.0"));
+        if cfg!(target_os = "macos") {
+            assert!(tb.appears_transparent);
+            assert_eq!(
+                tb.traffic_light_position,
+                Some(Point {
+                    x: px(14.0),
+                    y: px(12.0),
+                })
+            );
+        } else {
+            assert!(!tb.appears_transparent);
+            assert!(tb.traffic_light_position.is_none());
+        }
     }
 }

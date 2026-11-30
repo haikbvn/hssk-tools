@@ -9,6 +9,8 @@ gpui_kit::actions!(
         StartRun,
         StopRun,
         CopySelection,
+        ToggleSidebar,
+        CloseTab,
         OpenReportsRoot,
         PurgeOldReports,
         OpenUserGuide,
@@ -19,19 +21,28 @@ gpui_kit::actions!(
         OpenSponsor,
         OpenAbout,
         QuitApp,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset,
     ]
 );
 
 /// Build platform-specific keybindings without using `secondary-*` (prevents macOS launch panic).
 pub fn app_key_bindings(is_mac: bool) -> Vec<KeyBinding> {
-    let (open, prefs, validate, start, stop, copy, quit) = if is_mac {
+    let (open, prefs, validate, start, stop, copy, toggle_sidebar, close_tab, quit) = if is_mac {
         (
-            "cmd-o", "cmd-,", "cmd-l", "cmd-r", "cmd-.", "cmd-c", "cmd-q",
+            "cmd-o", "cmd-,", "cmd-l", "cmd-r", "cmd-.", "cmd-c", "cmd-b", "cmd-w", "cmd-q",
         )
     } else {
         (
-            "ctrl-o", "ctrl-,", "ctrl-l", "ctrl-r", "ctrl-.", "ctrl-c", "ctrl-q",
+            "ctrl-o", "ctrl-,", "ctrl-l", "ctrl-r", "ctrl-.", "ctrl-c", "ctrl-b", "ctrl-w",
+            "ctrl-q",
         )
+    };
+    let (zoom_eq, zoom_plus, zoom_minus, zoom_zero) = if is_mac {
+        ("cmd-=", "cmd-+", "cmd--", "cmd-0")
+    } else {
+        ("ctrl-=", "ctrl-+", "ctrl--", "ctrl-0")
     };
     vec![
         KeyBinding::new(open, ChooseExcel, Some("HsskWorkspace")),
@@ -40,7 +51,13 @@ pub fn app_key_bindings(is_mac: bool) -> Vec<KeyBinding> {
         KeyBinding::new(start, StartRun, Some("HsskWorkspace")),
         KeyBinding::new(stop, StopRun, Some("HsskWorkspace")),
         KeyBinding::new(copy, CopySelection, Some("HsskWorkspace")),
+        KeyBinding::new(toggle_sidebar, ToggleSidebar, Some("HsskWorkspace")),
+        KeyBinding::new(close_tab, CloseTab, Some("HsskWorkspace")),
         KeyBinding::new(quit, QuitApp, None),
+        KeyBinding::new(zoom_eq, ZoomIn, None),
+        KeyBinding::new(zoom_plus, ZoomIn, None),
+        KeyBinding::new(zoom_minus, ZoomOut, None),
+        KeyBinding::new(zoom_zero, ZoomReset, None),
     ]
 }
 
@@ -55,7 +72,7 @@ mod tests {
 
     #[test]
     fn app_key_bindings_parse_for_mac_and_non_mac() {
-        assert_eq!(app_key_bindings(true).len(), 7);
-        assert_eq!(app_key_bindings(false).len(), 7);
+        assert_eq!(app_key_bindings(true).len(), 13);
+        assert_eq!(app_key_bindings(false).len(), 13);
     }
 }

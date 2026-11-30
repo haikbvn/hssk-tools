@@ -19,12 +19,12 @@ impl AssetSource for HsskAssets {
         match path {
             ASSET_SPONSOR_MOMO => Ok(Some(Cow::Borrowed(MOMO_PNG))),
             ASSET_APP_ICON => Ok(Some(Cow::Borrowed(APP_ICON_PNG))),
-            other => gpui_kit::assets::Assets.load(other),
+            other => gpui_kit::assets::AllAssets.load(other),
         }
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-        let mut out = gpui_kit::assets::Assets.list(path)?;
+        let mut out = gpui_kit::assets::AllAssets.list(path)?;
         for embedded in [ASSET_SPONSOR_MOMO, ASSET_APP_ICON] {
             if embedded.starts_with(path) {
                 out.push(SharedString::from(embedded));
@@ -36,6 +36,8 @@ impl AssetSource for HsskAssets {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::assets::IconName;
+
     use super::*;
 
     #[test]
@@ -55,5 +57,40 @@ mod tests {
         let listed = HsskAssets.list("hssk/").unwrap();
         assert!(listed.iter().any(|p| p.as_ref() == ASSET_SPONSOR_MOMO));
         assert!(listed.iter().any(|p| p.as_ref() == ASSET_APP_ICON));
+    }
+
+    #[test]
+    fn extended_lucide_icons_resolve_via_all_assets() {
+        let required = [
+            IconName::Stethoscope,
+            IconName::ShieldCheck,
+            IconName::Clock,
+            IconName::Table2,
+            IconName::Terminal,
+            IconName::Rows2,
+            IconName::RotateCcw,
+            IconName::Lock,
+            IconName::KeyRound,
+            IconName::FilePlus,
+            IconName::Pencil,
+            IconName::Trash,
+            IconName::FileCheck,
+            IconName::WandSparkles,
+            IconName::Monitor,
+            IconName::Sun,
+            IconName::Moon,
+            IconName::CircleQuestionMark,
+            IconName::SlidersHorizontal,
+            IconName::BookOpen,
+        ];
+        for icon in required {
+            let path = icon.path();
+            let loaded = HsskAssets.load(path.as_ref()).unwrap();
+            assert!(
+                loaded.as_ref().is_some_and(|b| !b.is_empty()),
+                "expected SVG asset for {:?} at {path}",
+                icon
+            );
+        }
     }
 }

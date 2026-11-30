@@ -42,14 +42,14 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         TextKey::PasswordLabel => "Mật khẩu",
         TextKey::PasswordPlaceholder => "Nhập mật khẩu cổng HSSK",
         TextKey::SignInCta => "Tiếp tục nhận mã OTP",
-        TextKey::SigningInCta => "Đang xác thực tài khoản...",
+        TextKey::SigningInCta => "Đang xác thực tài khoản…",
         TextKey::OtpTitle => "Nhập mã xác thực OTP",
         TextKey::OtpSentHintPrefix => "Mã OTP đã được gửi tới số:",
         TextKey::OtpLabel => "Mã OTP (giữ nguyên số 0 ở đầu nếu có)",
         TextKey::OtpPlaceholder => "Nhập mã 6 chữ số",
         TextKey::OtpHint => "Nhấn Enter để xác nhận hoặc Esc để quay lại.",
         TextKey::VerifyOtpCta => "Xác nhận & Đăng nhập",
-        TextKey::VerifyingOtpCta => "Đang kiểm tra OTP...",
+        TextKey::VerifyingOtpCta => "Đang kiểm tra OTP…",
         TextKey::BackCta => "Quay lại",
         TextKey::ResendOtpCta => "Gửi lại OTP",
         TextKey::ContinueOfflineCta => "Tiếp tục ngoại tuyến (Kiểm tra / Tạo file mẫu)",
@@ -133,9 +133,9 @@ pub fn tr_vi(key: TextKey) -> &'static str {
             "Chỉ bật sau khi bạn đã kiểm tra trên website hososuckhoe.com.vn và chắc chắn các hồ sơ ở trạng thái 'Cần kiểm tra lại' chưa tồn tại — nếu đã tồn tại, gửi lại sẽ tạo trùng!"
         }
         TextKey::BtnStartDryRun => "Bắt đầu chạy thử",
-        TextKey::BtnStartCreateLive => "⚠ ĐẨY DỮ LIỆU THẬT",
-        TextKey::BtnStartUpdateLive => "⚠ CẬP NHẬT DỮ LIỆU THẬT",
-        TextKey::BtnStartDeleteLive => "⚠ XOÁ HỒ SƠ THẬT",
+        TextKey::BtnStartCreateLive => "Đẩy dữ liệu thật",
+        TextKey::BtnStartUpdateLive => "Cập nhật dữ liệu thật",
+        TextKey::BtnStartDeleteLive => "Xoá hồ sơ thật",
         TextKey::BtnStop => "Dừng",
         TextKey::BannerProductionCreate => {
             "⚠ PRODUCTION — đang gửi hồ sơ y tế THẬT lên hososuckhoe.com.vn"
@@ -168,7 +168,7 @@ pub fn tr_vi(key: TextKey) -> &'static str {
             "Chưa có Mã cơ sở y tế (CSYT). Hãy bấm 'Thử tải hồ sơ' hoặc đặt healthfacilitiesId trong mapping.yaml."
         }
         TextKey::InlineFacilityMissing => {
-            "Chưa xác định được Mã cơ sở y tế (CSYT) từ hồ sơ đăng nhập hoặc mapping.yaml. Hãy bấm 'Thử tải hồ sơ' trên thanh trên cùng hoặc mở file mapping để bổ sung healthfacilitiesId."
+            "Chưa xác định được Mã cơ sở y tế (CSYT) từ hồ sơ đăng nhập hoặc mapping.yaml. Hãy bấm 'Thử tải hồ sơ' trong trình đơn tài khoản hoặc mở file mapping để bổ sung healthfacilitiesId."
         }
 
         // Progress, counters, results table & filters
@@ -316,7 +316,7 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         }
         TextKey::DlgAutoPurgeEnableTitle => "Bật tự động dọn dẹp?",
         TextKey::LblLanguage => "Ngôn ngữ:",
-        TextKey::TipLanguage => "Đổi ngôn ngữ giao diện ngay khi bấm Áp dụng hoặc OK.",
+        TextKey::TipLanguage => "Đổi ngôn ngữ giao diện ngay khi bạn lưu thay đổi.",
         TextKey::NoteRecordDefaults => {
             "Các giá trị này được gán vào mỗi hồ sơ tải lên khi cột Excel tương ứng bị trống hoặc thiếu. Giá trị từng hàng trong Excel luôn được ưu tiên."
         }
@@ -363,5 +363,93 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         TextKey::AboutOpenPortal => "Mở hososuckhoe.com.vn",
         TextKey::BtnReloadMapping => "Tải lại mapping",
         TextKey::BtnCopy => "Sao chép",
+
+        // Theme & status bar
+        TextKey::LblTheme => "Chế độ hiển thị",
+        TextKey::ThemeSystem => "Hệ thống",
+        TextKey::ThemeLight => "Sáng",
+        TextKey::ThemeDark => "Tối",
+        TextKey::TooltipCollapseSidebar => "Thu gọn thanh bên",
+        TextKey::TooltipExpandSidebar => "Mở rộng thanh bên",
+        TextKey::TooltipBack => "Quay lại",
+        TextKey::TooltipForward => "Đi tới",
+        TextKey::TooltipNewTab => "Mở thẻ",
+        TextKey::NavGroupHelp => "Hỗ trợ & Pháp lý",
+        TextKey::LblValidatedBadge => "Đã kiểm tra",
+        TextKey::BtnLoadAutofilled => "Nạp vào bảng",
+
+        // Safety switch & results
+        TextKey::SafetyModeDryRun => "Chạy thử",
+        TextKey::SafetyModeLive => "Gửi thật",
+        TextKey::TabResultsTable => "Bảng kết quả",
+        TextKey::TabEngineLogs => "Nhật ký",
+        TextKey::TooltipSplitView => "Chế độ chia đôi Nhật ký / Bảng",
+        TextKey::TooltipToggleInspector => "Ẩn/hiện chi tiết dòng",
+        TextKey::InspectorTitle => "Chi tiết hàng",
+        TextKey::InspectorNoSelection => "Chọn một hàng trong bảng để xem thông báo đầy đủ.",
+        TextKey::InspectorDetailHeading => "Thông báo chi tiết",
+        TextKey::InspectorCopyMessage => "Sao chép ghi chú",
+        TextKey::InspectorCopyRow => "Dòng TSV",
+        TextKey::BtnCopyLog => "Sao chép nhật ký",
+
+        // History search & filters
+        TextKey::HistorySearchPlaceholder => "Tìm ngày, thư mục chạy…",
+        TextKey::HistoryFilterModeAll => "Chế độ: Tất cả",
+
+        // Inline Settings
+        TextKey::SettingsTitle => "Cài đặt",
+        TextKey::SettingsSubtitle => "Tuỳ chỉnh giao diện, mặc định chạy lô và thông số hồ sơ.",
+        TextKey::TabBatchDefaults => "Mặc định chạy lô",
+        TextKey::TabLegalSupport => "Pháp lý & Hỗ trợ",
+        TextKey::GrpAppearance => "Giao diện & Ngôn ngữ",
+        TextKey::GrpMaintenance => "Ứng dụng & Bảo trì",
+        TextKey::BtnOpenReportsFolder => "Mở thư mục báo cáo",
+        TextKey::BtnPurgeOldReports => "Xoá báo cáo cũ…",
+        TextKey::UnsavedChangesBanner => "Bạn có thay đổi chưa lưu.",
+        TextKey::BtnSaveChanges => "Lưu thay đổi",
+        TextKey::BtnDiscardChanges => "Bỏ thay đổi",
+        TextKey::BtnRestoreDefaults => "Khôi phục mặc định",
+
+        // Onboarding trust panel
+        TextKey::LoginTrustDirectHttps => "Kết nối HTTPS trực tiếp tới api.hososuckhoe.com.vn",
+        TextKey::LoginTrustKeychain => "Token phiên lưu an toàn trong Keychain hệ thống",
+        TextKey::LoginTrustDryRunDefault => "Luôn mặc định Chạy thử an toàn",
+        TextKey::LoginTrustFooter => "Không máy chủ trung gian · Không telemetry",
+
+        // Module config, per-tool guide & unified Guide view
+        TextKey::TabModuleConfig => "Cấu hình",
+        TextKey::TooltipModuleGuide => "Hướng dẫn công cụ này",
+        TextKey::NavGuide => "Hướng dẫn",
+        TextKey::GuideTabCore => "Tổng quan & An toàn",
+        TextKey::GuideSubtitle => "Tài liệu sử dụng chung và hướng dẫn chi tiết cho từng công cụ",
+        TextKey::GuideEmptyTool => "Công cụ này chưa có hướng dẫn riêng.",
+        TextKey::BtnOpenUpdateMapping => "Mở mapping cập nhật",
+        TextKey::GrpMappingFiles => "Tệp cấu hình ánh xạ cột",
+        TextKey::NoteMappingFiles => {
+            "Mở trực tiếp file YAML của công cụ này để chỉnh tên cột Excel, hoặc tải lại sau khi sửa."
+        }
+
+        // Auth page refinements
+        TextKey::LoginSwitchTitle => "Đổi tài khoản HSSK",
+        TextKey::LoginErrEmptyUsername => "Nhập tên đăng nhập.",
+        TextKey::LoginErrEmptyPassword => "Nhập mật khẩu.",
+        TextKey::LoginErrEmptyOtp => "Nhập mã OTP từ tin nhắn SMS.",
+
+        // Consequential action labels, View menu & interface scale
+        TextKey::BtnConfirmPushCreate => "Tạo hồ sơ thật",
+        TextKey::BtnConfirmPushUpdate => "Cập nhật hồ sơ thật",
+        TextKey::BtnConfirmPushDelete => "Xoá hồ sơ thật",
+        TextKey::BtnPurgeConfirm => "Xoá báo cáo",
+        TextKey::BtnEnableAutoPurge => "Bật tự động xoá",
+        TextKey::BtnInstallAndRestart => "Cài đặt & khởi động lại",
+        TextKey::BtnLater => "Để sau",
+        TextKey::MenuView => "Hiển thị",
+        TextKey::MenuZoomIn => "Phóng to",
+        TextKey::MenuZoomOut => "Thu nhỏ",
+        TextKey::MenuZoomReset => "Kích thước thực",
+        TextKey::MenuToggleSidebar => "Ẩn/hiện thanh bên",
+        TextKey::LblUiZoom => "Tỷ lệ giao diện",
+        TextKey::TipUiZoom => "Phóng to hoặc thu nhỏ toàn bộ giao diện (85%–135%).",
+        TextKey::BtnZoomReset => "Đặt lại 100%",
     }
 }

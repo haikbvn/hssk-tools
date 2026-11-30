@@ -18,8 +18,8 @@ use hssk_platform::logging::init_logging;
 use hssk_platform::ui_settings::UiSettings;
 
 use crate::app::{
-    ActiveScreen, AppRootView, AppServices, HsskAssets, LoginMode, WorkspaceSession, bind_app_keys,
-    build_app_menus, build_main_window_options, sync_and_apply_hssk_theme,
+    ActiveScreen, AppRootView, AppServices, HsskAssets, LoginMode, WorkspaceSession,
+    apply_hssk_theme, bind_app_keys, build_app_menus, build_main_window_options,
 };
 use crate::controllers::{SessionController, SessionState};
 use crate::i18n::{TextKey, tr};
@@ -39,7 +39,8 @@ fn build_terms_screen(
     Subscription,
 ) {
     let lang = services.current_lang();
-    let terms = cx.new(|_| TermsView::new(lang));
+    let theme_pref = services.current_theme();
+    let terms = cx.new(|_| TermsView::new(lang, theme_pref));
     let sub = cx.subscribe_in(
         &terms,
         window,
@@ -62,6 +63,9 @@ fn build_terms_screen(
             }
             TermsEvent::LanguageChanged(new_lang) => {
                 root.state.services.set_language(*new_lang, cx);
+            }
+            TermsEvent::ThemeChanged(pref) => {
+                root.state.services.set_theme(*pref, Some(window), cx);
             }
         },
     );
@@ -110,12 +114,14 @@ fn build_login_screen(
     Subscription,
 ) {
     let lang = services.current_lang();
+    let theme_pref = services.current_theme();
     let last_user_owned = last_username.map(ToOwned::to_owned);
     let session_for_view = session_ctrl.clone();
     let login = cx.new(|cx| {
         LoginView::new(
             mode,
             lang,
+            theme_pref,
             last_user_owned.as_deref(),
             session_for_view,
             window,
@@ -185,6 +191,9 @@ fn build_login_screen(
             }
             LoginEvent::LanguageChanged(new_lang) => {
                 root.state.services.set_language(*new_lang, cx);
+            }
+            LoginEvent::ThemeChanged(pref) => {
+                root.state.services.set_theme(*pref, Some(window), cx);
             }
         },
     );
@@ -268,6 +277,9 @@ fn build_workspace_screen(
             WorkspaceEvent::LanguageChanged(new_lang) => {
                 root.state.services.set_language(*new_lang, cx);
             }
+            WorkspaceEvent::ThemeChanged(pref) => {
+                root.state.services.set_theme(*pref, Some(window), cx);
+            }
         },
     );
 
@@ -337,6 +349,8 @@ fn main() {
     };
 
     let initial_geom = ui_settings_initial.window;
+    let initial_theme = ui_settings_initial.theme;
+    let initial_zoom = ui_settings_initial.ui_zoom;
     let terms_accepted = ui_settings_initial.terms_accepted;
 
     let tokio_rt = Arc::new(
@@ -365,7 +379,7 @@ fn main() {
         .with_assets(HsskAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            sync_and_apply_hssk_theme(None, cx);
+            apply_hssk_theme(initial_theme, initial_zoom, None, cx);
             bind_app_keys(cx);
             cx.set_menus(build_app_menus(initial_lang));
 
@@ -373,7 +387,7 @@ fn main() {
             let services_for_win = services.clone();
 
             if let Err(err) = cx.open_window(options, move |window, cx| {
-                sync_and_apply_hssk_theme(Some(window), cx);
+                apply_hssk_theme(initial_theme, initial_zoom, Some(window), cx);
 
                 let session_ctrl = cx.new(|_| {
                     SessionController::new(

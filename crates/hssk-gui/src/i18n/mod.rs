@@ -582,6 +582,44 @@ mod tests {
     }
 
     #[test]
+    fn all_text_keys_have_typographic_ellipsis_and_no_stale_ledger_ref() {
+        for &key in ALL_TEXT_KEYS {
+            for lang in [Language::Vi, Language::En] {
+                let text = tr(lang, key);
+                assert!(
+                    !text.contains("..."),
+                    "use single ellipsis '…' instead of '...' in {key:?} ({lang:?}): {text:?}"
+                );
+                assert!(
+                    !text.contains("ledger.jsonl"),
+                    "stale 'ledger.jsonl' reference in {key:?} ({lang:?}): {text:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn live_start_button_labels_have_no_warning_glyph_or_all_caps() {
+        for key in [
+            TextKey::BtnStartCreateLive,
+            TextKey::BtnStartUpdateLive,
+            TextKey::BtnStartDeleteLive,
+        ] {
+            for lang in [Language::Vi, Language::En] {
+                let text = tr(lang, key);
+                assert!(
+                    !text.contains('⚠'),
+                    "{key:?} ({lang:?}) must not contain '⚠': {text:?}"
+                );
+                assert!(
+                    text != text.to_uppercase() && text.chars().any(|c| c.is_lowercase()),
+                    "{key:?} ({lang:?}) must not be ALL CAPS: {text:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn mapping_resolve_error_translates_in_vi_and_en() {
         let errs = [
             MappingResolveError::UnknownModule {

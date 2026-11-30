@@ -9,9 +9,63 @@ pub use crate::events::Language;
 
 pub const RECENT_FILES_LIMIT: usize = 5;
 pub const DEFAULT_MODULE_ID: &str = "medical-history";
+pub const DEFAULT_UI_ZOOM: f32 = 1.0;
+pub const MIN_UI_ZOOM: f32 = 0.85;
+pub const MAX_UI_ZOOM: f32 = 1.35;
+pub const UI_ZOOM_STEPS: &[f32] = &[0.85, 0.90, 1.00, 1.10, 1.25, 1.35];
 
 fn default_module_id() -> String {
     DEFAULT_MODULE_ID.to_string()
+}
+
+fn default_ui_zoom() -> f32 {
+    DEFAULT_UI_ZOOM
+}
+
+/// Clamp `val` into [`MIN_UI_ZOOM`, `MAX_UI_ZOOM`], falling back to [`DEFAULT_UI_ZOOM`] for non-finite inputs.
+pub fn clamp_ui_zoom(val: f32) -> f32 {
+    if !val.is_finite() {
+        DEFAULT_UI_ZOOM
+    } else {
+        val.clamp(MIN_UI_ZOOM, MAX_UI_ZOOM)
+    }
+}
+
+/// Return the next discrete zoom step above `current + 0.005`, or [`MAX_UI_ZOOM`].
+pub fn step_ui_zoom_in(current: f32) -> f32 {
+    let c = clamp_ui_zoom(current);
+    UI_ZOOM_STEPS
+        .iter()
+        .copied()
+        .find(|&step| step > c + 0.005)
+        .unwrap_or(MAX_UI_ZOOM)
+}
+
+/// Return the previous discrete zoom step below `current - 0.005`, or [`MIN_UI_ZOOM`].
+pub fn step_ui_zoom_out(current: f32) -> f32 {
+    let c = clamp_ui_zoom(current);
+    UI_ZOOM_STEPS
+        .iter()
+        .copied()
+        .rev()
+        .find(|&step| step < c - 0.005)
+        .unwrap_or(MIN_UI_ZOOM)
+}
+
+/// Compute rounded `(base_font_px, mono_font_px)` for the given `zoom` scale.
+pub fn ui_zoom_font_sizes(zoom: f32) -> (f32, f32) {
+    let z = clamp_ui_zoom(zoom);
+    ((16.0 * z).round(), (13.0 * z).round())
+}
+
+/// Appearance theme preference persisted in UI settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemePreference {
+    #[default]
+    System,
+    Light,
+    Dark,
 }
 
 /// Pipeline execution mode persisted in UI settings.
@@ -76,6 +130,14 @@ pub struct UiSettings {
     pub recent_files: Vec<String>,
     pub window: WindowGeometry,
     pub splitter_ratio: f32,
+    #[serde(default)]
+    pub theme: ThemePreference,
+    #[serde(default)]
+    pub sidebar_collapsed: bool,
+    #[serde(default)]
+    pub results_split_view: bool,
+    #[serde(default = "default_ui_zoom")]
+    pub ui_zoom: f32,
 }
 
 impl Default for UiSettings {
@@ -95,6 +157,10 @@ impl Default for UiSettings {
             recent_files: Vec::new(),
             window: WindowGeometry::default(),
             splitter_ratio: 0.38,
+            theme: ThemePreference::System,
+            sidebar_collapsed: false,
+            results_split_view: false,
+            ui_zoom: DEFAULT_UI_ZOOM,
         }
     }
 }
@@ -115,6 +181,7 @@ impl UiSettings {
                     if parsed.last_module_id.trim().is_empty() {
                         parsed.last_module_id = default_module_id();
                     }
+                    parsed.ui_zoom = clamp_ui_zoom(parsed.ui_zoom);
                     Ok(parsed)
                 }
                 Err(err) => {
@@ -154,6 +221,7 @@ impl UiSettings {
         if to_save.last_module_id.trim().is_empty() {
             to_save.last_module_id = default_module_id();
         }
+        to_save.ui_zoom = clamp_ui_zoom(to_save.ui_zoom);
         let bytes = serde_json::to_vec_pretty(&to_save)?;
         write_atomic(&path, &bytes, true)?;
         Ok(())
@@ -168,5 +236,70 @@ impl UiSettings {
         self.recent_files.retain(|existing| existing != &s);
         self.recent_files.insert(0, s);
         self.recent_files.truncate(RECENT_FILES_LIMIT);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ui_zoom_clamping_and_non_finite_fallback() {
+        assert_eq!(UiSettings::default().ui_zoom, DEFAULT_UI_ZOOM);
+        assert_eq!(clamp_ui_zoom(0.5), MIN_UI_ZOOM);
+        assert_eq!(clamp_ui_zoom(2.0), MAX_UI_ZOOM);
+        assert_eq!(clamp_ui_zoom(1.10), 1.10);
+        assert_eq!(clamp_ui_zoom(f32::NAN), DEFAULT_UI_ZOOM);
+        assert_eq!(clamp_ui_zoom(f32::INFINITY), DEFAULT_UI_ZOOM);
+        assert_eq!(clamp_ui_zoom(f32::NEG_INFINITY), DEFAULT_UI_ZOOM);
+    }
+
+    #[test]
+    fn ui_zoom_step_in_and_out_respect_boundaries() {
+        assert_eq!(step_ui_zoom_in(0.85), 0.90);
+        assert_eq!(step_ui_zoom_in(0.90), 1.00);
+        assert_eq!(step_ui_zoom_in(1.00), 1.10);
+        assert_eq!(step_ui_zoom_in(1.10), 1.25);
+        assert_eq!(step_ui_zoom_in(1.25), 1.35);
+        assert_eq!(step_ui_zoom_in(1.35), MAX_UI_ZOOM);
+        assert_eq!(step_ui_zoom_in(1.002), 1.10);
+
+        assert_eq!(step_ui_zoom_out(1.35), 1.25);
+        assert_eq!(step_ui_zoom_out(1.25), 1.10);
+        assert_eq!(step_ui_zoom_out(1.10), 1.00);
+        assert_eq!(step_ui_zoom_out(1.00), 0.90);
+        assert_eq!(step_ui_zoom_out(0.90), 0.85);
+        assert_eq!(step_ui_zoom_out(0.85), MIN_UI_ZOOM);
+        assert_eq!(step_ui_zoom_out(0.998), 0.90);
+    }
+
+    #[test]
+    fn ui_zoom_font_sizes_scale_and_round() {
+        assert_eq!(ui_zoom_font_sizes(1.0), (16.0, 13.0));
+        assert_eq!(ui_zoom_font_sizes(0.85), (14.0, 11.0));
+        assert_eq!(ui_zoom_font_sizes(1.35), (22.0, 18.0));
+        assert_eq!(ui_zoom_font_sizes(f32::NAN), (16.0, 13.0));
+    }
+
+    #[test]
+    fn ui_settings_deserializes_without_ui_zoom_and_clamps_on_load_and_save() {
+        let legacy_json = r#"{"language":"vi","terms_accepted":true}"#;
+        let parsed: UiSettings = serde_json::from_str(legacy_json).expect("deserialize legacy");
+        assert_eq!(parsed.ui_zoom, DEFAULT_UI_ZOOM);
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let settings = Settings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+        let path = settings.ui_settings_file().unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, r#"{"ui_zoom": 5.0}"#).unwrap();
+
+        let loaded = UiSettings::load(&settings).unwrap();
+        assert_eq!(loaded.ui_zoom, MAX_UI_ZOOM);
+
+        let mut to_save = loaded;
+        to_save.ui_zoom = 0.2;
+        to_save.save(&settings).unwrap();
+        let reloaded = UiSettings::load(&settings).unwrap();
+        assert_eq!(reloaded.ui_zoom, MIN_UI_ZOOM);
     }
 }

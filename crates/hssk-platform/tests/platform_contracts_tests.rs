@@ -26,7 +26,7 @@ use hssk_platform::logging::redact_secrets;
 use hssk_platform::maintenance::{find_old_runs, purge_runs};
 use hssk_platform::support_bundle::build_support_bundle;
 use hssk_platform::ui_settings::{
-    DEFAULT_MODULE_ID, Language, RECENT_FILES_LIMIT, RunMode, UiSettings,
+    DEFAULT_MODULE_ID, Language, RECENT_FILES_LIMIT, RunMode, ThemePreference, UiSettings,
 };
 use hssk_platform::updater::{
     Asset, UpdateDownloadError, download_asset, extract_release_info, fetch_release_info, is_newer,
@@ -78,12 +78,18 @@ fn ui_settings_json_round_trip_corrupt_backup_and_default_module_id() {
     assert_eq!(ui.last_module_id, "medical-history");
     assert_eq!(ui.mode, RunMode::Create);
     assert!(ui.dry_run);
+    assert_eq!(ui.theme, ThemePreference::System);
+    assert!(!ui.sidebar_collapsed);
+    assert!(!ui.results_split_view);
 
     ui.language = Language::En;
     ui.last_username = Some("admin_99_1".to_string());
     ui.terms_accepted = true;
     ui.last_module_id = "health-checkup".to_string();
     ui.mode = RunMode::Update;
+    ui.theme = ThemePreference::Dark;
+    ui.sidebar_collapsed = true;
+    ui.results_split_view = true;
     for i in 0..8 {
         ui.push_recent_file(format!("/tmp/file_{i}.xlsx"));
     }
@@ -98,17 +104,56 @@ fn ui_settings_json_round_trip_corrupt_backup_and_default_module_id() {
     assert_eq!(reloaded.last_module_id, "health-checkup");
     assert_eq!(reloaded.mode, RunMode::Update);
     assert_eq!(reloaded.recent_files.len(), RECENT_FILES_LIMIT);
+    assert_eq!(reloaded.theme, ThemePreference::Dark);
+    assert!(reloaded.sidebar_collapsed);
+    assert!(reloaded.results_split_view);
 
     let json_text = fs::read_to_string(settings.ui_settings_file().unwrap()).unwrap();
     assert!(!json_text.contains("password"));
     assert!(!json_text.contains("access_token"));
+    assert!(json_text.contains("\"theme\": \"dark\""));
+
+    // Verify Light preference round-trip as well
+    ui.theme = ThemePreference::Light;
+    ui.sidebar_collapsed = false;
+    ui.results_split_view = false;
+    ui.save(&settings).unwrap();
+    let reloaded_light = UiSettings::load(&settings).unwrap();
+    assert_eq!(reloaded_light.theme, ThemePreference::Light);
+    assert!(!reloaded_light.sidebar_collapsed);
+    assert!(!reloaded_light.results_split_view);
+    let light_json = fs::read_to_string(settings.ui_settings_file().unwrap()).unwrap();
+    assert!(light_json.contains("\"theme\": \"light\""));
+
+    // Legacy JSON omitting theme, sidebar_collapsed, and results_split_view deserializes cleanly
+    let legacy_json = json!({
+        "language": "en",
+        "last_username": "legacy_user",
+        "terms_accepted": true,
+        "last_module_id": "medical-history",
+        "mode": "delete",
+        "dry_run": false,
+        "splitter_ratio": 0.42
+    });
+    let ui_path = settings.ui_settings_file().unwrap();
+    fs::write(&ui_path, legacy_json.to_string()).unwrap();
+    let legacy = UiSettings::load(&settings).unwrap();
+    assert_eq!(legacy.language, Language::En);
+    assert_eq!(legacy.last_username.as_deref(), Some("legacy_user"));
+    assert_eq!(legacy.mode, RunMode::Delete);
+    assert_eq!(legacy.splitter_ratio, 0.42);
+    assert_eq!(legacy.theme, ThemePreference::System);
+    assert!(!legacy.sidebar_collapsed);
+    assert!(!legacy.results_split_view);
 
     // Corrupt ui-settings.json is moved to ui-settings.corrupt.json and defaults are returned
-    let ui_path = settings.ui_settings_file().unwrap();
     fs::write(&ui_path, "{corrupt json").unwrap();
     let recovered = UiSettings::load(&settings).unwrap();
     assert_eq!(recovered.last_module_id, "medical-history");
     assert!(!recovered.terms_accepted);
+    assert_eq!(recovered.theme, ThemePreference::System);
+    assert!(!recovered.sidebar_collapsed);
+    assert!(!recovered.results_split_view);
     assert!(!ui_path.exists());
     let backup = ui_path.with_extension("corrupt.json");
     assert_eq!(fs::read_to_string(backup).unwrap(), "{corrupt json");

@@ -44,7 +44,9 @@ pub use hssk_jobs::runner::{
 
 // ── Re-exported module contracts (`hssk-modules`) ────────────────────────────
 pub use hssk_modules::medical_history::MedicalHistoryModule;
-pub use hssk_modules::traits::{ClinicalModule, ExportModule, ModuleCapabilities, NavGroup};
+pub use hssk_modules::traits::{
+    ClinicalModule, ExportModule, GuideSection, ModuleCapabilities, NavGroup,
+};
 
 // ── Re-exported schema & mapping contracts (`hssk-schema`) ───────────────────
 pub use hssk_schema::excel::coerce::{RowResult as CoercedRowResult, coerce_row};

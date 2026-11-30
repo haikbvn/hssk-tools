@@ -1,7 +1,7 @@
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
     App, FontWeight, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _,
-    Window, div, px,
+    Window, div,
 };
 
 /// Single label/value pair displayed inside [`KeyValueGrid`].
@@ -27,7 +27,8 @@ impl KeyValueItem {
     }
 }
 
-/// Responsive key-value summary grid for facility metadata, autofill results, and run details.
+/// Compact Linear-style key-value summary grid for facility metadata, autofill results,
+/// and row inspector details.
 #[derive(IntoElement)]
 pub struct KeyValueGrid {
     items: Vec<KeyValueItem>,
@@ -52,24 +53,25 @@ impl RenderOnce for KeyValueGrid {
         let bg = theme.popover;
         let muted_fg = theme.muted_foreground;
         let fg = theme.foreground;
+        let radius_lg = theme.radius_tokens().lg;
 
         let mut grid = v_flex()
             .w_full()
-            .gap(px(8.0))
-            .p(px(12.0))
-            .rounded(px(10.0))
+            .gap_2()
+            .p_2p5()
+            .rounded(radius_lg)
             .border_1()
             .border_color(border)
             .bg(bg);
 
         for chunk in self.items.chunks(self.columns) {
-            let mut row = h_flex().w_full().gap(px(12.0));
+            let mut row = h_flex().w_full().gap_2p5();
             for item in chunk {
                 row = row.child(
                     v_flex()
                         .flex_1()
                         .min_w_0()
-                        .gap(px(2.0))
+                        .gap_0p5()
                         .child(
                             div()
                                 .text_xs()
@@ -79,7 +81,7 @@ impl RenderOnce for KeyValueGrid {
                         )
                         .child(
                             div()
-                                .text_sm()
+                                .text_xs()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(if item.muted { muted_fg } else { fg })
                                 .truncate()

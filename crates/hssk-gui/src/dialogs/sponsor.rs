@@ -4,42 +4,48 @@ use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     App, ClipboardItem, ObjectFit, ParentElement as _, Styled as _, StyledImage as _, Window, div,
-    img, px,
+    img, px, relative,
 };
 use hssk_platform::events::Language;
 
 use crate::app::assets::ASSET_SPONSOR_MOMO;
+use crate::app::theme::qr_quiet_zone_bg;
 use crate::i18n::{TextKey, tr};
 
 pub fn open_sponsor_dialog(lang: Language, window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, _window, cx| {
         let theme = cx.theme();
+        let radius_lg = theme.radius_tokens().lg;
         let momo_details = tr(lang, TextKey::SponsorMomoDetails);
 
         dialog
             .title(tr(lang, TextKey::SponsorTitle))
+            // Documented API exception: Dialog::width requires Pixels.
             .width(px(400.0))
             .centered()
             .keyboard(true)
             .child(
                 v_flex()
                     .items_center()
-                    .gap(px(12.0))
+                    .gap_3p5()
+                    .py_0p5()
                     .child(
                         div()
                             .text_sm()
                             .text_center()
+                            .line_height(relative(1.5))
                             .text_color(theme.foreground)
                             .child(tr(lang, TextKey::SponsorIntro)),
                     )
                     .child(
                         div()
-                            .p(px(10.0))
-                            .rounded(px(12.0))
+                            .p_2p5()
+                            .rounded(radius_lg)
                             .border_1()
                             .border_color(theme.border)
-                            .bg(gpui_kit::rgb(0xFFFFFF))
+                            .bg(qr_quiet_zone_bg())
                             .child(
+                                // Documented raster exception: fixed QR bitmap dimensions for scannability.
                                 img(ASSET_SPONSOR_MOMO)
                                     .w(px(220.0))
                                     .h(px(220.0))
@@ -48,8 +54,15 @@ pub fn open_sponsor_dialog(lang: Language, window: &mut Window, cx: &mut App) {
                     )
                     .child(
                         v_flex()
+                            .w_full()
                             .items_center()
-                            .gap(px(4.0))
+                            .gap_1()
+                            .px_3()
+                            .py_2p5()
+                            .rounded(radius_lg)
+                            .border_1()
+                            .border_color(theme.border)
+                            .bg(theme.secondary)
                             .child(
                                 div()
                                     .text_sm()
@@ -60,7 +73,7 @@ pub fn open_sponsor_dialog(lang: Language, window: &mut Window, cx: &mut App) {
                             .child(
                                 h_flex()
                                     .items_center()
-                                    .gap(px(6.0))
+                                    .gap_1p5()
                                     .child(
                                         div()
                                             .text_xs()
@@ -93,7 +106,7 @@ pub fn open_sponsor_dialog(lang: Language, window: &mut Window, cx: &mut App) {
             .footer(
                 DialogFooter::new().child(
                     Button::new("sponsor-close")
-                        .primary()
+                        .secondary()
                         .label(tr(lang, TextKey::BtnClose))
                         .on_click(|_, window, cx| {
                             window.close_dialog(cx);
