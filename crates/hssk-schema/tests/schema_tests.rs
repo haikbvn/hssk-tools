@@ -11,7 +11,7 @@ use tempfile::tempdir;
 
 use hssk_platform::errors::HsskError;
 use hssk_platform::events::{Language, MessageCode, Msg, render_en};
-use hssk_schema::excel::coerce::coerce_row;
+use hssk_schema::excel::coerce::{RowResult, coerce_cells, coerce_row};
 use hssk_schema::excel::export_writer::{ExportFormat, ExportWriter, write_export};
 use hssk_schema::excel::failed_rows::{
     ERROR_COLUMN_HEADER, FailedRowEntry, write_failed_rows_in_dir,
@@ -21,9 +21,9 @@ use hssk_schema::excel::reader::{
 };
 use hssk_schema::excel::template::{TemplateMode, make_template};
 use hssk_schema::mapping::{
-    filter_delete_mapping, filter_update_mapping, load_mapping_for_schema, load_mapping_or_default,
-    merge_overlay_yaml, parse_mapping_for_schema, save_record_defaults_for_schema,
-    seed_default_mapping, validate_mapping,
+    SearchSpec, filter_delete_mapping, filter_update_mapping, load_mapping_for_schema,
+    load_mapping_or_default, merge_overlay_yaml, parse_mapping_for_schema, parse_mapping_str,
+    save_record_defaults_for_schema, seed_default_mapping, validate_mapping,
 };
 use hssk_schema::schema::{
     ExampleVal, ExportSource, FieldDefault, FieldGroup, FieldKind, FieldMeta, FieldSection,
@@ -1070,6 +1070,349 @@ fn template_and_failed_rows_xml_verify_arial_unlocked_no_zebra_no_comments_and_s
         String::from_utf8(failed_entries["xl/worksheets/sheet1.xml"].clone()).unwrap();
     assert!(!failed_sheet1.contains("MOD(ROW(),2)"));
     assert!(!failed_sheet1.to_ascii_uppercase().contains("F4F7FA"));
+}
+
+#[test]
+fn search_spec_allow_create_patient_defaults_false_and_parses_true() {
+    assert!(!SearchSpec::default().allow_create_patient);
+
+    // Backwards compatibility when allow_create_patient is omitted under deny_unknown_fields
+    let base_cfg = parse_mapping_str(TEST_BASE_MAPPING_YAML, "base").unwrap();
+    assert!(!base_cfg.search.allow_create_patient);
+
+    let with_create = TEST_BASE_MAPPING_YAML.replace(
+        "  multi_match: skip",
+        "  multi_match: skip\n  allow_create_patient: true",
+    );
+    let parsed = parse_mapping_str(&with_create, "with_create").unwrap();
+    assert!(parsed.search.allow_create_patient);
+}
+
+#[test]
+fn row_result_identifier_falls_back_to_citizen_identification() {
+    let mut values = BTreeMap::new();
+    values.insert("citizenIdentification".to_string(), json!("001099000111"));
+    let fallback_only = RowResult {
+        row_index: 2,
+        raw: IndexMap::new(),
+        values,
+        errors: Vec::new(),
+        warnings: Vec::new(),
+    };
+    assert_eq!(fallback_only.identifier().as_deref(), Some("001099000111"));
+
+    let mut both_values = BTreeMap::new();
+    both_values.insert("medicalIdentifierCode".to_string(), json!("027148003240"));
+    both_values.insert("citizenIdentification".to_string(), json!("001099000111"));
+    let prefers_med_id = RowResult {
+        row_index: 3,
+        raw: IndexMap::new(),
+        values: both_values,
+        errors: Vec::new(),
+        warnings: Vec::new(),
+    };
+    assert_eq!(prefers_med_id.identifier().as_deref(), Some("027148003240"));
+}
+
+#[test]
+fn compute_bmi_skips_zero_weight_or_height() {
+    let schema = TestRecordSchema;
+    let mapping = parse_mapping_for_schema(TEST_BASE_MAPPING_YAML, None, &schema, "bmi").unwrap();
+
+    let mut zero_weight = IndexMap::new();
+    zero_weight.insert(
+        "Mã định danh".to_string(),
+        CellValue::String("027148003240".into()),
+    );
+    zero_weight.insert(
+        "Ngày khám".to_string(),
+        CellValue::String("17/06/2026".into()),
+    );
+    zero_weight.insert(
+        "Giờ kết thúc".to_string(),
+        CellValue::String("17/06/2026 08:30:00".into()),
+    );
+    zero_weight.insert("Cân nặng".to_string(), CellValue::Int(0));
+    zero_weight.insert("Chiều cao".to_string(), CellValue::Int(165));
+
+    let res_w0 = coerce_cells(&zero_weight, 2, &mapping, &schema);
+    assert!(res_w0.ok(), "unexpected errors: {:?}", res_w0.errors);
+    assert!(
+        !res_w0.values.contains_key("bmi"),
+        "zero weight must not produce bmi, got: {:?}",
+        res_w0.values.get("bmi")
+    );
+
+    let mut zero_height = zero_weight;
+    zero_height.insert("Cân nặng".to_string(), CellValue::Int(60));
+    zero_height.insert("Chiều cao".to_string(), CellValue::Int(0));
+
+    let res_h0 = coerce_cells(&zero_height, 3, &mapping, &schema);
+    assert!(res_h0.ok(), "unexpected errors: {:?}", res_h0.errors);
+    assert!(
+        !res_h0.values.contains_key("bmi"),
+        "zero height must not produce bmi, got: {:?}",
+        res_h0.values.get("bmi")
+    );
+}
+
+#[test]
+fn template_reason_code_str_vs_int_and_datetime_formats() {
+    #[derive(Clone, Copy)]
+    struct ReasonAndDateSchema {
+        reason_kind: FieldKind,
+        fields: [FieldMeta; 5],
+    }
+
+    impl ReasonAndDateSchema {
+        fn new(reason_kind: FieldKind) -> Self {
+            let fields = [
+                FieldMeta {
+                    id: "identifier.citizenIdentification",
+                    api_path: "citizenIdentification",
+                    section: FieldSection::Identifier,
+                    group: FieldGroup::PatientId,
+                    kind: FieldKind::String,
+                    default_value: FieldDefault::None,
+                    is_desc: false,
+                    is_money: false,
+                    soft_range: None,
+                    export_source: ExportSource::ListSummary,
+                    label_vi: "CCCD",
+                    label_en: "CCCD",
+                    hint_vi: "",
+                    range_label_vi: "",
+                    examples: [ExampleVal::str("001099000111"), ExampleVal::EMPTY],
+                },
+                FieldMeta {
+                    id: "patient.fullname",
+                    api_path: "fullname",
+                    section: FieldSection::PatientDetail,
+                    group: FieldGroup::PatientId,
+                    kind: FieldKind::String,
+                    default_value: FieldDefault::None,
+                    is_desc: false,
+                    is_money: false,
+                    soft_range: None,
+                    export_source: ExportSource::ListSummary,
+                    label_vi: "Họ tên",
+                    label_en: "Full name",
+                    hint_vi: "",
+                    range_label_vi: "",
+                    examples: [ExampleVal::str("Nguyễn Văn An"), ExampleVal::EMPTY],
+                },
+                FieldMeta {
+                    id: "recordInfo.reasonCode",
+                    api_path: "reasonCode",
+                    section: FieldSection::RecordInfo,
+                    group: FieldGroup::LabAndImaging,
+                    kind: reason_kind,
+                    default_value: FieldDefault::Fixed("K1"),
+                    is_desc: false,
+                    is_money: false,
+                    soft_range: None,
+                    export_source: ExportSource::RequiresDetailFetch,
+                    label_vi: "Lý do khám",
+                    label_en: "Reason code",
+                    hint_vi: "",
+                    range_label_vi: "",
+                    examples: [ExampleVal::str("K1"), ExampleVal::EMPTY],
+                },
+                FieldMeta {
+                    id: "recordInfo.examinationDate",
+                    api_path: "examinationDate",
+                    section: FieldSection::RecordInfo,
+                    group: FieldGroup::VisitInfo,
+                    kind: FieldKind::Date,
+                    default_value: FieldDefault::None,
+                    is_desc: false,
+                    is_money: false,
+                    soft_range: None,
+                    export_source: ExportSource::ListSummary,
+                    label_vi: "Ngày khám",
+                    label_en: "Exam date",
+                    hint_vi: "",
+                    range_label_vi: "",
+                    examples: [
+                        ExampleVal::datetime(2026, 6, 17, 0, 0, 0),
+                        ExampleVal::EMPTY,
+                    ],
+                },
+                FieldMeta {
+                    id: "recordInfo.finishExaminationDate",
+                    api_path: "finishExaminationDate",
+                    section: FieldSection::RecordInfo,
+                    group: FieldGroup::VisitInfo,
+                    kind: FieldKind::Date,
+                    default_value: FieldDefault::None,
+                    is_desc: false,
+                    is_money: false,
+                    soft_range: None,
+                    export_source: ExportSource::RequiresDetailFetch,
+                    label_vi: "Giờ kết thúc",
+                    label_en: "Finish date",
+                    hint_vi: "",
+                    range_label_vi: "",
+                    examples: [
+                        ExampleVal::datetime(2026, 6, 17, 8, 30, 0),
+                        ExampleVal::EMPTY,
+                    ],
+                },
+            ];
+            Self {
+                reason_kind,
+                fields,
+            }
+        }
+    }
+
+    impl RecordSchema for ReasonAndDateSchema {
+        fn module_id(&self) -> &'static str {
+            if self.reason_kind == FieldKind::String {
+                "reason-str"
+            } else {
+                "reason-int"
+            }
+        }
+
+        fn fields(&self) -> &'static [FieldMeta] {
+            Box::leak(Box::new(self.fields))
+        }
+
+        fn record_info_targets(&self) -> HashSet<&'static str> {
+            record_info_targets_from_fields(self.fields())
+        }
+
+        fn patient_detail_targets(&self) -> HashSet<&'static str> {
+            patient_detail_targets_from_fields(self.fields())
+        }
+
+        fn field_by_id(&self, id: &str) -> Option<&'static FieldMeta> {
+            field_by_id_from_fields(self.fields(), id)
+        }
+
+        fn validate_payload(&self, payload: &Value) -> Result<(), HsskError> {
+            validate_payload_against_schema(self, payload)
+        }
+    }
+
+    let dir = tempdir().unwrap();
+
+    // 1. reasonCode as ColumnType::Str + date-only examinationDate + datetime finishExaminationDate
+    let str_yaml = r#"
+header_row: 1
+identifier:
+  column: "CCCD"
+columns:
+  "CCCD": { target: citizenIdentification, type: str, required: true }
+  "Họ tên": { target: fullname, type: str, required: true }
+  "Lý do khám": { target: reasonCode, type: str }
+  "Ngày khám": { target: examinationDate, type: datetime, out_format: "%d/%m/%Y", required: true }
+  "Giờ kết thúc": { target: finishExaminationDate, type: datetime, out_format: "%d/%m/%Y %H:%M:%S", required: true }
+"#;
+    let str_schema = ReasonAndDateSchema::new(FieldKind::String);
+    let str_mapping = parse_mapping_for_schema(str_yaml, None, &str_schema, "str").unwrap();
+    let str_path = dir.path().join("reason_str.xlsx");
+    make_template(
+        &str_schema,
+        &str_mapping,
+        TemplateMode::Create,
+        &str_path,
+        false,
+        false,
+    )
+    .unwrap();
+
+    let mut wb_str = open_workbook_auto(&str_path).unwrap();
+    let range_str = wb_str.worksheet_range("Dữ liệu").unwrap();
+    let mut rows_str = range_str.rows();
+    let _banners = rows_str.next().unwrap();
+    let headers_str: Vec<String> = rows_str
+        .next()
+        .unwrap()
+        .iter()
+        .map(|c| c.to_string())
+        .collect();
+    let hints_str: Vec<String> = rows_str
+        .next()
+        .unwrap()
+        .iter()
+        .map(|c| c.to_string())
+        .collect();
+    let reason_idx = headers_str
+        .iter()
+        .position(|h| h == "Lý do khám")
+        .expect("reasonCode header");
+    assert_eq!(hints_str[reason_idx], "Mặc định:\nK1");
+
+    let str_entries = read_xlsx_entries(&str_path);
+    let str_sheet1 = String::from_utf8(str_entries["xl/worksheets/sheet1.xml"].clone()).unwrap();
+    assert!(
+        !str_sheet1.contains("type=\"whole\""),
+        "ColumnType::Str reasonCode must not emit whole-number dataValidation: {str_sheet1}"
+    );
+    // name_col_letter fallback uses mapped `fullname` column (B) in required CF formula
+    assert!(
+        str_sheet1.contains("$B4"),
+        "expected mapped fullname fallback column $B4 in sheet1 CF formulas: {str_sheet1}"
+    );
+
+    let str_styles = String::from_utf8(str_entries["xl/styles.xml"].clone()).unwrap();
+    assert!(
+        str_styles.contains("formatCode=\"dd/mm/yyyy\""),
+        "date-only out_format must emit dd/mm/yyyy numFmt: {str_styles}"
+    );
+    assert!(
+        str_styles.contains("formatCode=\"dd/mm/yyyy hh:mm\""),
+        "datetime out_format must emit dd/mm/yyyy hh:mm numFmt: {str_styles}"
+    );
+
+    // 2. reasonCode as ColumnType::Int with Integer field
+    let int_yaml = str_yaml.replace(
+        "\"Lý do khám\": { target: reasonCode, type: str }",
+        "\"Lý do khám\": { target: reasonCode, type: int }",
+    );
+    let int_schema = ReasonAndDateSchema::new(FieldKind::Integer);
+    let int_mapping = parse_mapping_for_schema(&int_yaml, None, &int_schema, "int").unwrap();
+    let int_path = dir.path().join("reason_int.xlsx");
+    make_template(
+        &int_schema,
+        &int_mapping,
+        TemplateMode::Create,
+        &int_path,
+        false,
+        false,
+    )
+    .unwrap();
+
+    let mut wb_int = open_workbook_auto(&int_path).unwrap();
+    let range_int = wb_int.worksheet_range("Dữ liệu").unwrap();
+    let mut rows_int = range_int.rows();
+    let _banners = rows_int.next().unwrap();
+    let headers_int: Vec<String> = rows_int
+        .next()
+        .unwrap()
+        .iter()
+        .map(|c| c.to_string())
+        .collect();
+    let hints_int: Vec<String> = rows_int
+        .next()
+        .unwrap()
+        .iter()
+        .map(|c| c.to_string())
+        .collect();
+    let reason_int_idx = headers_int
+        .iter()
+        .position(|h| h == "Lý do khám")
+        .expect("reasonCode header");
+    assert_eq!(hints_int[reason_int_idx], "Số nguyên ≥ 0\nMặc định: K1");
+
+    let int_entries = read_xlsx_entries(&int_path);
+    let int_sheet1 = String::from_utf8(int_entries["xl/worksheets/sheet1.xml"].clone()).unwrap();
+    assert!(
+        int_sheet1.contains("type=\"whole\""),
+        "ColumnType::Int reasonCode must emit whole-number dataValidation: {int_sheet1}"
+    );
 }
 
 // ── Minimal pure-Rust ZIP + RFC 1951 DEFLATE reader for OOXML assertions ────

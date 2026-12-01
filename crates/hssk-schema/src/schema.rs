@@ -28,6 +28,7 @@ pub enum FieldGroup {
     VisitInfo,
     Vitals,
     OrganSystems,
+    LabAndImaging,
     Diagnosis,
     Costs,
 }

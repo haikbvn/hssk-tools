@@ -174,6 +174,8 @@ pub struct SearchSpec {
     pub size: i64,
     #[serde(default)]
     pub multi_match: MultiMatchPolicy,
+    #[serde(default)]
+    pub allow_create_patient: bool,
 }
 
 impl Default for SearchSpec {
@@ -183,6 +185,7 @@ impl Default for SearchSpec {
             page: default_page(),
             size: default_size(),
             multi_match: MultiMatchPolicy::Skip,
+            allow_create_patient: false,
         }
     }
 }

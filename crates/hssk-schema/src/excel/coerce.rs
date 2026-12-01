@@ -42,6 +42,7 @@ impl RowResult {
     pub fn identifier(&self) -> Option<String> {
         self.values
             .get("medicalIdentifierCode")
+            .or_else(|| self.values.get("citizenIdentification"))
             .and_then(value_as_display_str)
     }
 
@@ -530,7 +531,7 @@ fn compute_bmi(mapping: &MappingConfig, result: &mut RowResult) {
         return;
     };
     let height_m = height_cm / 100.0;
-    if height_m <= 0.0 {
+    if weight_kg <= 0.0 || height_m <= 0.0 {
         return;
     }
     let raw_bmi = weight_kg / (height_m * height_m);

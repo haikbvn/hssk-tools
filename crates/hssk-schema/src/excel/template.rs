@@ -208,7 +208,11 @@ fn number_format_for(col_def: &TemplateColumn<'_>, id_col: &str) -> Option<&'sta
             if header == id_col || matches!(spec.col_type, ColumnType::Str | ColumnType::List) {
                 Some(style::FMT_TEXT)
             } else if spec.col_type == ColumnType::Datetime {
-                Some(style::FMT_DATETIME)
+                if spec.out_format.contains("%H") {
+                    Some(style::FMT_DATETIME)
+                } else {
+                    Some(style::FMT_DATE)
+                }
             } else if spec.col_type == ColumnType::Int {
                 Some(style::FMT_INT)
             } else if matches!(spec.col_type, ColumnType::Float | ColumnType::StrNum) {
@@ -345,7 +349,10 @@ fn short_unit_from_hint(hint_vi: &str) -> Option<&'static str> {
     }
 }
 
-fn is_code_int_field(field: Option<&FieldMeta>, target: &str) -> bool {
+fn is_code_int_field(field: Option<&FieldMeta>, target: &str, col_type: ColumnType) -> bool {
+    if col_type != ColumnType::Int {
+        return false;
+    }
     const LEGACY_CODE_INT_TARGETS: &[&str] = &[
         "typeOfExamination",
         "reasonCode",
@@ -353,7 +360,7 @@ fn is_code_int_field(field: Option<&FieldMeta>, target: &str) -> bool {
         "dischargeStatusId",
     ];
     if LEGACY_CODE_INT_TARGETS.contains(&target) {
-        return true;
+        return field.is_none_or(|f| f.kind == FieldKind::Integer);
     }
     matches!(
         field,
@@ -396,7 +403,7 @@ fn mapped_inline_hint(
     if field_meta.is_some_and(|f| f.is_desc) {
         return format!("Để trống =\n{normal_text}");
     }
-    if is_code_int_field(field_meta, target) {
+    if is_code_int_field(field_meta, target, spec.col_type) {
         if let Some(FieldDefault::Fixed(d)) = field_meta.map(|f| f.default_value) {
             return format!("Số nguyên ≥ 0\nMặc định: {d}");
         }
@@ -534,7 +541,9 @@ fn add_validations_and_cf(
                 let target = spec.target.as_str();
                 let field_meta = find_field(schema, target);
 
-                if is_code_int_field(field_meta, target) || target == "medicalRecordId" {
+                if is_code_int_field(field_meta, target, spec.col_type)
+                    || target == "medicalRecordId"
+                {
                     Some(
                         DataValidation::new()
                             .allow_whole_number(DataValidationRule::GreaterThanOrEqualTo(0))
@@ -1176,6 +1185,14 @@ fn build_workbook(
                 ColSource::Extra(extra) if extra.kind == ExtraColumnKind::FullName
             )
         })
+        .or_else(|| {
+            cols.iter().position(|c| {
+                matches!(
+                    c.source,
+                    ColSource::Mapped { spec, .. } if spec.target == "fullname"
+                )
+            })
+        })
         .map(|idx| col_to_excel_letter(idx as u16));
 
     let stt_col_idx = cols
@@ -1405,4 +1422,124 @@ pub fn make_template(
     })?;
 
     Ok(out_path.to_path_buf())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema::{ExportSource, FieldGroup, FieldSection};
+
+    fn dummy_field(
+        api_path: &'static str,
+        kind: FieldKind,
+        default_value: FieldDefault,
+    ) -> FieldMeta {
+        FieldMeta {
+            id: api_path,
+            api_path,
+            section: FieldSection::RecordInfo,
+            group: FieldGroup::VisitInfo,
+            kind,
+            default_value,
+            is_desc: false,
+            is_money: false,
+            soft_range: None,
+            export_source: ExportSource::RequiresDetailFetch,
+            label_vi: api_path,
+            label_en: api_path,
+            hint_vi: "",
+            range_label_vi: "",
+            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+        }
+    }
+
+    #[test]
+    fn is_code_int_field_respects_col_type_and_field_kind() {
+        let str_reason = dummy_field("reasonCode", FieldKind::String, FieldDefault::Fixed("100"));
+        let int_reason = dummy_field("reasonCode", FieldKind::Integer, FieldDefault::Fixed("100"));
+        let int_schema_code =
+            dummy_field("healthType", FieldKind::Integer, FieldDefault::Fixed("1"));
+
+        // reasonCode with ColumnType::Str must never be treated as integer code
+        assert!(!is_code_int_field(
+            Some(&str_reason),
+            "reasonCode",
+            ColumnType::Str
+        ));
+        assert!(!is_code_int_field(None, "reasonCode", ColumnType::Str));
+        assert!(!is_code_int_field(
+            Some(&int_reason),
+            "reasonCode",
+            ColumnType::Str
+        ));
+
+        // Legacy target with ColumnType::Int is true for None or FieldKind::Integer, false for FieldKind::String
+        assert!(is_code_int_field(None, "reasonCode", ColumnType::Int));
+        assert!(is_code_int_field(
+            Some(&int_reason),
+            "reasonCode",
+            ColumnType::Int
+        ));
+        assert!(!is_code_int_field(
+            Some(&str_reason),
+            "reasonCode",
+            ColumnType::Int
+        ));
+
+        // Non-legacy schema Integer code field with non-None default
+        assert!(is_code_int_field(
+            Some(&int_schema_code),
+            "healthType",
+            ColumnType::Int
+        ));
+        assert!(!is_code_int_field(
+            Some(&int_schema_code),
+            "healthType",
+            ColumnType::Str
+        ));
+    }
+
+    #[test]
+    fn number_format_for_distinguishes_date_only_from_datetime() {
+        let date_only_spec = ColumnSpec {
+            target: "examinationDate".to_string(),
+            col_type: ColumnType::Datetime,
+            required: true,
+            out_format: "%d/%m/%Y".to_string(),
+            default_time: None,
+        };
+        let datetime_spec = ColumnSpec {
+            target: "finishExaminationDate".to_string(),
+            col_type: ColumnType::Datetime,
+            required: true,
+            out_format: "%d/%m/%Y %H:%M:%S".to_string(),
+            default_time: None,
+        };
+
+        let date_col = TemplateColumn {
+            header: "Ngày khám",
+            section: TemplateSection::ClinicalExam,
+            source: ColSource::Mapped {
+                header: "Ngày khám",
+                spec: &date_only_spec,
+            },
+        };
+        let dt_col = TemplateColumn {
+            header: "Giờ kết thúc",
+            section: TemplateSection::ClinicalExam,
+            source: ColSource::Mapped {
+                header: "Giờ kết thúc",
+                spec: &datetime_spec,
+            },
+        };
+
+        assert_eq!(
+            number_format_for(&date_col, "Mã định danh"),
+            Some(style::FMT_DATE)
+        );
+        assert_eq!(
+            number_format_for(&dt_col, "Mã định danh"),
+            Some(style::FMT_DATETIME)
+        );
+    }
 }
