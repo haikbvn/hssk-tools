@@ -9,16 +9,20 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use hssk_app::{
-    AutofillService, BatchMode, DEFAULT_MODULE_ID, ExportPresetService, FacilityReadiness,
-    FacilitySource, HistoryService, MappingProfileService, MappingSource, ModuleRegistry,
+    AutofillService, BatchMode, BatchOperation, BatchRunRequest, BatchService, Callbacks,
+    ClinicalModule, DEFAULT_MODULE_ID, ExecutionMode, ExportPresetService, FacilityReadiness,
+    FacilitySource, HistoryService, MappingConfig, MappingProfileService, MappingSource,
+    MedicalHistoryModule, ModuleCapabilities, ModuleRegistry, NavGroup, RecordSchema,
     SessionService, TemplateMode, ValidationService, default_autofilled_output_path, make_template,
     read_rows,
 };
+use hssk_platform::api::client::ApiClient;
 use hssk_platform::auth::{Credentials, InMemorySecretStore, OtpCode, ProfileOutcome};
 use hssk_platform::config::Settings;
 use hssk_platform::errors::{HsskError, MappingResolveError, StorageError};
 use hssk_platform::events::{Language, MessageCode, Msg};
 use hssk_platform::storage::{RunFilter, RunRecord, SqliteStore, StateStore};
+use tokio_util::sync::CancellationToken;
 
 fn write_autofill_xlsx(path: &Path, rows: &[(&str, &str, Option<i64>, Option<&str>)]) {
     let mut wb = rust_xlsxwriter::Workbook::new();
@@ -762,4 +766,123 @@ async fn session_service_two_step_login_restore_facility_check_and_logout() {
     let after_logout = session_svc.restore_session();
     assert!(!after_logout.has_valid_token(60));
     assert!(after_logout.profile.is_none());
+}
+
+struct CreateOnlyStubModule;
+
+impl ClinicalModule for CreateOnlyStubModule {
+    fn id(&self) -> &'static str {
+        "create-only-stub"
+    }
+
+    fn nav_group(&self) -> NavGroup {
+        NavGroup::ClinicalWorkflow
+    }
+
+    fn display_name(&self, _lang: Language) -> &'static str {
+        "Create Only Stub"
+    }
+
+    fn description(&self, _lang: Language) -> &'static str {
+        "Create-only test stub"
+    }
+
+    fn capabilities(&self) -> ModuleCapabilities {
+        ModuleCapabilities {
+            supports_create: true,
+            supports_update: false,
+            supports_delete: false,
+            supports_export: false,
+            supports_autofill: false,
+        }
+    }
+
+    fn schema(&self) -> &dyn RecordSchema {
+        MedicalHistoryModule.schema()
+    }
+
+    fn default_mapping_yaml(&self) -> &'static str {
+        MedicalHistoryModule.default_mapping_yaml()
+    }
+
+    fn default_update_overlay_yaml(&self) -> &'static str {
+        MedicalHistoryModule.default_update_overlay_yaml()
+    }
+
+    fn make_batch_op(
+        &self,
+        mode: BatchMode,
+        mapping: MappingConfig,
+    ) -> Result<Box<dyn BatchOperation>, HsskError> {
+        MedicalHistoryModule.make_batch_op(mode, mapping)
+    }
+}
+
+#[tokio::test]
+async fn batch_service_rejects_unsupported_update_and_delete_for_create_only_module() {
+    let dir = tempdir().unwrap();
+    let settings = Settings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+    let store = Arc::new(SqliteStore::open_in_memory().unwrap());
+
+    let mut registry = ModuleRegistry::new();
+    registry.register(Arc::new(CreateOnlyStubModule));
+
+    let service = BatchService::with_store(settings.clone(), registry, store).with_mapping_service(
+        MappingProfileService::new(settings.clone()).with_workspace_config_dir(None),
+    );
+
+    // Create template succeeds
+    let create_tpl = dir.path().join("create_stub.xlsx");
+    service
+        .generate_template(
+            "create-only-stub",
+            TemplateMode::Create,
+            &create_tpl,
+            None,
+            false,
+            false,
+        )
+        .unwrap();
+    assert!(create_tpl.is_file());
+
+    // Update & Delete templates fail with HsskError::Config
+    for mode in [TemplateMode::Update, TemplateMode::Delete] {
+        let out = dir.path().join(format!("unsupported_{mode:?}.xlsx"));
+        let err = service
+            .generate_template("create-only-stub", mode, &out, None, false, false)
+            .unwrap_err();
+        assert!(
+            matches!(err, HsskError::Config(ref msg) if msg.contains("create-only-stub")),
+            "expected HsskError::Config for {mode:?}, got {err:?}"
+        );
+    }
+
+    // Update & Delete batch runs fail with HsskError::Config
+    let mut client =
+        ApiClient::new("test-token", settings, CancellationToken::new(), None).unwrap();
+    for batch_mode in [BatchMode::Update, BatchMode::Delete] {
+        let req = BatchRunRequest {
+            module_id: "create-only-stub".to_string(),
+            batch_mode,
+            input_path: create_tpl.clone(),
+            explicit_mapping: None,
+            execution_mode: ExecutionMode::DryRun,
+            limit: None,
+            delay_override: None,
+            retry_pending: false,
+            reset_ledger: false,
+            token: None,
+            token_exp_unix: None,
+            profile: None,
+            cancel: CancellationToken::new(),
+        };
+        let err = service
+            .run_batch_with_transport(req, &mut client, Callbacks::default())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, HsskError::Config(ref msg) if msg.contains("create-only-stub")),
+            "expected HsskError::Config for {batch_mode:?}, got {err:?}"
+        );
+    }
 }

@@ -612,6 +612,8 @@ impl ModuleConfigPanel {
         let border = theme.border;
         let has_mapping_error = self.mapping_error.is_some();
         let expanded = should_show_yaml_section(self.yaml_expanded, has_mapping_error);
+        let caps = self.module.capabilities();
+        let supports_overlay = caps.supports_update || caps.supports_delete;
         let toggle_label = tr(
             lang,
             if expanded {
@@ -688,17 +690,19 @@ impl ModuleConfigPanel {
                                             this.open_mapping_file(cx);
                                         })),
                                 )
-                                .child(
-                                    Button::new("cfg-open-update-mapping")
-                                        .secondary()
-                                        .compact()
-                                        .small()
-                                        .icon(IconName::FileText)
-                                        .label(tr(lang, TextKey::BtnOpenUpdateMapping))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.open_update_mapping_file(cx);
-                                        })),
-                                )
+                                .when(supports_overlay, |flex| {
+                                    flex.child(
+                                        Button::new("cfg-open-update-mapping")
+                                            .secondary()
+                                            .compact()
+                                            .small()
+                                            .icon(IconName::FileText)
+                                            .label(tr(lang, TextKey::BtnOpenUpdateMapping))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.open_update_mapping_file(cx);
+                                            })),
+                                    )
+                                })
                                 .child(
                                     Button::new("cfg-reload-mapping")
                                         .secondary()

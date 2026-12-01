@@ -5,10 +5,11 @@ use std::time::Duration;
 use gpui_kit::{Context, EventEmitter};
 use hssk_app::{
     AutofillSummary, BatchMode, BatchRunRequest, Callbacks, ClinicalModule, DEFAULT_MODULE_ID,
-    ExecutionMode, RowResult, RunOutcome, ValidationReport, ValidationService,
+    ExecutionMode, ModuleCapabilities, RowResult, RunOutcome, ValidationReport, ValidationService,
 };
 use hssk_platform::auth::ProfileData;
 use hssk_platform::events::{LogEvent, RowStatus};
+use hssk_platform::ui_settings::RunMode;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
@@ -124,6 +125,16 @@ impl ContextSafetyState {
     }
 }
 
+/// Clamp `mode` to the capabilities declared by a clinical module, falling back to `Create`.
+fn clamp_batch_mode(mode: BatchMode, caps: ModuleCapabilities) -> BatchMode {
+    let supported = match mode {
+        BatchMode::Create => caps.supports_create,
+        BatchMode::Update => caps.supports_update,
+        BatchMode::Delete => caps.supports_delete,
+    };
+    if supported { mode } else { BatchMode::Create }
+}
+
 /// GPUI entity controller driving workbook validation, offline `Mã hồ sơ` autofill,
 /// and throttled batch execution via `hssk-app`.
 pub struct BatchJobController {
@@ -160,16 +171,19 @@ impl BatchJobController {
             .ui_settings
             .lock()
             .map(|u| {
-                let bm = match u.mode {
-                    hssk_platform::ui_settings::RunMode::Create => BatchMode::Create,
-                    hssk_platform::ui_settings::RunMode::Update => BatchMode::Update,
-                    hssk_platform::ui_settings::RunMode::Delete => BatchMode::Delete,
+                let raw_bm = match u.mode {
+                    RunMode::Create => BatchMode::Create,
+                    RunMode::Update => BatchMode::Update,
+                    RunMode::Delete => BatchMode::Delete,
                 };
-                let mid = if services.registry.get(&u.last_module_id).is_some() {
-                    u.last_module_id.clone()
-                } else {
-                    DEFAULT_MODULE_ID.to_string()
+                let (mid, caps) = match services.registry.get(&u.last_module_id) {
+                    Some(module) => (u.last_module_id.clone(), module.capabilities()),
+                    None => (
+                        DEFAULT_MODULE_ID.to_string(),
+                        services.registry.default_module().capabilities(),
+                    ),
                 };
+                let bm = clamp_batch_mode(raw_bm, caps);
                 (
                     mid,
                     bm,
@@ -229,13 +243,19 @@ impl BatchJobController {
         if self.is_busy() || self.module_id == module_id {
             return;
         }
-        if self.services.registry.get(&module_id).is_some() {
+        if let Some(module) = self.services.registry.get(&module_id) {
             self.module_id = module_id.clone();
+            let clamped = clamp_batch_mode(self.batch_mode, module.capabilities());
+            let was_clamped = clamped != self.batch_mode;
+            self.batch_mode = clamped;
             self.safety.reset_for_context_change();
             self.last_outcome = None;
             self.last_autofill = None;
             if let Ok(mut ui) = self.services.ui_settings.lock() {
                 ui.last_module_id = module_id;
+                if was_clamped {
+                    ui.mode = RunMode::Create;
+                }
             }
             self.services.save_ui_settings();
             cx.notify();
@@ -247,6 +267,7 @@ impl BatchJobController {
     }
 
     pub fn set_batch_mode(&mut self, mode: BatchMode, cx: &mut Context<Self>) {
+        let mode = clamp_batch_mode(mode, self.active_module().capabilities());
         if self.is_busy() || self.batch_mode == mode {
             return;
         }
@@ -721,5 +742,48 @@ mod tests {
         assert!(!state.last_dry_run_passed);
         assert!(!state.has_pending_verify);
         assert_eq!(state.validation_epoch, 1);
+    }
+
+    #[test]
+    fn clamp_batch_mode_respects_module_capabilities() {
+        let create_only = ModuleCapabilities {
+            supports_create: true,
+            supports_update: false,
+            supports_delete: false,
+            supports_export: false,
+            supports_autofill: false,
+        };
+        assert_eq!(
+            clamp_batch_mode(BatchMode::Create, create_only),
+            BatchMode::Create
+        );
+        assert_eq!(
+            clamp_batch_mode(BatchMode::Update, create_only),
+            BatchMode::Create
+        );
+        assert_eq!(
+            clamp_batch_mode(BatchMode::Delete, create_only),
+            BatchMode::Create
+        );
+
+        let full_crud = ModuleCapabilities {
+            supports_create: true,
+            supports_update: true,
+            supports_delete: true,
+            supports_export: false,
+            supports_autofill: true,
+        };
+        assert_eq!(
+            clamp_batch_mode(BatchMode::Create, full_crud),
+            BatchMode::Create
+        );
+        assert_eq!(
+            clamp_batch_mode(BatchMode::Update, full_crud),
+            BatchMode::Update
+        );
+        assert_eq!(
+            clamp_batch_mode(BatchMode::Delete, full_crud),
+            BatchMode::Delete
+        );
     }
 }

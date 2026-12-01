@@ -53,6 +53,24 @@ pub fn record_field_label(key: &str, lang: Language) -> String {
         (Language::En, "treatmentResultId") => Some("Examination result code"),
         (Language::Vi, "dischargeStatusId") => Some("Mã tình trạng ra viện"),
         (Language::En, "dischargeStatusId") => Some("Discharge status code"),
+        (Language::Vi, "examinationHour") => Some("Giờ khám mặc định"),
+        (Language::En, "examinationHour") => Some("Default examination time"),
+        (Language::Vi, "healthType") => Some("Phân loại sức khoẻ mặc định"),
+        (Language::En, "healthType") => Some("Default health classification"),
+        (Language::Vi, "physicalType") => Some("Phân loại thể lực mặc định"),
+        (Language::En, "physicalType") => Some("Default physical classification"),
+        (Language::Vi, "preliminaryDiagnosis") => Some("Chẩn đoán sơ bộ mặc định"),
+        (Language::En, "preliminaryDiagnosis") => Some("Default preliminary diagnosis"),
+        (Language::Vi, "concludesDisease") => Some("Kết luận bệnh mặc định"),
+        (Language::En, "concludesDisease") => Some("Default disease conclusion"),
+        (Language::Vi, "conclusionDiseaseRisk") => Some("Kết luận nguy cơ mặc định"),
+        (Language::En, "conclusionDiseaseRisk") => Some("Default disease risk conclusion"),
+        (Language::Vi, "otherConclusionDesc") => Some("Kết luận khác mặc định"),
+        (Language::En, "otherConclusionDesc") => Some("Default other conclusion"),
+        (Language::Vi, "inspectionResults") => Some("Đề nghị / tái khám mặc định"),
+        (Language::En, "inspectionResults") => Some("Default follow-up recommendation"),
+        (Language::Vi, "diseases") => Some("Mã ICD-10 mặc định"),
+        (Language::En, "diseases") => Some("Default ICD-10 codes"),
         _ => None,
     };
     translated
@@ -930,5 +948,27 @@ mod tests {
             translate_status(RowStatus::PendingVerify, Language::En),
             "Needs verification"
         );
+    }
+
+    #[test]
+    fn record_field_label_translates_health_checkup_default_keys() {
+        let keys = [
+            "examinationHour",
+            "healthType",
+            "physicalType",
+            "preliminaryDiagnosis",
+            "concludesDisease",
+            "conclusionDiseaseRisk",
+            "otherConclusionDesc",
+            "inspectionResults",
+            "diseases",
+        ];
+        for key in keys {
+            for lang in [Language::Vi, Language::En] {
+                let label = record_field_label(key, lang);
+                assert_ne!(label, key, "missing translation for {key} ({lang:?})");
+                assert!(!label.trim().is_empty());
+            }
+        }
     }
 }

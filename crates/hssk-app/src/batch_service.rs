@@ -10,6 +10,7 @@ use zeroize::Zeroizing;
 use hssk_jobs::mode::ExecutionMode;
 use hssk_jobs::operation::BatchMode;
 use hssk_jobs::runner::{BatchRunner, Callbacks, RunOptions, RunOutcome};
+use hssk_modules::traits::ClinicalModule;
 use hssk_platform::api::client::ApiClient;
 use hssk_platform::api::transport::DynTransport;
 use hssk_platform::auth::{ProfileData, decode_exp, load_profile};
@@ -112,6 +113,7 @@ impl BatchService {
         protect: bool,
     ) -> Result<PathBuf, HsskError> {
         let module = self.registry.resolve(module_id)?;
+        ensure_template_mode_supported(&*module, mode)?;
         let mapping =
             self.mapping_service
                 .load_for_template_mode(&*module, mode, explicit_mapping)?;
@@ -197,6 +199,7 @@ impl BatchService {
         callbacks: Callbacks,
     ) -> Result<RunOutcome, HsskError> {
         let module = self.registry.resolve(&req.module_id)?;
+        ensure_batch_mode_supported(&*module, req.batch_mode)?;
         let mapping = self.mapping_service.load_for_mode(
             &*module,
             req.batch_mode,
@@ -235,4 +238,36 @@ impl BatchService {
         )
         .await
     }
+}
+
+fn ensure_batch_mode_supported(
+    module: &dyn ClinicalModule,
+    mode: BatchMode,
+) -> Result<(), HsskError> {
+    let caps = module.capabilities();
+    let supported = match mode {
+        BatchMode::Create => caps.supports_create,
+        BatchMode::Update => caps.supports_update,
+        BatchMode::Delete => caps.supports_delete,
+    };
+    if !supported {
+        return Err(HsskError::Config(format!(
+            "module '{}' does not support {} operations",
+            module.id(),
+            mode.as_kind_str()
+        )));
+    }
+    Ok(())
+}
+
+fn ensure_template_mode_supported(
+    module: &dyn ClinicalModule,
+    mode: TemplateMode,
+) -> Result<(), HsskError> {
+    let batch_mode = match mode {
+        TemplateMode::Create => BatchMode::Create,
+        TemplateMode::Update => BatchMode::Update,
+        TemplateMode::Delete => BatchMode::Delete,
+    };
+    ensure_batch_mode_supported(module, batch_mode)
 }
