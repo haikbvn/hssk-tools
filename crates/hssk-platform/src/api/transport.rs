@@ -20,5 +20,16 @@ pub trait ApiTransport: Send {
         self.post_json(path, &Value::Null).await
     }
 
+    /// Issue a `POST` with `multipart/form-data` UTF-8 text fields (e.g. `"dto"` JSON part).
+    async fn post_multipart_text(
+        &mut self,
+        _path: &str,
+        _fields: &[(&str, String)],
+    ) -> Result<Value, HsskError> {
+        Err(HsskError::Http(
+            "multipart/form-data POST is not supported by this transport".to_string(),
+        ))
+    }
+
     fn is_cancelled(&self) -> bool;
 }

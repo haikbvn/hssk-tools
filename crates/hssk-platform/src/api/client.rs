@@ -9,7 +9,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use reqwest::header::CONTENT_LENGTH;
+use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE};
 use reqwest::{Client, Method, Url};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -26,6 +26,50 @@ pub type LogCallback = Arc<dyn Fn(LogEvent) + Send + Sync>;
 
 fn is_retryable_status(status: u16) -> bool {
     matches!(status, 429 | 500 | 502 | 503 | 504)
+}
+
+enum RequestBody<'a> {
+    Empty,
+    Json(&'a Value),
+    MultipartText(&'a [(&'a str, String)]),
+}
+
+/// Encode UTF-8 text fields as an RFC 7578 `multipart/form-data` payload matching browser
+/// `FormData.append(name, string)` verbatim.
+fn encode_multipart_text(fields: &[(&str, String)]) -> (String, Vec<u8>) {
+    let boundary = loop {
+        let candidate = format!(
+            "----HsskFormBoundary{:016x}{:016x}",
+            rand::random::<u64>(),
+            rand::random::<u64>()
+        );
+        if !fields
+            .iter()
+            .any(|(name, value)| name.contains(&candidate) || value.contains(&candidate))
+        {
+            break candidate;
+        }
+    };
+
+    let mut bytes = Vec::new();
+    for (name, value) in fields {
+        let safe_name: String = name
+            .chars()
+            .filter(|c| !matches!(c, '\r' | '\n' | '"'))
+            .collect();
+        bytes.extend_from_slice(b"--");
+        bytes.extend_from_slice(boundary.as_bytes());
+        bytes.extend_from_slice(b"\r\nContent-Disposition: form-data; name=\"");
+        bytes.extend_from_slice(safe_name.as_bytes());
+        bytes.extend_from_slice(b"\"\r\n\r\n");
+        bytes.extend_from_slice(value.as_bytes());
+        bytes.extend_from_slice(b"\r\n");
+    }
+    bytes.extend_from_slice(b"--");
+    bytes.extend_from_slice(boundary.as_bytes());
+    bytes.extend_from_slice(b"--\r\n");
+
+    (format!("multipart/form-data; boundary={boundary}"), bytes)
 }
 
 /// Sequential, throttled HTTP client guarding the HSSK server from bursts.
@@ -97,23 +141,43 @@ impl ApiClient {
         path: &str,
         query: Option<&[(&str, String)]>,
     ) -> Result<Value, HsskError> {
-        self.request(Method::GET, path, query, None).await
+        self.request(Method::GET, path, query, RequestBody::Empty)
+            .await
     }
 
     /// Issue a sequential `POST` request. When `body` is `None`, no request body is sent
     /// (zero-byte `Content-Length: 0`, as required by the delete endpoint).
     pub async fn post(&mut self, path: &str, body: Option<&Value>) -> Result<Value, HsskError> {
-        self.request(Method::POST, path, None, body).await
+        let req_body = match body {
+            Some(v) => RequestBody::Json(v),
+            None => RequestBody::Empty,
+        };
+        self.request(Method::POST, path, None, req_body).await
+    }
+
+    /// Issue a sequential `POST` request with `multipart/form-data` UTF-8 text fields.
+    pub async fn post_multipart_text(
+        &mut self,
+        path: &str,
+        fields: &[(&str, String)],
+    ) -> Result<Value, HsskError> {
+        self.request(Method::POST, path, None, RequestBody::MultipartText(fields))
+            .await
     }
 
     /// Issue a sequential `PUT` request.
     pub async fn put(&mut self, path: &str, body: Option<&Value>) -> Result<Value, HsskError> {
-        self.request(Method::PUT, path, None, body).await
+        let req_body = match body {
+            Some(v) => RequestBody::Json(v),
+            None => RequestBody::Empty,
+        };
+        self.request(Method::PUT, path, None, req_body).await
     }
 
     /// Issue a sequential `DELETE` request.
     pub async fn delete(&mut self, path: &str) -> Result<Value, HsskError> {
-        self.request(Method::DELETE, path, None, None).await
+        self.request(Method::DELETE, path, None, RequestBody::Empty)
+            .await
     }
 
     async fn wait_interruptible(&self, delay_secs: f64) -> Result<(), HsskError> {
@@ -175,7 +239,7 @@ impl ApiClient {
         method: Method,
         path: &str,
         query: Option<&[(&str, String)]>,
-        body: Option<&Value>,
+        body: RequestBody<'_>,
     ) -> Result<Value, HsskError> {
         if self.consecutive_failures >= self.settings.circuit_breaker_threshold {
             return Err(HsskError::RateLimited(format!(
@@ -196,18 +260,36 @@ impl ApiClient {
                 .map_err(|e| HsskError::Http(format!("invalid URL {raw_url}: {e}")))?,
         };
 
+        // Pre-encode multipart payload once before the retry loop so retries reuse exact bytes.
+        let prepared_multipart = match body {
+            RequestBody::MultipartText(fields) => Some(encode_multipart_text(fields)),
+            RequestBody::Empty | RequestBody::Json(_) => None,
+        };
+
         let mut last_detail = String::new();
         for attempt in 0..=self.settings.max_retries {
             self.throttle().await?;
 
             let mut req = self.http.request(method.clone(), target_url.clone());
             req = req.bearer_auth(self.token.as_str());
-            if let Some(json_body) = body {
-                req = req.json(json_body);
-            } else if method == Method::POST || method == Method::PUT {
-                // `reqwest::Body::empty()` sets `is_end_stream() == true`, causing hyper H1 to omit
-                // `Content-Length: 0` on POST unless added explicitly (required by HSSK delete API).
-                req = req.header(CONTENT_LENGTH, "0");
+            match body {
+                RequestBody::Json(json_body) => {
+                    req = req.json(json_body);
+                }
+                RequestBody::MultipartText(_) => {
+                    if let Some((content_type, bytes)) = prepared_multipart.as_ref() {
+                        req = req
+                            .header(CONTENT_TYPE, content_type.as_str())
+                            .body(bytes.clone());
+                    }
+                }
+                RequestBody::Empty => {
+                    if method == Method::POST || method == Method::PUT {
+                        // `reqwest::Body::empty()` sets `is_end_stream() == true`, causing hyper H1 to omit
+                        // `Content-Length: 0` on POST unless added explicitly (required by HSSK delete API).
+                        req = req.header(CONTENT_LENGTH, "0");
+                    }
+                }
             }
 
             let resp = match req.send().await {
@@ -307,6 +389,14 @@ impl ApiTransport for ApiClient {
 
     async fn post_empty(&mut self, path: &str) -> Result<Value, HsskError> {
         self.post(path, None).await
+    }
+
+    async fn post_multipart_text(
+        &mut self,
+        path: &str,
+        fields: &[(&str, String)],
+    ) -> Result<Value, HsskError> {
+        self.post_multipart_text(path, fields).await
     }
 
     fn is_cancelled(&self) -> bool {

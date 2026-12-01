@@ -476,3 +476,157 @@ async fn dyn_transport_object_safe_methods_work_across_await() {
     cancel.cancel();
     assert!(ApiTransport::is_cancelled(&client));
 }
+
+#[tokio::test]
+async fn post_multipart_text_sends_rfc7578_utf8_and_preserves_json_content_type() {
+    let server = MockServer::start().await;
+    let dir = tempdir().unwrap();
+
+    Mock::given(method("POST"))
+        .and(path("/multipart"))
+        .and(header("authorization", "Bearer tok-mp"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"saved": true})))
+        .expect(2)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/json"))
+        .and(header("authorization", "Bearer tok-mp"))
+        .and(header("content-type", "application/json"))
+        .and(body_json(json!({"hello": "world"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"json": true})))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mut client = ApiClient::new(
+        "tok-mp",
+        make_settings(&server.uri(), dir.path()),
+        CancellationToken::new(),
+        None,
+    )
+    .unwrap();
+
+    let dto_json = r#"{"fullname":"Nguyễn Văn Ánh","note":"Khám sức khoẻ định kỳ"}"#.to_string();
+    let fields = [
+        ("dto", dto_json.clone()),
+        ("bad\r\n\"name", "giá trị".to_string()),
+    ];
+    let resp = client
+        .post_multipart_text("/multipart", &fields)
+        .await
+        .unwrap();
+    assert_eq!(resp, json!({"saved": true}));
+
+    // Also verify DynTransport dispatch and subsequent JSON request Content-Type.
+    let transport: DynTransport<'_> = &mut client;
+    let resp2 = transport
+        .post_multipart_text("/multipart", &[("dto", dto_json.clone())])
+        .await
+        .unwrap();
+    assert_eq!(resp2, json!({"saved": true}));
+
+    let json_resp = client
+        .post("/json", Some(&json!({"hello": "world"})))
+        .await
+        .unwrap();
+    assert_eq!(json_resp, json!({"json": true}));
+
+    let received = server.received_requests().await.unwrap();
+    let mp_req = &received[0];
+    let ct = mp_req
+        .headers
+        .get("content-type")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    let boundary = ct
+        .strip_prefix("multipart/form-data; boundary=")
+        .expect("expected multipart/form-data; boundary=...");
+    assert!(!boundary.is_empty());
+
+    let expected_body = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"dto\"\r\n\r\n{dto_json}\r\n\
+         --{boundary}\r\nContent-Disposition: form-data; name=\"badname\"\r\n\r\ngiá trị\r\n\
+         --{boundary}--\r\n"
+    );
+    let body_str = std::str::from_utf8(&mp_req.body).expect("multipart body must be valid UTF-8");
+    assert_eq!(body_str, expected_body);
+    assert!(
+        body_str.contains(&format!(
+            "Content-Disposition: form-data; name=\"dto\"\r\n\r\n{dto_json}\r\n"
+        )),
+        "body missing expected dto part with UTF-8 Vietnamese diacritics"
+    );
+}
+
+#[tokio::test]
+async fn post_multipart_text_retries_429_and_503_with_identical_payload() {
+    let server = MockServer::start().await;
+    let dir = tempdir().unwrap();
+
+    let seq = SeqResponder(Arc::new(Mutex::new(vec![
+        ResponseTemplate::new(429).insert_header("Retry-After", "0.01"),
+        ResponseTemplate::new(503),
+        ResponseTemplate::new(200).set_body_json(json!({"retried": true})),
+    ])));
+
+    Mock::given(method("POST"))
+        .and(path("/multipart-retry"))
+        .and(header("authorization", "Bearer tok-retry"))
+        .respond_with(seq)
+        .expect(3)
+        .mount(&server)
+        .await;
+
+    let mut s = make_settings(&server.uri(), dir.path());
+    s.max_retries = 2;
+    let mut client = ApiClient::new("tok-retry", s, CancellationToken::new(), None).unwrap();
+
+    let dto = r#"{"fullname":"Trần Thị Bích"}"#.to_string();
+    let resp = client
+        .post_multipart_text("/multipart-retry", &[("dto", dto.clone())])
+        .await
+        .unwrap();
+    assert_eq!(resp, json!({"retried": true}));
+
+    let received = server.received_requests().await.unwrap();
+    assert_eq!(received.len(), 3);
+    let first_ct = received[0].headers.get("content-type").unwrap();
+    let first_body = &received[0].body;
+    assert!(
+        first_ct
+            .to_str()
+            .unwrap()
+            .starts_with("multipart/form-data; boundary=")
+    );
+    for req in &received[1..] {
+        assert_eq!(req.headers.get("content-type").unwrap(), first_ct);
+        assert_eq!(&req.body, first_body);
+    }
+}
+
+#[tokio::test]
+async fn post_multipart_text_aborts_immediately_on_401() {
+    let server = MockServer::start().await;
+    let dir = tempdir().unwrap();
+
+    Mock::given(method("POST"))
+        .and(path("/multipart-auth"))
+        .respond_with(ResponseTemplate::new(401))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mut s = make_settings(&server.uri(), dir.path());
+    s.max_retries = 3;
+    let mut client = ApiClient::new("expired-tok", s, CancellationToken::new(), None).unwrap();
+
+    let err = client
+        .post_multipart_text("/multipart-auth", &[("dto", "{}".to_string())])
+        .await
+        .unwrap_err();
+    assert!(matches!(err, HsskError::AuthExpired(_)));
+    assert_eq!(client.consecutive_failures(), 0);
+}
