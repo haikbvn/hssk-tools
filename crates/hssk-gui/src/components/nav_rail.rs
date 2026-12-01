@@ -23,6 +23,7 @@ type NavSelectHandler = Rc<dyn Fn(NavTarget, &mut Window, &mut App) + 'static>;
 type HelpActionHandler = Rc<dyn Fn(NavHelpAction, &mut Window, &mut App) + 'static>;
 
 /// Help & legal sidebar actions exposed by [`build_help_nav_section`].
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavHelpAction {
     UserGuide,
@@ -363,43 +364,19 @@ pub fn build_workspace_nav_sections(
     ]
 }
 
-/// Build the Linear sidebar "Help & Legal" navigation section (`User Guide`, `Support Bundle`,
-/// `Legal & Security`, `About`).
+/// Build the Linear sidebar "Help" navigation section (`User Guide`).
 pub fn build_help_nav_section(
     lang: Language,
     active: &NavTarget,
     on_select: HelpActionHandler,
 ) -> NavRailSection {
-    let entries = [
-        (
-            "nav-help-guide",
-            TextKey::MenuUserGuide,
-            IconName::BookOpen,
-            NavHelpAction::UserGuide,
-            *active == NavTarget::Guide,
-        ),
-        (
-            "nav-help-support",
-            TextKey::MenuSupportBundle,
-            IconName::Download,
-            NavHelpAction::SupportBundle,
-            false,
-        ),
-        (
-            "nav-help-legal",
-            TextKey::TabLegalSupport,
-            IconName::ShieldCheck,
-            NavHelpAction::Legal,
-            false,
-        ),
-        (
-            "nav-help-about",
-            TextKey::MenuAbout,
-            IconName::Info,
-            NavHelpAction::About,
-            false,
-        ),
-    ];
+    let entries = [(
+        "nav-help-guide",
+        TextKey::MenuUserGuide,
+        IconName::BookOpen,
+        NavHelpAction::UserGuide,
+        *active == NavTarget::Guide,
+    )];
 
     let items = entries
         .into_iter()

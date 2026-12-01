@@ -179,8 +179,13 @@ enum FeedbackBanner {
     Error(String),
 }
 
+/// Determine whether the advanced YAML configuration section should be expanded.
+pub fn should_show_yaml_section(yaml_expanded: bool, has_mapping_error: bool) -> bool {
+    yaml_expanded || has_mapping_error
+}
+
 /// Per-module Configuration panel (`Cấu hình` tab inside [`BatchWorkspaceView`]):
-/// quick mapping YAML file actions + `defaults.medicalRecordInfo` schema editor.
+/// `defaults.medicalRecordInfo` schema editor + collapsible advanced mapping YAML file actions.
 pub struct ModuleConfigPanel {
     services: AppServices,
     module: Arc<dyn ClinicalModule>,
@@ -191,6 +196,7 @@ pub struct ModuleConfigPanel {
     facility_label: String,
     normal_desc_input: Option<Entity<InputState>>,
     record_fields: Vec<RecordFieldEntry>,
+    yaml_expanded: bool,
 
     tracker: RecordDirtyTracker,
     discard_guard: ConfigDiscardGuard,
@@ -222,6 +228,7 @@ impl ModuleConfigPanel {
             facility_label: tr(lang, TextKey::PhNotLoggedIn).to_string(),
             normal_desc_input: None,
             record_fields: Vec::new(),
+            yaml_expanded: false,
             tracker: RecordDirtyTracker::default(),
             discard_guard: ConfigDiscardGuard::default(),
             feedback: None,
@@ -598,73 +605,114 @@ impl ModuleConfigPanel {
         true
     }
 
-    fn render_mapping_files_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_advanced_yaml_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let lang = self.lang;
         let recessed = recessed_bg(theme);
         let border = theme.border;
+        let has_mapping_error = self.mapping_error.is_some();
+        let expanded = should_show_yaml_section(self.yaml_expanded, has_mapping_error);
+        let toggle_label = tr(
+            lang,
+            if expanded {
+                TextKey::BtnHideAdvancedYaml
+            } else {
+                TextKey::BtnShowAdvancedYaml
+            },
+        );
 
         v_flex()
             .gap_2()
-            .child(section_heading(
-                tr(lang, TextKey::GrpMappingFiles),
-                theme.muted_foreground,
-            ))
             .child(
-                v_flex()
-                    .p_3p5()
-                    .gap_3()
-                    .rounded(theme.radius_tokens().lg)
-                    .border_1()
-                    .border_color(border)
-                    .bg(recessed)
-                    .child(
-                        div()
-                            .text_xs()
-                            .line_height(relative(1.5))
-                            .text_color(theme.muted_foreground)
-                            .child(tr(lang, TextKey::NoteMappingFiles)),
-                    )
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
                     .child(
                         h_flex()
-                            .flex_wrap()
                             .items_center()
-                            .gap_2()
+                            .gap_1p5()
                             .child(
-                                Button::new("cfg-open-mapping")
-                                    .secondary()
-                                    .compact()
-                                    .small()
-                                    .icon(IconName::FileText)
-                                    .label(tr(lang, TextKey::BtnOpenMapping))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.open_mapping_file(cx);
-                                    })),
+                                Icon::new(IconName::SlidersHorizontal)
+                                    .with_size(Size::XSmall)
+                                    .text_color(theme.muted_foreground),
                             )
-                            .child(
-                                Button::new("cfg-open-update-mapping")
-                                    .secondary()
-                                    .compact()
-                                    .small()
-                                    .icon(IconName::FileText)
-                                    .label(tr(lang, TextKey::BtnOpenUpdateMapping))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.open_update_mapping_file(cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("cfg-reload-mapping")
-                                    .secondary()
-                                    .compact()
-                                    .small()
-                                    .icon(IconName::RefreshCw)
-                                    .label(tr(lang, TextKey::BtnReloadMapping))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.reload_mapping(window, cx);
-                                    })),
-                            ),
+                            .child(section_heading(
+                                tr(lang, TextKey::GrpAdvancedYaml),
+                                theme.muted_foreground,
+                            )),
+                    )
+                    .child(
+                        Button::new("cfg-toggle-advanced-yaml")
+                            .ghost()
+                            .compact()
+                            .small()
+                            .when(!expanded, |b| b.icon(IconName::ChevronRight))
+                            .label(toggle_label)
+                            .disabled(has_mapping_error)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.yaml_expanded = !this.yaml_expanded;
+                                cx.notify();
+                            })),
                     ),
             )
+            .when(expanded, |this| {
+                this.child(
+                    v_flex()
+                        .p_3p5()
+                        .gap_3()
+                        .rounded(theme.radius_tokens().lg)
+                        .border_1()
+                        .border_color(border)
+                        .bg(recessed)
+                        .child(
+                            div()
+                                .text_xs()
+                                .line_height(relative(1.5))
+                                .text_color(theme.muted_foreground)
+                                .child(tr(lang, TextKey::NoteMappingFiles)),
+                        )
+                        .child(
+                            h_flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    Button::new("cfg-open-mapping")
+                                        .secondary()
+                                        .compact()
+                                        .small()
+                                        .icon(IconName::FileText)
+                                        .label(tr(lang, TextKey::BtnOpenMapping))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.open_mapping_file(cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("cfg-open-update-mapping")
+                                        .secondary()
+                                        .compact()
+                                        .small()
+                                        .icon(IconName::FileText)
+                                        .label(tr(lang, TextKey::BtnOpenUpdateMapping))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.open_update_mapping_file(cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("cfg-reload-mapping")
+                                        .secondary()
+                                        .compact()
+                                        .small()
+                                        .icon(IconName::RefreshCw)
+                                        .label(tr(lang, TextKey::BtnReloadMapping))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.reload_mapping(window, cx);
+                                        })),
+                                ),
+                        ),
+                )
+            })
     }
 
     fn render_record_defaults_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -676,10 +724,10 @@ impl ModuleConfigPanel {
         if let Some(ref err) = self.mapping_error {
             let msg = match lang {
                 Language::Vi => format!(
-                    "Không thể tải file mapping: {err}\n\nHãy sửa file bằng nút 'Mở file mapping.yaml' ở trên hoặc bấm Khôi phục mặc định."
+                    "Không thể tải file mapping: {err}\n\nHãy sửa file bằng nút 'Mở file mapping.yaml' bên dưới hoặc bấm Khôi phục mặc định."
                 ),
                 Language::En => format!(
-                    "Cannot load mapping file: {err}\n\nFix it via 'Open mapping' above or click Restore record defaults."
+                    "Cannot load mapping file: {err}\n\nFix it via 'Open mapping' below or click Restore record defaults."
                 ),
             };
             let view = cx.entity().downgrade();
@@ -923,8 +971,8 @@ impl Render for ModuleConfigPanel {
                                     },
                                 ))
                             })
-                            .child(self.render_mapping_files_card(cx))
-                            .child(self.render_record_defaults_section(cx)),
+                            .child(self.render_record_defaults_section(cx))
+                            .child(self.render_advanced_yaml_section(cx)),
                     ),
             )
             // Sticky Bottom Action Bar: Discard/Keep confirmation OR Save/Discard/Reset bar
@@ -1228,5 +1276,13 @@ mod tests {
             )))
         );
         assert!(!guard.has_pending());
+    }
+
+    #[test]
+    fn advanced_yaml_disclosure_stays_collapsed_unless_toggled_or_errored() {
+        assert!(!should_show_yaml_section(false, false));
+        assert!(should_show_yaml_section(true, false));
+        assert!(should_show_yaml_section(false, true));
+        assert!(should_show_yaml_section(true, true));
     }
 }

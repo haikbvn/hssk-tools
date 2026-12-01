@@ -8,7 +8,7 @@ use hssk_app::{
     ExecutionMode, RowResult, RunOutcome, ValidationReport, ValidationService,
 };
 use hssk_platform::auth::ProfileData;
-use hssk_platform::events::LogEvent;
+use hssk_platform::events::{LogEvent, RowStatus};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
@@ -39,6 +39,91 @@ pub enum BatchJobEvent {
     RunFailed(String),
 }
 
+/// Compact summary of the most recent offline workbook validation pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ValidationSummary {
+    pub total_rows: usize,
+    pub valid_rows: usize,
+    pub invalid_rows: usize,
+    pub warning_count: usize,
+    pub rows_with_warnings: usize,
+    pub blank_record_id_rows: usize,
+}
+
+impl ValidationSummary {
+    pub fn from_report(report: &ValidationReport) -> Self {
+        Self {
+            total_rows: report.total_rows,
+            valid_rows: report.valid_rows,
+            invalid_rows: report.invalid_rows,
+            warning_count: report.warning_count,
+            rows_with_warnings: report.rows_with_warnings,
+            blank_record_id_rows: count_blank_record_id_rows(report),
+        }
+    }
+}
+
+/// Count rows in a [`ValidationReport`] whose coerced values lack a `medicalRecordId` entry.
+pub fn count_blank_record_id_rows(report: &ValidationReport) -> usize {
+    report
+        .rows
+        .iter()
+        .filter(|row| !row.values.contains_key("medicalRecordId"))
+        .count()
+}
+
+/// Effective row count processed when a `limit` is applied (`0` means all rows).
+pub fn effective_row_count(total_rows: usize, limit: usize) -> usize {
+    if limit == 0 {
+        total_rows
+    } else {
+        total_rows.min(limit)
+    }
+}
+
+/// Context-scoped safety & check state held by [`BatchJobController`].
+///
+/// Whenever the active file, batch mode, or clinical module changes, [`reset_for_context_change`]
+/// returns the controller to safe Dry-run defaults and invalidates any prior check/run state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContextSafetyState {
+    pub dry_run: bool,
+    pub retry_pending: bool,
+    pub validated_for_current_input: bool,
+    pub last_validation: Option<ValidationSummary>,
+    pub last_dry_run_passed: bool,
+    pub has_pending_verify: bool,
+    pub validation_epoch: u64,
+}
+
+impl ContextSafetyState {
+    pub fn new(dry_run: bool) -> Self {
+        Self {
+            dry_run,
+            retry_pending: false,
+            validated_for_current_input: false,
+            last_validation: None,
+            last_dry_run_passed: false,
+            has_pending_verify: false,
+            validation_epoch: 0,
+        }
+    }
+
+    pub fn reset_for_context_change(&mut self) {
+        self.dry_run = true;
+        self.retry_pending = false;
+        self.clear_check_and_run_state();
+    }
+
+    pub fn clear_check_and_run_state(&mut self) {
+        self.validated_for_current_input = false;
+        self.last_validation = None;
+        self.last_dry_run_passed = false;
+        self.has_pending_verify = false;
+        self.validation_epoch = self.validation_epoch.wrapping_add(1);
+    }
+}
+
 /// GPUI entity controller driving workbook validation, offline `Mã hồ sơ` autofill,
 /// and throttled batch execution via `hssk-app`.
 pub struct BatchJobController {
@@ -47,12 +132,10 @@ pub struct BatchJobController {
     batch_mode: BatchMode,
     input_path: Option<PathBuf>,
     explicit_mapping: Option<PathBuf>,
-    dry_run: bool,
     delay_secs: f64,
     limit: usize,
-    retry_pending: bool,
     reset_ledger: bool,
-    validated_for_current_input: bool,
+    safety: ContextSafetyState,
     validating: bool,
     autofilling: bool,
     running: bool,
@@ -116,12 +199,10 @@ impl BatchJobController {
             batch_mode,
             input_path: last_file,
             explicit_mapping: None,
-            dry_run,
             delay_secs,
             limit,
-            retry_pending: false,
             reset_ledger: false,
-            validated_for_current_input: false,
+            safety: ContextSafetyState::new(dry_run),
             validating: false,
             autofilling: false,
             running: false,
@@ -150,7 +231,8 @@ impl BatchJobController {
         }
         if self.services.registry.get(&module_id).is_some() {
             self.module_id = module_id.clone();
-            self.validated_for_current_input = false;
+            self.safety.reset_for_context_change();
+            self.last_outcome = None;
             self.last_autofill = None;
             if let Ok(mut ui) = self.services.ui_settings.lock() {
                 ui.last_module_id = module_id;
@@ -169,7 +251,8 @@ impl BatchJobController {
             return;
         }
         self.batch_mode = mode;
-        self.validated_for_current_input = false;
+        self.safety.reset_for_context_change();
+        self.last_outcome = None;
         cx.notify();
     }
 
@@ -181,8 +264,13 @@ impl BatchJobController {
         if self.is_busy() {
             return;
         }
-        self.input_path = path.clone();
-        self.validated_for_current_input = false;
+        if self.input_path != path {
+            self.input_path = path.clone();
+            self.safety.reset_for_context_change();
+        } else {
+            self.safety.clear_check_and_run_state();
+        }
+        self.last_outcome = None;
         self.last_autofill = None;
         if let Some(ref p) = path
             && let Ok(mut ui) = self.services.ui_settings.lock()
@@ -196,14 +284,14 @@ impl BatchJobController {
     }
 
     pub fn dry_run(&self) -> bool {
-        self.dry_run
+        self.safety.dry_run
     }
 
     pub fn set_dry_run(&mut self, dry_run: bool, cx: &mut Context<Self>) {
         if self.is_busy() {
             return;
         }
-        self.dry_run = dry_run;
+        self.safety.dry_run = dry_run;
         cx.notify();
     }
 
@@ -226,16 +314,41 @@ impl BatchJobController {
     }
 
     pub fn retry_pending(&self) -> bool {
-        self.retry_pending
+        self.safety.retry_pending
     }
 
     pub fn set_retry_pending(&mut self, retry: bool, cx: &mut Context<Self>) {
-        self.retry_pending = retry;
+        self.safety.retry_pending = retry;
         cx.notify();
     }
 
     pub fn is_validated(&self) -> bool {
-        self.validated_for_current_input
+        self.safety.validated_for_current_input
+    }
+
+    #[allow(dead_code)]
+    pub fn last_validation(&self) -> Option<ValidationSummary> {
+        self.safety.last_validation
+    }
+
+    #[allow(dead_code)]
+    pub fn last_dry_run_passed(&self) -> bool {
+        self.safety.last_dry_run_passed
+    }
+
+    #[allow(dead_code)]
+    pub fn has_pending_verify(&self) -> bool {
+        self.safety.has_pending_verify
+    }
+
+    #[allow(dead_code)]
+    pub fn last_outcome(&self) -> Option<&RunOutcome> {
+        self.last_outcome.as_ref()
+    }
+
+    #[allow(dead_code)]
+    pub fn is_validating(&self) -> bool {
+        self.validating
     }
 
     pub fn is_busy(&self) -> bool {
@@ -259,6 +372,7 @@ impl BatchJobController {
         };
 
         self.validating = true;
+        let epoch = self.safety.validation_epoch;
         cx.notify();
 
         let mapping_svc = self.services.mapping_service.clone();
@@ -278,15 +392,24 @@ impl BatchJobController {
                     explicit.as_deref(),
                 )
             },
-            |this, res, cx| {
+            move |this, res, cx| {
                 this.validating = false;
+                if this.safety.validation_epoch != epoch {
+                    cx.notify();
+                    return;
+                }
+                this.last_outcome = None;
+                this.safety.last_dry_run_passed = false;
+                this.safety.has_pending_verify = false;
                 match res {
                     Ok(report) => {
-                        this.validated_for_current_input = report.is_ok();
+                        this.safety.validated_for_current_input = report.is_ok();
+                        this.safety.last_validation = Some(ValidationSummary::from_report(&report));
                         cx.emit(BatchJobEvent::Validated(report));
                     }
                     Err(err) => {
-                        this.validated_for_current_input = false;
+                        this.safety.validated_for_current_input = false;
+                        this.safety.last_validation = None;
                         cx.emit(BatchJobEvent::ValidationFailed(err.to_string()));
                     }
                 }
@@ -370,7 +493,7 @@ impl BatchJobController {
             execution_mode,
             limit: (self.limit > 0).then_some(self.limit),
             delay_override: Some(self.delay_secs),
-            retry_pending: self.retry_pending,
+            retry_pending: self.safety.retry_pending,
             reset_ledger: self.reset_ledger,
             token,
             token_exp_unix,
@@ -455,6 +578,12 @@ impl BatchJobController {
                             ctrl.active_cancel = None;
                             match term {
                                 Ok(out) => {
+                                    ctrl.safety.has_pending_verify =
+                                        out.summary.count(RowStatus::PendingVerify) > 0;
+                                    ctrl.safety.last_dry_run_passed = out.dry_run
+                                        && !out.summary.aborted
+                                        && out.summary.failed_count() == 0
+                                        && out.summary.total > 0;
                                     ctrl.last_outcome = Some(out.clone());
                                     cx.emit(BatchJobEvent::Finished(out));
                                 }
@@ -485,5 +614,112 @@ impl BatchJobController {
             }
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use hssk_app::CoercedRowResult;
+    use serde_json::json;
+
+    use super::*;
+
+    fn make_row(row_index: usize, has_record_id: bool) -> CoercedRowResult {
+        let mut values = BTreeMap::new();
+        values.insert("medicalIdentifierCode".to_string(), json!("0123456789"));
+        if has_record_id {
+            values.insert("medicalRecordId".to_string(), json!(42));
+        }
+        CoercedRowResult {
+            row_index,
+            raw: Default::default(),
+            values,
+            errors: Vec::new(),
+            warnings: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn count_blank_record_id_rows_counts_rows_without_medical_record_id() {
+        let report = ValidationReport {
+            module_id: "medical-history".into(),
+            total_rows: 3,
+            valid_rows: 3,
+            invalid_rows: 0,
+            error_count: 0,
+            warning_count: 1,
+            rows_with_warnings: 1,
+            header_warnings: Vec::new(),
+            rows: vec![make_row(2, true), make_row(3, false), make_row(4, false)],
+        };
+        assert_eq!(count_blank_record_id_rows(&report), 2);
+        let summary = ValidationSummary::from_report(&report);
+        assert_eq!(
+            summary,
+            ValidationSummary {
+                total_rows: 3,
+                valid_rows: 3,
+                invalid_rows: 0,
+                warning_count: 1,
+                rows_with_warnings: 1,
+                blank_record_id_rows: 2,
+            }
+        );
+    }
+
+    #[test]
+    fn effective_row_count_respects_zero_and_positive_limits() {
+        assert_eq!(effective_row_count(100, 0), 100);
+        assert_eq!(effective_row_count(100, 5), 5);
+        assert_eq!(effective_row_count(3, 10), 3);
+        assert_eq!(effective_row_count(0, 5), 0);
+    }
+
+    #[test]
+    fn context_safety_state_resets_dry_run_and_retry_pending_on_context_change() {
+        let mut state = ContextSafetyState::new(false);
+        state.retry_pending = true;
+        state.validated_for_current_input = true;
+        state.last_validation = Some(ValidationSummary {
+            total_rows: 10,
+            valid_rows: 10,
+            invalid_rows: 0,
+            warning_count: 0,
+            rows_with_warnings: 0,
+            blank_record_id_rows: 0,
+        });
+        state.last_dry_run_passed = true;
+        state.has_pending_verify = true;
+
+        state.reset_for_context_change();
+
+        assert!(state.dry_run);
+        assert!(!state.retry_pending);
+        assert!(!state.validated_for_current_input);
+        assert_eq!(state.last_validation, None);
+        assert!(!state.last_dry_run_passed);
+        assert!(!state.has_pending_verify);
+        assert_eq!(state.validation_epoch, 1);
+    }
+
+    #[test]
+    fn clear_check_and_run_state_clears_stale_dry_run_pass_without_touching_dry_run_flag() {
+        let mut state = ContextSafetyState::new(false);
+        state.retry_pending = true;
+        state.validated_for_current_input = true;
+        state.last_dry_run_passed = true;
+        state.has_pending_verify = true;
+
+        state.clear_check_and_run_state();
+
+        assert!(!state.dry_run);
+        assert!(state.retry_pending);
+        assert!(!state.validated_for_current_input);
+        assert_eq!(state.last_validation, None);
+        assert!(!state.last_dry_run_passed);
+        assert!(!state.has_pending_verify);
+        assert_eq!(state.validation_epoch, 1);
     }
 }

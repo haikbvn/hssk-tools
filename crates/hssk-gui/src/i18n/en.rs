@@ -83,7 +83,7 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::SignOutCta => "Sign out",
         TextKey::SignInHeaderCta => "Sign in",
         TextKey::DryRunSafetyPill => "Safe Dry-Run",
-        TextKey::LiveModeSafetyPill => "LIVE PRODUCTION",
+        TextKey::LiveModeSafetyPill => "Live mode",
 
         // Menus & toolbar
         TextKey::MenuFile => "File",
@@ -134,7 +134,7 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::LblDelay => "Delay (s):",
         TextKey::LblLimit => "Limit (0 = all):",
         TextKey::ChkDryRun => "Dry-run (don't send)",
-        TextKey::ChkRetryPending => "Retry pending verification (--retry-pending)",
+        TextKey::ChkRetryPending => "Retry pending verification",
         TextKey::TipRetryPending => {
             "Only enable after checking hososuckhoe.com.vn to confirm 'Needs verification' rows do not already exist — otherwise re-sending will create duplicates!"
         }
@@ -144,16 +144,16 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::BtnStartDeleteLive => "Delete live records",
         TextKey::BtnStop => "Stop",
         TextKey::BannerProductionCreate => {
-            "⚠ PRODUCTION — this sends LIVE medical records to hososuckhoe.com.vn"
+            "Live mode — this will CREATE medical records on hososuckhoe.com.vn"
         }
         TextKey::BannerProductionUpdate => {
-            "⚠ PRODUCTION — this UPDATES LIVE medical records on hososuckhoe.com.vn"
+            "Live mode — this will UPDATE medical records on hososuckhoe.com.vn"
         }
         TextKey::BannerProductionDelete => {
-            "⚠ PRODUCTION — this PERMANENTLY DELETES LIVE medical records on hososuckhoe.com.vn"
+            "Live mode — this will PERMANENTLY DELETE medical records on hososuckhoe.com.vn"
         }
         TextKey::TipMode => {
-            "Create new records, Update existing ones, or Delete existing ones (Update/Delete need a medicalRecordId column)."
+            "Create new records, Update existing ones, or Delete existing ones (Update/Delete need a Record ID column)."
         }
         TextKey::TipDelay => {
             "Seconds to wait between rows (0.2–10.0s). Increase if the server rate-limits you."
@@ -264,10 +264,10 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::DlgMappingError => "Mapping error",
         TextKey::DlgRunFailed => "Run failed",
         TextKey::MsgUpdateNeedsRecordId => {
-            "Update mode requires a medicalRecordId column (required: true) in mapping.update.yaml."
+            "Update mode requires a Record ID column in mapping.update.yaml."
         }
         TextKey::MsgDeleteNeedsRecordId => {
-            "Delete mode requires a medicalRecordId column (required: true) in mapping.update.yaml."
+            "Delete mode requires a Record ID column in mapping.update.yaml."
         }
         TextKey::UpdateLink => "Download",
         TextKey::UpdateDownloadInstall => "Download & install",
@@ -289,7 +289,7 @@ pub fn tr_en(key: TextKey) -> &'static str {
         }
 
         // Dialogs
-        TextKey::DlgConfirmPushTitle => "Confirm PRODUCTION push",
+        TextKey::DlgConfirmPushTitle => "Confirm live submission",
         TextKey::MsgConfirmPushCreate => {
             "This will CREATE LIVE medical records on hososuckhoe.com.vn.\n\nProceed?"
         }
@@ -330,7 +330,7 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::NoteRecordDefaults => {
             "These values are stamped on every uploaded record when the matching Excel column is blank or absent. Per-row Excel values always take precedence."
         }
-        TextKey::GrpRecordDefaults => "medicalRecordInfo defaults",
+        TextKey::GrpRecordDefaults => "Default record values",
         TextKey::TipFacilityLocked => "Locked to the logged-in account — it cannot be edited here.",
         TextKey::PhNotLoggedIn => "(not logged in)",
         TextKey::BtnRestoreRunDefaults => "Reset run settings",
@@ -384,7 +384,7 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::TooltipNewTab => "Open tab",
         TextKey::NavGroupHelp => "Help & Legal",
         TextKey::LblValidatedBadge => "Validated",
-        TextKey::BtnLoadAutofilled => "Load into workspace",
+        TextKey::BtnLoadAutofilled => "Use autofilled & validate",
 
         // Safety switch & results
         TextKey::SafetyModeDryRun => "Dry-run",
@@ -397,7 +397,7 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::InspectorNoSelection => "Select a row in the table to inspect its full message.",
         TextKey::InspectorDetailHeading => "Full diagnostic message",
         TextKey::InspectorCopyMessage => "Copy message",
-        TextKey::InspectorCopyRow => "Copy TSV row",
+        TextKey::InspectorCopyRow => "Copy row",
         TextKey::BtnCopyLog => "Copy logs",
 
         // History search & filters
@@ -461,5 +461,43 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::LblUiZoom => "Interface scale",
         TextKey::TipUiZoom => "Scale typography, spacing, and controls together (85%–135%).",
         TextKey::BtnZoomReset => "Reset to 100%",
+
+        // Plain-language overhaul & hero/confirm/guidance keys
+        TextKey::HeroDropTitle => "Choose or drop an Excel file to get started",
+        TextKey::HeroDropSubtitle => {
+            "Supports .xlsx and .xlsm — validation and dry-run never send live data."
+        }
+        TextKey::HeroRecentHeading => "Recent files",
+        TextKey::BtnDownloadTemplate => "Download template…",
+        TextKey::BtnOpenExcelFile => "Open Excel file",
+        TextKey::BtnRevalidate => "Re-validate",
+        TextKey::BtnAdvancedOptions => "Advanced options",
+        TextKey::LblCanaryPresets => "Row scope:",
+        TextKey::PresetAllRows => "All rows",
+        TextKey::PresetOneRow => "1 row",
+        TextKey::PresetFiveRows => "5 rows",
+        TextKey::BannerOfflineBlocker => {
+            "You are in offline mode — sign in to send data to the portal."
+        }
+        TextKey::BtnSignInNow => "Sign in now",
+        TextKey::BtnSwitchToLive => "Switch to Live mode…",
+        TextKey::BtnLoadFailedRowsRetry => "Load failed rows to retry",
+        TextKey::HistoryLoadFailedRows => "Load failed rows",
+        TextKey::BtnOpenConfig => "Open config",
+        TextKey::ReadyValidationTitle => "Validation passed — ready for dry-run",
+        TextKey::ReadyValidationDesc => {
+            "No format or column errors found. Run an offline dry-run before submitting live."
+        }
+        TextKey::ConfirmLblFile => "File",
+        TextKey::ConfirmLblRows => "Rows to process",
+        TextKey::ConfirmLblFacility => "Facility",
+        TextKey::ConfirmLblCheck => "Check status",
+        TextKey::ConfirmValDryRunPassed => "Dry-run passed",
+        TextKey::ConfirmValValidatedOk => "Validated OK",
+        TextKey::ConfirmValNotValidated => "Not validated",
+        TextKey::InspectorGuidanceHeading => "What to do next",
+        TextKey::GrpAdvancedYaml => "Advanced configuration (YAML)",
+        TextKey::BtnShowAdvancedYaml => "Show YAML files",
+        TextKey::BtnHideAdvancedYaml => "Hide YAML files",
     }
 }

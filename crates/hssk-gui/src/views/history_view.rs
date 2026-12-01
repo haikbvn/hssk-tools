@@ -9,8 +9,8 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AppContext as _, Context, ElementId, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, Window, div, rems,
+    AppContext as _, Context, ElementId, Entity, EventEmitter, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, Styled as _, Subscription, Window, div, rems,
 };
 use hssk_app::{ModuleRegistry, RunHistoryEntry};
 use hssk_platform::events::Language;
@@ -57,6 +57,16 @@ pub fn filter_history_entries<'a>(
         .collect()
 }
 
+/// Events emitted by [`HistoryView`] to the enclosing workspace shell.
+#[derive(Debug, Clone)]
+pub enum HistoryViewEvent {
+    LoadFailedRows {
+        module_id: String,
+        kind: String,
+        path: std::path::PathBuf,
+    },
+}
+
 /// Filterable SQLite Run History browser (*Lịch sử chạy*) backed by [`HistoryController`].
 pub struct HistoryView {
     lang: Language,
@@ -68,6 +78,8 @@ pub struct HistoryView {
     open_error: Option<String>,
     _subs: Vec<Subscription>,
 }
+
+impl EventEmitter<HistoryViewEvent> for HistoryView {}
 
 impl HistoryView {
     pub fn new(
@@ -403,8 +415,10 @@ impl Render for HistoryView {
                     let rec = entry.record;
                     let art = entry.artifacts;
                     let row_id = rec.id.clone();
-                    let module_label = self.module_display(&rec.module_id);
-                    let mode_label = self.mode_label(&rec.kind);
+                    let module_id = rec.module_id.clone();
+                    let kind = rec.kind.clone();
+                    let module_label = self.module_display(&module_id);
+                    let mode_label = self.mode_label(&kind);
                     let folder_name = run_dir_basename(&rec.run_dir).to_string();
 
                     let dry_badge = if rec.dry_run {
@@ -528,7 +542,29 @@ impl Render for HistoryView {
                                 .gap_1p5()
                                 .flex_shrink_0()
                                 .when_some(failed_path, |this, path| {
+                                    let retry_path = path.clone();
+                                    let retry_module_id = module_id.clone();
+                                    let retry_kind = kind.clone();
                                     this.child(
+                                        Button::new(ElementId::Name(
+                                            format!("hist-load-fail-{row_id}").into(),
+                                        ))
+                                        .secondary()
+                                        .compact()
+                                        .small()
+                                        .icon(IconName::RotateCcw)
+                                        .label(tr(lang, TextKey::HistoryLoadFailedRows))
+                                        .on_click(
+                                            cx.listener(move |_, _, _, cx| {
+                                                cx.emit(HistoryViewEvent::LoadFailedRows {
+                                                    module_id: retry_module_id.clone(),
+                                                    kind: retry_kind.clone(),
+                                                    path: retry_path.clone(),
+                                                });
+                                            }),
+                                        ),
+                                    )
+                                    .child(
                                         Button::new(ElementId::Name(
                                             format!("hist-open-fail-{row_id}").into(),
                                         ))

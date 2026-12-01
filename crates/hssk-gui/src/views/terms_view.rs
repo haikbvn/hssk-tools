@@ -1,11 +1,10 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Size, h_flex, v_flex};
 use gpui_kit::{
-    Context, EventEmitter, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _,
-    Render, Styled as _, StyledImage as _, Window, div, img, relative, rems,
+    Context, EventEmitter, FontWeight, InteractiveElement as _, IntoElement, ObjectFit,
+    ParentElement as _, Render, Styled as _, StyledImage as _, Window, div, img, relative, rems,
 };
 use hssk_platform::events::Language;
 use hssk_platform::ui_settings::ThemePreference;
@@ -26,7 +25,6 @@ pub enum TermsEvent {
 pub struct TermsView {
     lang: Language,
     theme_pref: ThemePreference,
-    active_tab: usize,
 }
 
 impl EventEmitter<TermsEvent> for TermsView {}
@@ -57,11 +55,7 @@ fn theme_label(lang: Language, pref: ThemePreference) -> &'static str {
 
 impl TermsView {
     pub fn new(lang: Language, theme_pref: ThemePreference) -> Self {
-        Self {
-            lang,
-            theme_pref,
-            active_tab: 0,
-        }
+        Self { lang, theme_pref }
     }
 
     fn toggle_language(&mut self, cx: &mut Context<Self>) {
@@ -75,14 +69,47 @@ impl TermsView {
         cx.emit(TermsEvent::ThemeChanged(self.theme_pref));
         cx.notify();
     }
+}
 
-    fn current_body(&self) -> &'static str {
-        match self.active_tab {
-            0 => tr(self.lang, TextKey::TermsBodyResponsibility),
-            1 => tr(self.lang, TextKey::TermsBodyPrivacy),
-            _ => tr(self.lang, TextKey::TermsBodySecurity),
-        }
+fn render_terms_section(
+    icon: IconName,
+    title: &'static str,
+    body: &'static str,
+    with_bottom_hairline: bool,
+    theme: &gpui_kit::component::Theme,
+) -> impl IntoElement {
+    let mut section = v_flex()
+        .gap_2()
+        .child(
+            h_flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    Icon::new(icon)
+                        .with_size(Size::Small)
+                        .text_color(theme.primary),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.foreground)
+                        .child(title),
+                ),
+        )
+        .child(
+            div()
+                .text_sm()
+                .line_height(relative(1.55))
+                .text_color(theme.foreground)
+                .child(body),
+        );
+
+    if with_bottom_hairline {
+        section = section.pb_4().border_b_1().border_color(theme.border);
     }
+
+    section
 }
 
 impl Render for TermsView {
@@ -90,19 +117,6 @@ impl Render for TermsView {
         let theme = cx.theme();
         let lang = self.lang;
         let theme_pref = self.theme_pref;
-        let tabs = TabBar::new("terms-tabs")
-            .underline()
-            .with_size(Size::Small)
-            .w_full()
-            .px_5()
-            .selected_index(self.active_tab)
-            .on_click(cx.listener(|this, idx: &usize, _window, cx| {
-                this.active_tab = *idx;
-                cx.notify();
-            }))
-            .child(Tab::new().label(tr(lang, TextKey::TermsTabResponsibility)))
-            .child(Tab::new().label(tr(lang, TextKey::TermsTabPrivacy)))
-            .child(Tab::new().label(tr(lang, TextKey::TermsTabSecurity)));
 
         v_flex()
             .size_full()
@@ -154,9 +168,7 @@ impl Render for TermsView {
                                                     .child(
                                                         div()
                                                             .text_sm()
-                                                            .font_weight(
-                                                                gpui_kit::FontWeight::SEMIBOLD,
-                                                            )
+                                                            .font_weight(FontWeight::SEMIBOLD)
                                                             .text_color(theme.foreground)
                                                             .child(tr(lang, TextKey::TermsTitle)),
                                                     )
@@ -204,21 +216,37 @@ impl Render for TermsView {
                                             ),
                                     ),
                             )
-                            // Underline tab strip (owns its bottom hairline)
-                            .child(tabs)
-                            // Scrollable reading body (padding on inner wrapper so scrollbar sits flush)
+                            // Single scrollable card showing all 3 safety sections stacked cleanly
                             .child(
                                 div()
                                     .id("terms-body-scroll")
-                                    .h(rems(16.0))
+                                    .h(rems(20.0))
                                     .overflow_y_scrollbar()
                                     .child(
-                                        div()
+                                        v_flex()
                                             .p_5()
-                                            .text_sm()
-                                            .line_height(relative(1.55))
-                                            .text_color(theme.foreground)
-                                            .child(self.current_body()),
+                                            .gap_4()
+                                            .child(render_terms_section(
+                                                IconName::ShieldCheck,
+                                                tr(lang, TextKey::TermsTabResponsibility),
+                                                tr(lang, TextKey::TermsBodyResponsibility),
+                                                true,
+                                                theme,
+                                            ))
+                                            .child(render_terms_section(
+                                                IconName::Lock,
+                                                tr(lang, TextKey::TermsTabPrivacy),
+                                                tr(lang, TextKey::TermsBodyPrivacy),
+                                                true,
+                                                theme,
+                                            ))
+                                            .child(render_terms_section(
+                                                IconName::KeyRound,
+                                                tr(lang, TextKey::TermsTabSecurity),
+                                                tr(lang, TextKey::TermsBodySecurity),
+                                                false,
+                                                theme,
+                                            )),
                                     ),
                             )
                             // Recessed footer

@@ -79,7 +79,7 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         TextKey::SignOutCta => "Đăng xuất",
         TextKey::SignInHeaderCta => "Đăng nhập",
         TextKey::DryRunSafetyPill => "Chạy thử an toàn",
-        TextKey::LiveModeSafetyPill => "CHẾ ĐỘ GỬI THẬT",
+        TextKey::LiveModeSafetyPill => "Chế độ gửi thật",
 
         // Menus & toolbar
         TextKey::MenuFile => "Tệp",
@@ -128,7 +128,7 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         TextKey::LblDelay => "Độ trễ (s):",
         TextKey::LblLimit => "Giới hạn (0 = tất cả):",
         TextKey::ChkDryRun => "Chạy thử (không gửi)",
-        TextKey::ChkRetryPending => "Gửi lại hàng chờ xác minh (--retry-pending)",
+        TextKey::ChkRetryPending => "Gửi lại dòng chờ xác minh",
         TextKey::TipRetryPending => {
             "Chỉ bật sau khi bạn đã kiểm tra trên website hososuckhoe.com.vn và chắc chắn các hồ sơ ở trạng thái 'Cần kiểm tra lại' chưa tồn tại — nếu đã tồn tại, gửi lại sẽ tạo trùng!"
         }
@@ -138,16 +138,16 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         TextKey::BtnStartDeleteLive => "Xoá hồ sơ thật",
         TextKey::BtnStop => "Dừng",
         TextKey::BannerProductionCreate => {
-            "⚠ PRODUCTION — đang gửi hồ sơ y tế THẬT lên hososuckhoe.com.vn"
+            "Đang ở chế độ GỬI THẬT — sẽ TẠO hồ sơ y tế trên hososuckhoe.com.vn"
         }
         TextKey::BannerProductionUpdate => {
-            "⚠ PRODUCTION — đang CẬP NHẬT hồ sơ y tế THẬT trên hososuckhoe.com.vn"
+            "Đang ở chế độ GỬI THẬT — sẽ CẬP NHẬT hồ sơ y tế trên hososuckhoe.com.vn"
         }
         TextKey::BannerProductionDelete => {
-            "⚠ PRODUCTION — đang XOÁ VĨNH VIỄN hồ sơ y tế THẬT trên hososuckhoe.com.vn"
+            "Đang ở chế độ GỬI THẬT — sẽ XOÁ VĨNH VIỄN hồ sơ y tế trên hososuckhoe.com.vn"
         }
         TextKey::TipMode => {
-            "Tạo hồ sơ mới, Cập nhật hoặc Xoá hồ sơ có sẵn (Cập nhật/Xoá cần cột medicalRecordId)."
+            "Tạo hồ sơ mới, Cập nhật hoặc Xoá hồ sơ có sẵn (Cập nhật/Xoá cần cột Mã hồ sơ)."
         }
         TextKey::TipDelay => {
             "Số giây chờ giữa các dòng (0.2–10.0s). Tăng lên nếu máy chủ giới hạn tốc độ."
@@ -254,10 +254,10 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         TextKey::DlgMappingError => "Lỗi mapping",
         TextKey::DlgRunFailed => "Chạy thất bại",
         TextKey::MsgUpdateNeedsRecordId => {
-            "Chế độ cập nhật cần cột medicalRecordId (required: true) trong mapping.update.yaml."
+            "Chế độ cập nhật cần cột Mã hồ sơ trong cấu hình cập nhật (mapping.update.yaml)."
         }
         TextKey::MsgDeleteNeedsRecordId => {
-            "Chế độ xoá cần cột medicalRecordId (required: true) trong mapping.update.yaml."
+            "Chế độ xoá cần cột Mã hồ sơ trong cấu hình cập nhật (mapping.update.yaml)."
         }
         TextKey::UpdateLink => "Tải về",
         TextKey::UpdateDownloadInstall => "Tải về & Cài đặt",
@@ -279,7 +279,7 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         }
 
         // Dialogs
-        TextKey::DlgConfirmPushTitle => "Xác nhận đẩy dữ liệu THẬT",
+        TextKey::DlgConfirmPushTitle => "Xác nhận gửi dữ liệu thật",
         TextKey::MsgConfirmPushCreate => {
             "Thao tác này sẽ TẠO hồ sơ y tế THẬT trên hososuckhoe.com.vn.\n\nTiếp tục?"
         }
@@ -376,7 +376,7 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         TextKey::TooltipNewTab => "Mở thẻ",
         TextKey::NavGroupHelp => "Hỗ trợ & Pháp lý",
         TextKey::LblValidatedBadge => "Đã kiểm tra",
-        TextKey::BtnLoadAutofilled => "Nạp vào bảng",
+        TextKey::BtnLoadAutofilled => "Dùng file đã điền & Kiểm tra",
 
         // Safety switch & results
         TextKey::SafetyModeDryRun => "Chạy thử",
@@ -389,7 +389,7 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         TextKey::InspectorNoSelection => "Chọn một hàng trong bảng để xem thông báo đầy đủ.",
         TextKey::InspectorDetailHeading => "Thông báo chi tiết",
         TextKey::InspectorCopyMessage => "Sao chép ghi chú",
-        TextKey::InspectorCopyRow => "Dòng TSV",
+        TextKey::InspectorCopyRow => "Sao chép dòng",
         TextKey::BtnCopyLog => "Sao chép nhật ký",
 
         // History search & filters
@@ -451,5 +451,43 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         TextKey::LblUiZoom => "Tỷ lệ giao diện",
         TextKey::TipUiZoom => "Phóng to hoặc thu nhỏ toàn bộ giao diện (85%–135%).",
         TextKey::BtnZoomReset => "Đặt lại 100%",
+
+        // Plain-language overhaul & hero/confirm/guidance keys
+        TextKey::HeroDropTitle => "Chọn hoặc kéo thả file Excel để bắt đầu",
+        TextKey::HeroDropSubtitle => {
+            "Hỗ trợ .xlsx và .xlsm — bước kiểm tra và chạy thử luôn chạy ngoại tuyến an toàn."
+        }
+        TextKey::HeroRecentHeading => "File mở gần đây",
+        TextKey::BtnDownloadTemplate => "Tải file mẫu…",
+        TextKey::BtnOpenExcelFile => "Mở file Excel",
+        TextKey::BtnRevalidate => "Kiểm tra lại",
+        TextKey::BtnAdvancedOptions => "Tuỳ chọn nâng cao",
+        TextKey::LblCanaryPresets => "Số dòng chạy nhanh:",
+        TextKey::PresetAllRows => "Tất cả",
+        TextKey::PresetOneRow => "1 dòng",
+        TextKey::PresetFiveRows => "5 dòng",
+        TextKey::BannerOfflineBlocker => {
+            "Bạn đang ở chế độ ngoại tuyến — đăng nhập để gửi dữ liệu lên hệ thống."
+        }
+        TextKey::BtnSignInNow => "Đăng nhập ngay",
+        TextKey::BtnSwitchToLive => "Chuyển sang Gửi thật…",
+        TextKey::BtnLoadFailedRowsRetry => "Nạp file dòng lỗi để chạy lại",
+        TextKey::HistoryLoadFailedRows => "Nạp dòng lỗi",
+        TextKey::BtnOpenConfig => "Mở cấu hình",
+        TextKey::ReadyValidationTitle => "Kiểm tra hợp lệ — sẵn sàng chạy thử",
+        TextKey::ReadyValidationDesc => {
+            "Không phát hiện lỗi định dạng. Hãy chạy thử ngoại tuyến trước khi gửi thật."
+        }
+        TextKey::ConfirmLblFile => "Tệp dữ liệu",
+        TextKey::ConfirmLblRows => "Số dòng xử lý",
+        TextKey::ConfirmLblFacility => "Cơ sở y tế",
+        TextKey::ConfirmLblCheck => "Trạng thái kiểm tra",
+        TextKey::ConfirmValDryRunPassed => "Đã chạy thử đạt",
+        TextKey::ConfirmValValidatedOk => "Đã kiểm tra hợp lệ",
+        TextKey::ConfirmValNotValidated => "Chưa kiểm tra",
+        TextKey::InspectorGuidanceHeading => "Hướng dẫn xử lý",
+        TextKey::GrpAdvancedYaml => "Cấu hình nâng cao (YAML)",
+        TextKey::BtnShowAdvancedYaml => "Hiện tệp YAML",
+        TextKey::BtnHideAdvancedYaml => "Ẩn tệp YAML",
     }
 }

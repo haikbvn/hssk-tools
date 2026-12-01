@@ -31,13 +31,25 @@ pub struct BannerAction {
     pub on_click: BannerClickHandler,
 }
 
-/// Inline status, warning, error, or high-contrast PRODUCTION banner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BannerActionStyle {
+    Secondary,
+    Primary,
+    DangerOutline,
+}
+
+struct StyledBannerAction {
+    action: BannerAction,
+    style: BannerActionStyle,
+}
+
+/// Inline status, warning, error, or high-contrast live-mode banner.
 #[derive(IntoElement)]
 pub struct ErrorBanner {
     id: ElementId,
     kind: ErrorBannerKind,
     message: SharedString,
-    action: Option<BannerAction>,
+    actions: Vec<StyledBannerAction>,
     on_dismiss: Option<(ElementId, BannerClickHandler)>,
 }
 
@@ -48,7 +60,7 @@ impl ErrorBanner {
             id: ElementId::CodeLocation(*std::panic::Location::caller()),
             kind,
             message: message.into(),
-            action: None,
+            actions: Vec::new(),
             on_dismiss: None,
         }
     }
@@ -60,7 +72,28 @@ impl ErrorBanner {
     }
 
     pub fn action(mut self, action: BannerAction) -> Self {
-        self.action = Some(action);
+        self.actions.push(StyledBannerAction {
+            action,
+            style: BannerActionStyle::Secondary,
+        });
+        self
+    }
+
+    #[allow(dead_code)]
+    pub fn primary_action(mut self, action: BannerAction) -> Self {
+        self.actions.push(StyledBannerAction {
+            action,
+            style: BannerActionStyle::Primary,
+        });
+        self
+    }
+
+    #[allow(dead_code)]
+    pub fn danger_action(mut self, action: BannerAction) -> Self {
+        self.actions.push(StyledBannerAction {
+            action,
+            style: BannerActionStyle::DangerOutline,
+        });
         self
     }
 
@@ -152,20 +185,27 @@ impl RenderOnce for ErrorBanner {
             )
             .child(
                 h_flex()
+                    .flex_wrap()
                     .items_center()
                     .gap_1p5()
-                    .when_some(self.action, |this, act| {
+                    .children(self.actions.into_iter().map(|styled| {
+                        let act = styled.action;
                         let cb = act.on_click.clone();
-                        let mut btn = Button::new(act.id)
-                            .secondary()
-                            .compact()
-                            .xsmall()
-                            .label(act.label);
+                        let mut btn = match styled.style {
+                            BannerActionStyle::Secondary => Button::new(act.id).secondary(),
+                            BannerActionStyle::Primary => Button::new(act.id).primary(),
+                            BannerActionStyle::DangerOutline => {
+                                Button::new(act.id).danger().outline()
+                            }
+                        }
+                        .compact()
+                        .xsmall()
+                        .label(act.label);
                         if let Some(ic) = act.icon {
                             btn = btn.icon(ic);
                         }
-                        this.child(btn.on_click(move |_, window, cx| cb(window, cx)))
-                    })
+                        btn.on_click(move |_, window, cx| cb(window, cx))
+                    }))
                     .when_some(self.on_dismiss, |this, (id, cb)| {
                         this.child(
                             Button::new(id)

@@ -22,16 +22,18 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, ClipboardItem, Context, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Render, Styled as _, Subscription, Window, div, px,
-    relative, rems,
+    App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Styled as _,
+    Subscription, Window, div, px, relative, rems,
 };
 use hssk_app::{FAILED_ROWS_FILENAME, RowOutcome};
 use hssk_platform::events::{Language, Msg, RowStatus};
 use serde_json::Value;
 
-use crate::app::theme::{SemanticTone, recessed_bg, status_tone};
-use crate::components::{KeyValueGrid, KeyValueItem, PillTabBar, PillTabItem, StatusBadge};
+use crate::app::theme::{SemanticTone, recessed_bg, status_tone, surface_tint};
+use crate::components::{
+    EmptyState, KeyValueGrid, KeyValueItem, PillTabBar, PillTabItem, StatusBadge,
+};
 use crate::i18n::{
     TextKey, format_progress_status, render_all, render_validation_row, tr, translate_status,
 };
@@ -55,6 +57,13 @@ pub const ALL_ROW_STATUSES: &[RowStatus] = &[
     RowStatus::AuthExpired,
     RowStatus::RateLimited,
 ];
+
+/// Events emitted by [`ResultsPanel`] for parent workspace orchestration.
+#[derive(Debug, Clone)]
+pub enum ResultsPanelEvent {
+    StartDryRunRequested,
+    LoadFailedRowsRequested(PathBuf),
+}
 
 /// Active main tab inside [`ResultsPanel`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -95,6 +104,7 @@ impl ResultsChromeState {
         }
     }
 
+    #[allow(dead_code)]
     pub fn toggle_split_view(&mut self) {
         self.split_view = !self.split_view;
         if self.split_view {
@@ -163,11 +173,81 @@ pub struct RowDetail {
     pub row_index: usize,
     pub identifier: String,
     pub status_label: String,
+    pub status_key: StatusFilterKey,
     pub tone: SemanticTone,
     pub patient_id: String,
     pub record_id: String,
     pub message: String,
     pub row_tsv: String,
+}
+
+/// Actionable, plain-language remediation hint for a failed or warning row status.
+pub fn status_guidance_hint(key: StatusFilterKey, lang: Language) -> Option<&'static str> {
+    match (key, lang) {
+        (StatusFilterKey::ValInvalid | StatusFilterKey::Run(RowStatus::Invalid), Language::Vi) => {
+            Some(
+                "Kiểm tra định dạng ngày/số hoặc các cột bắt buộc bị thiếu trong file Excel, lưu lại rồi bấm Kiểm tra lại.",
+            )
+        }
+        (StatusFilterKey::ValInvalid | StatusFilterKey::Run(RowStatus::Invalid), Language::En) => {
+            Some(
+                "Check date/number formats or missing required columns in Excel, save the file, and click Re-validate.",
+            )
+        }
+        (StatusFilterKey::ValWarning, Language::Vi) => Some(
+            "Giá trị nằm ngoài ngưỡng tham chiếu thông thường; vẫn có thể gửi nếu dữ liệu lâm sàng là chính xác.",
+        ),
+        (StatusFilterKey::ValWarning, Language::En) => Some(
+            "Value is outside the typical reference range; still submittable if the clinical data is accurate.",
+        ),
+        (StatusFilterKey::Run(RowStatus::NoPatient), Language::Vi) => Some(
+            "Không tìm thấy bệnh nhân trên hososuckhoe.com.vn theo mã định danh; hãy kiểm tra lại CCCD/BHYT/mã định danh trong Excel.",
+        ),
+        (StatusFilterKey::Run(RowStatus::NoPatient), Language::En) => Some(
+            "Patient not found on hososuckhoe.com.vn by identifier; verify CCCD/BHYT/identifier in Excel.",
+        ),
+        (StatusFilterKey::Run(RowStatus::MultiMatch), Language::Vi) => Some(
+            "Tìm thấy nhiều bệnh nhân trùng khớp; hãy kiểm tra trên cổng để xác nhận mã định danh duy nhất.",
+        ),
+        (StatusFilterKey::Run(RowStatus::MultiMatch), Language::En) => {
+            Some("Multiple patients matched; check the portal to confirm the unique identifier.")
+        }
+        (StatusFilterKey::Run(RowStatus::PendingVerify), Language::Vi) => Some(
+            "Bị gián đoạn giữa lúc gửi; hãy kiểm tra trên hososuckhoe.com.vn xem hồ sơ đã tồn tại chưa trước khi bật Gửi lại dòng chờ xác minh.",
+        ),
+        (StatusFilterKey::Run(RowStatus::PendingVerify), Language::En) => Some(
+            "Interrupted mid-send; verify on hososuckhoe.com.vn whether the record already exists before enabling Retry pending verification.",
+        ),
+        (StatusFilterKey::Run(RowStatus::AuthExpired), Language::Vi) => Some(
+            "Phiên đăng nhập đã hết hạn; hãy đăng nhập lại và chạy lại (các dòng đã gửi trước đó sẽ tự động được bỏ qua).",
+        ),
+        (StatusFilterKey::Run(RowStatus::AuthExpired), Language::En) => Some(
+            "Session expired; sign in again and re-run (already-sent rows are skipped automatically).",
+        ),
+        (StatusFilterKey::Run(RowStatus::RateLimited), Language::Vi) => Some(
+            "Máy chủ đang bận; hãy chờ vài phút hoặc tăng Độ trễ trong Tuỳ chọn nâng cao rồi chạy lại.",
+        ),
+        (StatusFilterKey::Run(RowStatus::RateLimited), Language::En) => Some(
+            "Server is busy; wait a few minutes or increase Delay in Advanced options and re-run.",
+        ),
+        (StatusFilterKey::Run(RowStatus::Failed), Language::Vi) => Some(
+            "Máy chủ từ chối dòng này; hãy đọc chi tiết bên trên, sửa trong failed_rows.xlsx rồi nạp lại để chạy lại.",
+        ),
+        (StatusFilterKey::Run(RowStatus::Failed), Language::En) => Some(
+            "Server rejected this row; read the detail above, edit it in failed_rows.xlsx, and reload to retry.",
+        ),
+        (
+            StatusFilterKey::All
+            | StatusFilterKey::Run(
+                RowStatus::Created
+                | RowStatus::Updated
+                | RowStatus::Deleted
+                | RowStatus::DryRunOk
+                | RowStatus::SkippedAlready,
+            ),
+            _,
+        ) => None,
+    }
 }
 
 /// Validation finding for a single Excel row (offline pass).
@@ -559,6 +639,7 @@ impl ResultTableModel {
             row_index: row.row_index,
             identifier: row.identifier.clone(),
             status_label: row.status_label(self.lang).to_string(),
+            status_key: row.status_key,
             tone: row.tone,
             patient_id: row.patient_id.clone(),
             record_id: row.record_id.clone(),
@@ -961,14 +1042,17 @@ pub struct ResultsPanel {
     last_results_file: Option<PathBuf>,
     last_failed_rows_file: Option<PathBuf>,
     last_failed_count: usize,
+    validation_clean_total: Option<usize>,
     _subs: Vec<Subscription>,
 }
+
+impl EventEmitter<ResultsPanelEvent> for ResultsPanel {}
 
 impl ResultsPanel {
     pub fn new(
         lang: Language,
         initial_splitter_ratio: f32,
-        initial_split_view: bool,
+        _initial_split_view: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -1072,7 +1156,7 @@ impl ResultsPanel {
             inspector_resizable,
             splitter_ratio: initial_splitter_ratio.clamp(0.15, 0.75),
             last_font_size,
-            chrome: ResultsChromeState::new(initial_split_view),
+            chrome: ResultsChromeState::new(false),
             syncing_table_selection: false,
             logs: LogBuffer::default(),
             counts: HashMap::new(),
@@ -1090,6 +1174,7 @@ impl ResultsPanel {
             last_results_file: None,
             last_failed_rows_file: None,
             last_failed_count: 0,
+            validation_clean_total: None,
             _subs: vec![sub_filter, sub_resize, obs_theme, obs_table, sub_table],
         }
     }
@@ -1132,6 +1217,7 @@ impl ResultsPanel {
         self.last_results_file = None;
         self.last_failed_rows_file = None;
         self.last_failed_count = 0;
+        self.validation_clean_total = None;
         self.run_start = Instant::now();
 
         self.syncing_table_selection = true;
@@ -1174,10 +1260,16 @@ impl ResultsPanel {
         cx.notify();
     }
 
+    pub fn set_validation_clean(&mut self, total_rows: usize, cx: &mut Context<Self>) {
+        self.validation_clean_total = Some(total_rows);
+        cx.notify();
+    }
+
     pub fn add_rows(&mut self, outcomes: Vec<RowOutcome>, cx: &mut Context<Self>) {
         if outcomes.is_empty() {
             return;
         }
+        self.validation_clean_total = None;
         self.table_state.update(cx, |table, _| {
             let model = &mut table.delegate_mut().model;
             for outcome in outcomes {
@@ -1190,6 +1282,7 @@ impl ResultsPanel {
     }
 
     pub fn add_validation_row(&mut self, problem: ValidationProblem, cx: &mut Context<Self>) {
+        self.validation_clean_total = None;
         let row = ResultRow::from_validation(&problem);
         self.table_state.update(cx, |table, _| {
             table.delegate_mut().model.enqueue(row);
@@ -1681,6 +1774,49 @@ impl ResultsPanel {
                                             .child(msg_display),
                                     ),
                             )
+                            .when_some(
+                                status_guidance_hint(detail.status_key, lang),
+                                |this, hint| {
+                                    this.child(
+                                        v_flex()
+                                            .gap_1p5()
+                                            .child(
+                                                h_flex()
+                                                    .items_center()
+                                                    .gap_1p5()
+                                                    .child(
+                                                        Icon::new(IconName::Info)
+                                                            .with_size(Size::XSmall)
+                                                            .text_color(theme.info),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(theme.info)
+                                                            .child(tr(
+                                                                lang,
+                                                                TextKey::InspectorGuidanceHeading,
+                                                            )),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .w_full()
+                                                    .p_2p5()
+                                                    .rounded(theme.radius_tokens().md)
+                                                    .border_1()
+                                                    .border_color(theme.info.alpha(0.32))
+                                                    .bg(surface_tint(theme.info, theme.is_dark()))
+                                                    .text_xs()
+                                                    .line_height(relative(1.5))
+                                                    .text_color(theme.foreground)
+                                                    .whitespace_normal()
+                                                    .child(hint),
+                                            ),
+                                    )
+                                },
+                            )
                             .child(
                                 h_flex()
                                     .items_center()
@@ -1908,20 +2044,11 @@ impl Render for ResultsPanel {
                 menu
             });
 
-        // Split view & Inspector toggle icon buttons
-        let split_active = self.chrome.split_view;
         let inspector_active = self.chrome.inspector_open;
-
-        let split_toggle_btn = Toggle::new("results-toggle-split")
-            .outline()
-            .xsmall()
-            .checked(split_active)
-            .tooltip(tr(lang, TextKey::TooltipSplitView))
-            .icon(Icon::new(IconName::Rows2).with_size(Size::XSmall))
-            .on_click(cx.listener(|this, _checked: &bool, _window, cx| {
-                this.chrome.toggle_split_view();
-                cx.notify();
-            }));
+        let clean_ready_total = (self.chrome.results_tab == ResultsTab::Table && !has_rows)
+            .then_some(self.validation_clean_total)
+            .flatten();
+        let is_clean_ready = clean_ready_total.is_some();
 
         let inspector_toggle_btn = Toggle::new("results-toggle-inspector")
             .outline()
@@ -1975,28 +2102,61 @@ impl Render for ResultsPanel {
                     .items_center()
                     .gap_1p5()
                     .flex_shrink_0()
-                    .child(
-                        div()
-                            .w(rems(9.25))
-                            .child(Input::new(&self.filter_input).with_size(Size::XSmall)),
-                    )
-                    .child(status_dropdown)
-                    .child(
-                        Checkbox::new("results-problems-only")
-                            .xsmall()
-                            .label(tr(lang, TextKey::ChkProblemsOnly))
-                            .checked(problems_only)
-                            .on_change(cx.listener(|this, checked: &bool, _window, cx| {
-                                this.set_problems_only(*checked, cx);
-                            })),
-                    )
-                    .child(split_toggle_btn)
+                    .when(!is_clean_ready, |this| {
+                        this.child(
+                            div()
+                                .w(rems(9.25))
+                                .child(Input::new(&self.filter_input).with_size(Size::XSmall)),
+                        )
+                        .child(status_dropdown)
+                        .child(
+                            Checkbox::new("results-problems-only")
+                                .xsmall()
+                                .label(tr(lang, TextKey::ChkProblemsOnly))
+                                .checked(problems_only)
+                                .on_change(cx.listener(|this, checked: &bool, _window, cx| {
+                                    this.set_problems_only(*checked, cx);
+                                })),
+                        )
+                    })
                     .child(inspector_toggle_btn),
             );
 
         // Main Content (flex_1, min_h_0)
         let main_content = match self.chrome.results_tab {
             ResultsTab::Logs => self.render_full_logs_view(cx).into_any_element(),
+            ResultsTab::Table if clean_ready_total.is_some() => {
+                let total_rows = clean_ready_total.unwrap_or(0);
+                let ready_title = match lang {
+                    Language::Vi => format!(
+                        "{} ({total_rows} dòng)",
+                        tr(lang, TextKey::ReadyValidationTitle)
+                    ),
+                    Language::En => format!(
+                        "{} ({total_rows} rows)",
+                        tr(lang, TextKey::ReadyValidationTitle)
+                    ),
+                };
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .size_full()
+                    .child(
+                        EmptyState::new(IconName::CircleCheck, ready_title)
+                            .description(tr(lang, TextKey::ReadyValidationDesc))
+                            .action(
+                                Button::new("results-ready-start-dry-run")
+                                    .primary()
+                                    .small()
+                                    .icon(IconName::Play)
+                                    .label(tr(lang, TextKey::BtnStartDryRun))
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        cx.emit(ResultsPanelEvent::StartDryRunRequested);
+                                    })),
+                            ),
+                    )
+                    .into_any_element()
+            }
             ResultsTab::Table if self.chrome.split_view => {
                 let logs_empty = self.logs.is_empty();
                 let joined = self.logs.joined();
@@ -2171,6 +2331,8 @@ impl Render for ResultsPanel {
                     .gap_1p5()
                     .flex_shrink_0()
                     .when_some(open_failed_path, |this, failed_path| {
+                        let open_path = failed_path.clone();
+                        let load_path = failed_path;
                         let label =
                             format!("{} ({failed_count})", tr(lang, TextKey::BtnOpenFailedRows));
                         this.child(
@@ -2183,8 +2345,21 @@ impl Render for ResultsPanel {
                                 .label(label)
                                 .tooltip(tr(lang, TextKey::TipOpenFailedRows))
                                 .on_click(move |_, _, _| {
-                                    let _ = open::that(&failed_path);
+                                    let _ = open::that(&open_path);
                                 }),
+                        )
+                        .child(
+                            Button::new("results-load-failed-rows")
+                                .secondary()
+                                .compact()
+                                .xsmall()
+                                .icon(IconName::RotateCcw)
+                                .label(tr(lang, TextKey::HistoryLoadFailedRows))
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.emit(ResultsPanelEvent::LoadFailedRowsRequested(
+                                        load_path.clone(),
+                                    ));
+                                })),
                         )
                     })
                     .child(
@@ -2411,11 +2586,62 @@ mod tests {
         let detail = model.selected_row_detail(Some(0)).expect("row 0 detail");
         assert_eq!(detail.row_index, 4);
         assert_eq!(detail.identifier, "027085001927");
+        assert_eq!(detail.status_key, StatusFilterKey::Run(RowStatus::Failed));
         assert_eq!(detail.patient_id, "1004");
         assert_eq!(detail.record_id, "2004");
         assert_eq!(detail.tone, SemanticTone::Danger);
         assert!(detail.message.contains("Chi tiết lỗi dài đầy đủ"));
         assert!(detail.row_tsv.contains("027085001927"));
+
+        let mut val_model = ResultTableModel::new(Language::En);
+        val_model.reset(true);
+        val_model.enqueue(ResultRow::from_validation(&ValidationProblem {
+            row_index: 7,
+            identifier: "027085001928".to_string(),
+            errors: vec![Msg::new(MessageCode::CoerceMissingRequired).with("col", "DOB")],
+            warnings: vec![],
+        }));
+        val_model.flush_pending();
+        let val_detail = val_model.selected_row_detail(Some(0)).expect("val detail");
+        assert_eq!(val_detail.status_key, StatusFilterKey::ValInvalid);
+    }
+
+    #[test]
+    fn status_guidance_hint_covers_problem_statuses_and_omits_successes() {
+        for lang in [Language::Vi, Language::En] {
+            for key in [
+                StatusFilterKey::ValInvalid,
+                StatusFilterKey::Run(RowStatus::Invalid),
+                StatusFilterKey::ValWarning,
+                StatusFilterKey::Run(RowStatus::NoPatient),
+                StatusFilterKey::Run(RowStatus::MultiMatch),
+                StatusFilterKey::Run(RowStatus::PendingVerify),
+                StatusFilterKey::Run(RowStatus::AuthExpired),
+                StatusFilterKey::Run(RowStatus::RateLimited),
+                StatusFilterKey::Run(RowStatus::Failed),
+            ] {
+                let hint = status_guidance_hint(key, lang);
+                assert!(
+                    hint.is_some_and(|s| !s.trim().is_empty()),
+                    "expected non-empty hint for {key:?} ({lang:?})"
+                );
+            }
+
+            for ok_key in [
+                StatusFilterKey::All,
+                StatusFilterKey::Run(RowStatus::Created),
+                StatusFilterKey::Run(RowStatus::Updated),
+                StatusFilterKey::Run(RowStatus::Deleted),
+                StatusFilterKey::Run(RowStatus::DryRunOk),
+                StatusFilterKey::Run(RowStatus::SkippedAlready),
+            ] {
+                assert_eq!(
+                    status_guidance_hint(ok_key, lang),
+                    None,
+                    "expected no hint for {ok_key:?} ({lang:?})"
+                );
+            }
+        }
     }
 
     #[test]

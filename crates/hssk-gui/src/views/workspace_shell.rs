@@ -20,6 +20,7 @@ use gpui_kit::{
     Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
     px, relative, rems,
 };
+use hssk_app::BatchMode;
 use hssk_platform::auth::{ProfileData, ProfileOutcome, mask};
 use hssk_platform::events::Language;
 use hssk_platform::maintenance::{find_old_runs, purge_runs};
@@ -49,7 +50,7 @@ use crate::dialogs::{
 use crate::i18n::{TextKey, format_ttl, tr};
 use crate::views::batch_workspace::{BatchWorkspaceEvent, BatchWorkspaceView};
 use crate::views::guide_view::{GuideEvent, GuideTab, GuideView};
-use crate::views::history_view::HistoryView;
+use crate::views::history_view::{HistoryView, HistoryViewEvent};
 use crate::views::settings_view::{SettingsEvent, SettingsView};
 
 #[derive(Debug, Clone)]
@@ -91,6 +92,14 @@ fn nav_target_element_id(target: &NavTarget) -> SharedString {
         NavTarget::History => "ws-tab-history".into(),
         NavTarget::Settings => "ws-tab-settings".into(),
         NavTarget::Guide => "ws-tab-guide".into(),
+    }
+}
+
+fn batch_mode_from_history_kind(kind: &str) -> BatchMode {
+    match kind.to_ascii_lowercase().as_str() {
+        "update" => BatchMode::Update,
+        "delete" => BatchMode::Delete,
+        _ => BatchMode::Create,
     }
 }
 
@@ -211,6 +220,38 @@ impl WorkspaceShellView {
                 }
                 BatchWorkspaceEvent::DiscardConfigAndNavigate(target) => {
                     this.force_navigate(target.clone(), window, cx);
+                }
+                BatchWorkspaceEvent::RequestSignIn => {
+                    cx.emit(WorkspaceEvent::SignInRequested);
+                }
+                BatchWorkspaceEvent::RetryProfile => {
+                    this.retry_profile(cx);
+                }
+            },
+        );
+
+        let sub_history = cx.subscribe_in(
+            &history_view,
+            window,
+            |this, _, ev: &HistoryViewEvent, window, cx| match ev {
+                HistoryViewEvent::LoadFailedRows {
+                    module_id,
+                    kind,
+                    path,
+                } => {
+                    if this.is_pipeline_busy(cx) {
+                        return;
+                    }
+                    let mode = batch_mode_from_history_kind(kind);
+                    let target = NavTarget::ClinicalModule(module_id.clone());
+                    this.select_nav_target(target.clone(), window, cx);
+                    if this.nav_target == target {
+                        let module_id = module_id.clone();
+                        let path = path.clone();
+                        this.batch_view.update(cx, |b, cx| {
+                            b.load_workbook_for_mode(module_id, mode, path, window, cx);
+                        });
+                    }
                 }
             },
         );
@@ -334,6 +375,7 @@ impl WorkspaceShellView {
                 obs_guide,
                 obs_theme,
                 sub_batch,
+                sub_history,
                 sub_session,
                 sub_updater,
                 sub_settings,
@@ -1749,7 +1791,21 @@ impl Render for WorkspaceShellView {
 
 #[cfg(test)]
 mod tests {
-    use super::{NavTarget, monogram_from_label, nav_target_element_id};
+    use hssk_app::BatchMode;
+
+    use super::{
+        NavTarget, batch_mode_from_history_kind, monogram_from_label, nav_target_element_id,
+    };
+
+    #[test]
+    fn batch_mode_from_history_kind_maps_update_delete_and_defaults_to_create() {
+        assert_eq!(batch_mode_from_history_kind("update"), BatchMode::Update);
+        assert_eq!(batch_mode_from_history_kind("UPDATE"), BatchMode::Update);
+        assert_eq!(batch_mode_from_history_kind("delete"), BatchMode::Delete);
+        assert_eq!(batch_mode_from_history_kind("Delete"), BatchMode::Delete);
+        assert_eq!(batch_mode_from_history_kind("create"), BatchMode::Create);
+        assert_eq!(batch_mode_from_history_kind("unknown"), BatchMode::Create);
+    }
 
     #[test]
     fn monogram_extracts_uppercase_initials_with_vietnamese_diacritics() {

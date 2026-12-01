@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -11,13 +12,13 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, EventEmitter, ExternalPaths, FontWeight,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, ExternalPaths, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, rems,
 };
 use hssk_app::{
-    AutofillSummary, BatchMode, ExecutionMode, RunOutcome, TemplateMode, ValidationReport,
-    has_resolved_facility_id,
+    AutofillSummary, BatchMode, ExecutionMode, FAILED_ROWS_FILENAME, RunOutcome, TemplateMode,
+    ValidationReport, has_resolved_facility_id,
 };
 use hssk_platform::events::{Language, LogLevel, MessageCode, RowStatus};
 use hssk_platform::ui_settings::{RunMode, UiSettings};
@@ -30,13 +31,16 @@ use crate::components::{
     BannerAction, DropZone, ErrorBanner, ErrorBannerKind, KeyValueGrid, KeyValueItem, PillTabBar,
     PillTabItem, SafetyStep, SafetyStepper, SegmentedControl, SegmentedOption,
 };
+use crate::controllers::batch_job::{ValidationSummary, effective_row_count};
 use crate::controllers::{BatchJobController, BatchJobEvent, SessionController, SessionEvent};
-use crate::dialogs::confirm_production::{build_confirm_message, open_confirm_production_dialog};
+use crate::dialogs::confirm_production::{LiveConfirmContext, open_confirm_production_dialog};
 use crate::i18n::{TextKey, format_mapping_error, render_log, tr};
 use crate::views::module_config_panel::{
     ModuleConfigEvent, ModuleConfigPanel, PendingConfigDiscard,
 };
-use crate::views::results_panel::{CounterBadge, ResultsPanel, ValidationProblem};
+use crate::views::results_panel::{
+    CounterBadge, ResultsPanel, ResultsPanelEvent, ValidationProblem,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkspaceTab {
@@ -49,6 +53,8 @@ pub enum BatchWorkspaceEvent {
     RunCompleted,
     OpenModuleGuide(String),
     DiscardConfigAndNavigate(NavTarget),
+    RequestSignIn,
+    RetryProfile,
 }
 
 /// Pure pre-run Start button readiness calculation (unit-tested independently).
@@ -109,6 +115,53 @@ pub fn first_excel_path(paths: &[PathBuf]) -> Option<PathBuf> {
     })
 }
 
+/// Format the Band 4 Advanced Options button label with an inline summary of active overrides.
+pub fn format_advanced_options_label(lang: Language, limit: usize, delay_secs: f64) -> String {
+    let base = tr(lang, TextKey::BtnAdvancedOptions);
+    let has_custom_delay = (delay_secs - 1.0).abs() > 0.05;
+    match (limit > 0, has_custom_delay, lang) {
+        (true, true, Language::Vi) => format!("{base} · Giới hạn {limit} · {delay_secs:.1}s"),
+        (true, true, Language::En) => format!("{base} · Limit {limit} · {delay_secs:.1}s"),
+        (true, false, Language::Vi) => format!("{base} · Giới hạn {limit}"),
+        (true, false, Language::En) => format!("{base} · Limit {limit}"),
+        (false, true, _) => format!("{base} · {delay_secs:.1}s"),
+        (false, false, _) => base.to_string(),
+    }
+}
+
+/// Format the Band 4 focal Start CTA label, appending effective row count when validated.
+pub fn format_start_cta_label(
+    lang: Language,
+    dry_run: bool,
+    mode: BatchMode,
+    last_validation: Option<ValidationSummary>,
+    limit: usize,
+) -> String {
+    let base = if dry_run {
+        tr(lang, TextKey::BtnStartDryRun)
+    } else {
+        match mode {
+            BatchMode::Create => tr(lang, TextKey::BtnStartCreateLive),
+            BatchMode::Update => tr(lang, TextKey::BtnStartUpdateLive),
+            BatchMode::Delete => tr(lang, TextKey::BtnStartDeleteLive),
+        }
+    };
+    let Some(val) = last_validation else {
+        return base.to_string();
+    };
+    let count = effective_row_count(val.total_rows, limit);
+    match lang {
+        Language::Vi => format!("{base} ({count} dòng)"),
+        Language::En => {
+            if count == 1 {
+                format!("{base} (1 row)")
+            } else {
+                format!("{base} ({count} rows)")
+            }
+        }
+    }
+}
+
 /// Clinical batch workflow workspace rendered as Linear's flat edge-to-edge hairline bands:
 /// module header + file tools, mode/config pill tabs + safety stepper, inline workbook drop strip,
 /// safety switch + focal CTA, and edge-to-edge results panel with right row inspector (or per-module Config panel).
@@ -125,6 +178,8 @@ pub struct BatchWorkspaceView {
     mapping_default_facility: Option<String>,
     notice: Option<(ErrorBannerKind, String)>,
     autofill_summary: Option<AutofillSummary>,
+    advanced_open: bool,
+    workflow_banner_dismissed: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -171,15 +226,21 @@ impl BatchWorkspaceView {
             }
         });
 
-        let results_panel = cx.new(|cx| {
-            ResultsPanel::new(
-                lang,
-                initial_ui.splitter_ratio,
-                initial_ui.results_split_view,
-                window,
-                cx,
-            )
-        });
+        let results_panel =
+            cx.new(|cx| ResultsPanel::new(lang, initial_ui.splitter_ratio, false, window, cx));
+        let sub_results = cx.subscribe_in(
+            &results_panel,
+            window,
+            |this, _, ev: &ResultsPanelEvent, window, cx| match ev {
+                ResultsPanelEvent::StartDryRunRequested => {
+                    this.batch.update(cx, |b, cx| b.set_dry_run(true, cx));
+                    this.request_start_run(window, cx);
+                }
+                ResultsPanelEvent::LoadFailedRowsRequested(path) => {
+                    this.set_excel_path(path.clone(), cx);
+                }
+            },
+        );
 
         let active_tab = WorkspaceTab::Mode(batch.read(cx).batch_mode());
         let initial_module_id = batch.read(cx).module_id().to_string();
@@ -199,6 +260,10 @@ impl BatchWorkspaceView {
                         this.active_tab = WorkspaceTab::Mode(*target);
                         this.batch.update(cx, |b, cx| b.set_batch_mode(*target, cx));
                         this.autofill_summary = None;
+                        this.workflow_banner_dismissed = false;
+                        if this.has_file(cx) {
+                            this.start_validate(cx);
+                        }
                         cx.notify();
                     }
                     PendingConfigDiscard::Nav(target) => {
@@ -223,6 +288,7 @@ impl BatchWorkspaceView {
                 cx.notify();
             }
             BatchJobEvent::Validated(report) => {
+                this.workflow_banner_dismissed = false;
                 this.handle_validation_finished(report, cx);
             }
             BatchJobEvent::ValidationFailed(msg) => {
@@ -239,6 +305,7 @@ impl BatchWorkspaceView {
             BatchJobEvent::Autofilled(summary) => {
                 this.autofill_summary = Some(summary.clone());
                 this.notice = None;
+                this.workflow_banner_dismissed = false;
                 cx.notify();
             }
             BatchJobEvent::AutofillFailed(msg) => {
@@ -289,10 +356,12 @@ impl BatchWorkspaceView {
                 }
             }
             BatchJobEvent::Finished(outcome) => {
+                this.workflow_banner_dismissed = false;
                 this.handle_run_finished(outcome, cx);
                 cx.emit(BatchWorkspaceEvent::RunCompleted);
             }
             BatchJobEvent::RunFailed(msg) => {
+                this.workflow_banner_dismissed = false;
                 this.results_panel.update(cx, |p, cx| {
                     p.flush_now(cx);
                     p.set_status(tr(this.lang, TextKey::LblError), cx);
@@ -319,6 +388,13 @@ impl BatchWorkspaceView {
             }
         });
 
+        if batch.read(cx).input_path().is_some() {
+            cx.spawn(async move |this, cx| {
+                let _ = this.update(cx, |view, cx| view.start_validate(cx));
+            })
+            .detach();
+        }
+
         Self {
             lang,
             services,
@@ -332,10 +408,13 @@ impl BatchWorkspaceView {
             mapping_default_facility,
             notice: None,
             autofill_summary: None,
+            advanced_open: false,
+            workflow_banner_dismissed: false,
             _subs: vec![
                 sub_delay,
                 sub_limit,
                 sub_batch,
+                sub_results,
                 obs_batch,
                 obs_session,
                 sub_session,
@@ -395,8 +474,30 @@ impl BatchWorkspaceView {
             .update(cx, |c, cx| c.set_module(&module_id, window, cx));
         self.active_tab = WorkspaceTab::Mode(self.batch.read(cx).batch_mode());
         self.autofill_summary = None;
+        self.workflow_banner_dismissed = false;
         self.refresh_facility_from_mapping(cx);
         cx.notify();
+    }
+
+    pub fn load_workbook_for_mode(
+        &mut self,
+        module_id: String,
+        mode: BatchMode,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_busy(cx) {
+            return;
+        }
+        if self.active_module_id(cx) != module_id {
+            self.set_module_id(module_id, window, cx);
+        }
+        self.active_tab = WorkspaceTab::Mode(mode);
+        self.batch.update(cx, |b, cx| b.set_batch_mode(mode, cx));
+        self.autofill_summary = None;
+        self.workflow_banner_dismissed = false;
+        self.set_excel_path(path, cx);
     }
 
     pub fn set_language(&mut self, lang: Language, window: &mut Window, cx: &mut Context<Self>) {
@@ -527,8 +628,10 @@ impl BatchWorkspaceView {
     }
 
     pub fn set_excel_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.workflow_banner_dismissed = false;
         self.batch
             .update(cx, |b, cx| b.set_input_path(Some(path), cx));
+        self.start_validate(cx);
     }
 
     pub fn handle_dropped_paths(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
@@ -691,8 +794,12 @@ impl BatchWorkspaceView {
                 }
             }
             p.flush_now(cx);
-            if report.invalid_rows == 0 && report.warning_count == 0 {
+            if report.invalid_rows == 0
+                && report.warning_count == 0
+                && report.header_warnings.is_empty()
+            {
                 p.set_status(tr(lang, TextKey::MsgNoIssues), cx);
+                p.set_validation_clean(report.total_rows, cx);
             } else {
                 let st = match lang {
                     Language::Vi => format!("Kiểm tra xong ({} hàng).", report.total_rows),
@@ -734,15 +841,51 @@ impl BatchWorkspaceView {
         let b = self.batch.read(cx);
         let dry_run = b.dry_run();
         let mode = b.batch_mode();
-        let validated = b.is_validated();
+        let last_validation = b.last_validation();
+        let validation_ran = last_validation.is_some();
+        let invalid_rows = last_validation.map_or(0, |v| v.invalid_rows);
+        let limit = self.parsed_limit(cx) as usize;
+        let file_name = b
+            .input_path()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .map(str::to_string)
+            .unwrap_or_default();
+        let total_rows = last_validation
+            .map(|v| v.total_rows)
+            .or_else(|| b.last_outcome().map(|o| o.summary.total));
+        let rows_to_process = total_rows.map(|total| effective_row_count(total, limit));
+        let dry_run_passed = b.last_dry_run_passed();
+        let retry_pending = mode == BatchMode::Create && b.retry_pending();
+        let facility_label = self
+            .session
+            .read(cx)
+            .profile()
+            .map(|p| p.identity_label())
+            .or_else(|| {
+                self.mapping_default_facility
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|id| format!("CSYT {id}"))
+            });
 
         if !dry_run {
-            let msg = build_confirm_message(self.lang, mode, validated, 0);
+            let ctx = LiveConfirmContext {
+                file_name,
+                rows_to_process,
+                total_rows,
+                facility_label,
+                validated: validation_ran,
+                invalid_rows,
+                dry_run_passed,
+                retry_pending,
+            };
             let ws = cx.entity().downgrade();
             open_confirm_production_dialog(
                 self.lang,
                 mode,
-                msg,
+                ctx,
                 move |exec_mode, _window, cx| {
                     let _ = ws.update(cx, |view, cx| {
                         view.launch_batch_run(exec_mode, cx);
@@ -955,22 +1098,18 @@ impl BatchWorkspaceView {
         }
     }
 
-    /// Band 1 (`40px`, `border_b_1`): active module title + id tag on left;
-    /// `Chọn file Excel…` + `Mẫu Excel…` (in mode tabs) + `?` guide button on right.
+    /// Band 1 (`40px`, `border_b_1`): active module title on left;
+    /// `Chọn file Excel…` + `Mẫu Excel…` (only when a workbook is loaded in mode tabs) + `?` guide button on right.
     fn render_band1_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let lang = self.lang;
         let b = self.batch.read(cx);
         let busy = b.is_busy();
+        let has_file = b.input_path().is_some();
         let module = b.active_module();
         let module_title = module.display_name(lang);
         let module_id = module.id();
-        let field_count = module.schema().fields().len();
-        let meta_tag = match lang {
-            Language::Vi => format!("{field_count} trường · {module_id}"),
-            Language::En => format!("{field_count} fields · {module_id}"),
-        };
-        let show_file_actions = matches!(self.active_tab, WorkspaceTab::Mode(_));
+        let show_file_actions = has_file && matches!(self.active_tab, WorkspaceTab::Mode(_));
 
         h_flex()
             .h_10()
@@ -982,31 +1121,13 @@ impl BatchWorkspaceView {
             .border_b_1()
             .border_color(theme.border)
             .child(
-                h_flex()
-                    .items_center()
-                    .gap_2()
+                div()
                     .min_w_0()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.foreground)
-                            .truncate()
-                            .child(module_title),
-                    )
-                    .child(
-                        div()
-                            .px_1p5()
-                            .py_0p5()
-                            .rounded(theme.radius_tokens().sm)
-                            .border_1()
-                            .border_color(theme.border)
-                            .bg(recessed_bg(theme))
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .whitespace_nowrap()
-                            .child(meta_tag),
-                    ),
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.foreground)
+                    .truncate()
+                    .child(module_title),
             )
             .child(
                 h_flex()
@@ -1090,6 +1211,10 @@ impl BatchWorkspaceView {
                             this.active_tab = WorkspaceTab::Mode(target);
                             this.batch.update(cx, |b, cx| b.set_batch_mode(target, cx));
                             this.autofill_summary = None;
+                            this.workflow_banner_dismissed = false;
+                            if this.has_file(cx) {
+                                this.start_validate(cx);
+                            }
                             cx.notify();
                         }
                     });
@@ -1168,13 +1293,179 @@ impl BatchWorkspaceView {
             .when(show_stepper, |this| this.child(stepper))
     }
 
+    /// Centered hero drag-and-drop card shown when no workbook is loaded yet.
+    fn render_hero_empty_state(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let lang = self.lang;
+        let b = self.batch.read(cx);
+        let busy = b.is_busy();
+        let mode = b.batch_mode();
+        let radius = theme.radius_tokens();
+        let drag_bg = theme.drop_target;
+        let drag_border = theme.drag_border;
+
+        let mode_note = match mode {
+            BatchMode::Create => None,
+            BatchMode::Update => Some(tr(lang, TextKey::MsgUpdateNeedsRecordId)),
+            BatchMode::Delete => Some(tr(lang, TextKey::MsgDeleteNeedsRecordId)),
+        };
+
+        let recent_files: Vec<String> = self
+            .services
+            .ui_settings
+            .lock()
+            .map(|u| u.recent_files.iter().take(4).cloned().collect())
+            .unwrap_or_default();
+
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .items_center()
+            .justify_center()
+            .p_6()
+            .child(
+                v_flex()
+                    .id("ws-hero-drop-card")
+                    .w_full()
+                    .max_w(rems(36.0))
+                    .p_6()
+                    .gap_4()
+                    .items_center()
+                    .rounded(radius.lg)
+                    .border_1()
+                    .border_dashed()
+                    .border_color(theme.input)
+                    .bg(recessed_bg(theme))
+                    .when(!busy, |this| {
+                        this.drag_over::<ExternalPaths>(move |style, _paths, _window, _cx| {
+                            style.border_color(drag_border).bg(drag_bg)
+                        })
+                        .on_drop::<ExternalPaths>(cx.listener(|this, paths, _, cx| {
+                            this.handle_dropped_paths(paths, cx);
+                        }))
+                    })
+                    .child(
+                        v_flex()
+                            .id("ws-hero-drop-target")
+                            .w_full()
+                            .items_center()
+                            .gap_2()
+                            .text_center()
+                            .when(!busy, |this| {
+                                this.on_click(cx.listener(|this, _, _window, cx| {
+                                    this.choose_excel(cx);
+                                }))
+                            })
+                            .child(
+                                div()
+                                    .size_10()
+                                    .rounded(radius.lg)
+                                    .border_1()
+                                    .border_color(theme.primary.alpha(0.28))
+                                    .bg(surface_tint(theme.primary, theme.is_dark()))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        Icon::new(IconName::FileSpreadsheet)
+                                            .with_size(Size::Small)
+                                            .text_color(theme.primary),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.foreground)
+                                    .child(tr(lang, TextKey::HeroDropTitle)),
+                            )
+                            .child(
+                                div()
+                                    .max_w(rems(30.0))
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(tr(lang, TextKey::HeroDropSubtitle)),
+                            )
+                            .when_some(mode_note, |this, note| {
+                                this.child(
+                                    div()
+                                        .max_w(rems(30.0))
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(note),
+                                )
+                            }),
+                    )
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .justify_center()
+                            .gap_2()
+                            .flex_wrap()
+                            .child(
+                                Button::new("ws-hero-choose-excel")
+                                    .primary()
+                                    .small()
+                                    .icon(IconName::FolderOpen)
+                                    .label(tr(lang, TextKey::BtnChooseExcel))
+                                    .disabled(busy)
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        this.choose_excel(cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("ws-hero-download-template")
+                                    .secondary()
+                                    .small()
+                                    .icon(IconName::FileSpreadsheet)
+                                    .label(tr(lang, TextKey::BtnDownloadTemplate))
+                                    .disabled(busy)
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        this.make_excel_template(cx);
+                                    })),
+                            ),
+                    )
+                    .when(!recent_files.is_empty(), |this| {
+                        this.child(div().w_full().h_px().bg(theme.border)).child(
+                            v_flex()
+                                .w_full()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.muted_foreground)
+                                        .child(tr(lang, TextKey::HeroRecentHeading)),
+                                )
+                                .children(recent_files.into_iter().enumerate().map(
+                                    |(idx, path_str)| {
+                                        let label = elide_middle(&path_str, 58);
+                                        Button::new(("ws-hero-recent", idx))
+                                            .ghost()
+                                            .compact()
+                                            .xsmall()
+                                            .icon(IconName::Clock)
+                                            .label(label)
+                                            .disabled(busy)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.open_recent_file(path_str.clone(), cx);
+                                            }))
+                                    },
+                                )),
+                        )
+                    }),
+            )
+    }
+
     /// Band 3 (`min_h 42px`, `border_b_1`, `recessed_bg`): inline `DropZone` + `Gần đây ▾` on left;
-    /// conditional `Tự điền Mã hồ sơ` + `Kiểm tra` / `Đã kiểm tra` on right.
+    /// `Mở file Excel`, conditional `Tự điền Mã hồ sơ`, and `Kiểm tra lại` on right.
     fn render_band3_workbook_strip(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let lang = self.lang;
         let b = self.batch.read(cx);
         let busy = b.is_busy();
+        let validating = b.is_validating();
         let mode = b.batch_mode();
         let caps = b.active_module().capabilities();
         let input_path = b.input_path().cloned();
@@ -1259,18 +1550,14 @@ impl BatchWorkspaceView {
         } else {
             IconName::FileCheck
         };
-        let validate_label = if validated {
-            tr(lang, TextKey::LblValidatedBadge)
-        } else {
-            tr(lang, TextKey::BtnValidate)
-        };
 
         let validate_btn = Button::new("ws-validate")
             .secondary()
             .compact()
             .small()
             .icon(validate_icon)
-            .label(validate_label)
+            .label(tr(lang, TextKey::BtnRevalidate))
+            .loading(validating)
             .tooltip_with_action(
                 tr(lang, TextKey::TipValidate),
                 &ValidateFile,
@@ -1307,6 +1594,20 @@ impl BatchWorkspaceView {
                     .items_center()
                     .gap_1p5()
                     .flex_shrink_0()
+                    .when_some(input_path, |this, path_to_open| {
+                        this.child(
+                            Button::new("ws-open-excel-file")
+                                .secondary()
+                                .compact()
+                                .small()
+                                .icon(IconName::ExternalLink)
+                                .label(tr(lang, TextKey::BtnOpenExcelFile))
+                                .disabled(busy)
+                                .on_click(move |_, _, _| {
+                                    let _ = open::that(&path_to_open);
+                                }),
+                        )
+                    })
                     .when(show_autofill, |this| {
                         this.child(
                             Button::new("ws-autofill-record-id")
@@ -1370,7 +1671,7 @@ impl BatchWorkspaceView {
                             .flex_shrink_0()
                             .child(
                                 Button::new("ws-load-autofilled")
-                                    .secondary()
+                                    .primary()
                                     .compact()
                                     .xsmall()
                                     .icon(IconName::FileSpreadsheet)
@@ -1424,8 +1725,8 @@ impl BatchWorkspaceView {
             )
     }
 
-    /// Band 4 (`min_h 44px`, `border_b_1`): `SegmentedControl` safety toggle + delay/limit +
-    /// create-only `--retry-pending` on left; ONE focal CTA + `Dừng` on right.
+    /// Band 4 (`min_h 44px`, `border_b_1`): `SegmentedControl` safety toggle + Advanced options
+    /// drawer toggle + conditional create-only pending retry on left; ONE focal CTA + `Dừng` on right.
     fn render_band4_execution_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let lang = self.lang;
@@ -1434,19 +1735,15 @@ impl BatchWorkspaceView {
         let mode = b.batch_mode();
         let dry_run = b.dry_run();
         let retry_pending = b.retry_pending();
+        let show_retry_pending =
+            mode == BatchMode::Create && (b.has_pending_verify() || retry_pending);
+        let limit = self.parsed_limit(cx) as usize;
+        let delay_secs = self.parsed_delay(cx);
+        let adv_label = format_advanced_options_label(lang, limit, delay_secs);
+        let start_label = format_start_cta_label(lang, dry_run, mode, b.last_validation(), limit);
         let readiness = self.start_readiness(cx);
         let start_enabled = readiness == StartBlockReason::Ready;
         let start_tooltip = self.start_tooltip(cx);
-
-        let start_label = if dry_run {
-            tr(lang, TextKey::BtnStartDryRun)
-        } else {
-            match mode {
-                BatchMode::Create => tr(lang, TextKey::BtnStartCreateLive),
-                BatchMode::Update => tr(lang, TextKey::BtnStartUpdateLive),
-                BatchMode::Delete => tr(lang, TextKey::BtnStartDeleteLive),
-            }
-        };
 
         let ws_dry = cx.entity().downgrade();
         let ws_live = cx.entity().downgrade();
@@ -1480,6 +1777,21 @@ impl BatchWorkspaceView {
         ])
         .disabled(busy);
 
+        let adv_btn = Button::new("ws-advanced-options")
+            .compact()
+            .small()
+            .icon(IconName::SlidersHorizontal)
+            .label(adv_label)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.advanced_open = !this.advanced_open;
+                cx.notify();
+            }));
+        let adv_btn = if self.advanced_open {
+            adv_btn.secondary()
+        } else {
+            adv_btn.outline()
+        };
+
         h_flex()
             .min_h_11()
             .flex_shrink_0()
@@ -1498,51 +1810,8 @@ impl BatchWorkspaceView {
                     .items_center()
                     .gap_2()
                     .child(safety_switch)
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap_1p5()
-                            .child(
-                                div()
-                                    .id("ws-delay-label")
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .tooltip(move |window, cx| {
-                                        Tooltip::new(tr(lang, TextKey::TipDelay)).build(window, cx)
-                                    })
-                                    .child(tr(lang, TextKey::LblDelay)),
-                            )
-                            .child(
-                                div().w(rems(3.25)).child(
-                                    Input::new(&self.delay_input)
-                                        .with_size(Size::Small)
-                                        .disabled(busy),
-                                ),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap_1p5()
-                            .child(
-                                div()
-                                    .id("ws-limit-label")
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .tooltip(move |window, cx| {
-                                        Tooltip::new(tr(lang, TextKey::TipLimit)).build(window, cx)
-                                    })
-                                    .child(tr(lang, TextKey::LblLimit)),
-                            )
-                            .child(
-                                div().w(rems(3.25)).child(
-                                    Input::new(&self.limit_input)
-                                        .with_size(Size::Small)
-                                        .disabled(busy),
-                                ),
-                            ),
-                    )
-                    .when(mode == BatchMode::Create, |this| {
+                    .child(adv_btn)
+                    .when(show_retry_pending, |this| {
                         this.child(
                             Checkbox::new("ws-retry-pending")
                                 .xsmall()
@@ -1595,6 +1864,437 @@ impl BatchWorkspaceView {
                     ),
             )
     }
+
+    /// Collapsible advanced options drawer directly beneath Band 4: canary row presets + limit/delay inputs.
+    fn render_advanced_drawer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let lang = self.lang;
+        let busy = self.batch.read(cx).is_busy();
+        let limit = self.parsed_limit(cx) as usize;
+
+        let make_preset = |id: &'static str, key: TextKey, val: &'static str| {
+            let target = val.parse::<usize>().unwrap_or(0);
+            let active = limit == target;
+            let btn = Button::new(id)
+                .compact()
+                .xsmall()
+                .label(tr(lang, key))
+                .disabled(busy)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.limit_input.update(cx, |st, cx| {
+                        st.set_value(val, window, cx);
+                    });
+                    this.batch.update(cx, |b, cx| b.set_limit(target, cx));
+                    cx.notify();
+                }));
+            if active {
+                btn.secondary()
+            } else {
+                btn.outline()
+            }
+        };
+
+        h_flex()
+            .flex_shrink_0()
+            .flex_wrap()
+            .px_4()
+            .py_2()
+            .items_center()
+            .gap_4()
+            .border_b_1()
+            .border_color(theme.border)
+            .bg(recessed_bg(theme))
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(tr(lang, TextKey::LblCanaryPresets)),
+                    )
+                    .child(make_preset("ws-preset-all", TextKey::PresetAllRows, "0"))
+                    .child(make_preset("ws-preset-1", TextKey::PresetOneRow, "1"))
+                    .child(make_preset("ws-preset-5", TextKey::PresetFiveRows, "5")),
+            )
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .id("ws-limit-label")
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(tr(lang, TextKey::TipLimit)).build(window, cx)
+                            })
+                            .child(tr(lang, TextKey::LblLimit)),
+                    )
+                    .child(
+                        div().w(rems(3.75)).child(
+                            Input::new(&self.limit_input)
+                                .with_size(Size::Small)
+                                .disabled(busy),
+                        ),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .id("ws-delay-label")
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(tr(lang, TextKey::TipDelay)).build(window, cx)
+                            })
+                            .child(tr(lang, TextKey::LblDelay)),
+                    )
+                    .child(
+                        div().w(rems(3.75)).child(
+                            Input::new(&self.delay_input)
+                                .with_size(Size::Small)
+                                .disabled(busy),
+                        ),
+                    ),
+            )
+    }
+
+    /// Render at most ONE contextual summary / blocker / next-step banner according to strict priority.
+    fn render_unified_contextual_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = cx.theme();
+        let border_color = theme.border;
+        let lang = self.lang;
+        let b = self.batch.read(cx);
+        let mode = b.batch_mode();
+        let caps = b.active_module().capabilities();
+        let has_valid_token = self.has_valid_token(cx);
+        let show_facility_prompt =
+            has_valid_token && mode == BatchMode::Create && !self.has_facility_id(cx);
+        let ws = cx.entity().downgrade();
+
+        let wrap_banner = |banner: ErrorBanner| {
+            div()
+                .flex_shrink_0()
+                .px_4()
+                .py_1p5()
+                .border_b_1()
+                .border_color(border_color)
+                .child(banner)
+                .into_any_element()
+        };
+
+        // 1) Explicit transient notice
+        if let Some((kind, text)) = self.notice.clone() {
+            let ws_dismiss = ws.clone();
+            return Some(wrap_banner(ErrorBanner::new(kind, text).on_dismiss(
+                "bw-notice-dismiss",
+                move |_, cx| {
+                    let _ = ws_dismiss.update(cx, |v, cx| {
+                        v.notice = None;
+                        cx.notify();
+                    });
+                },
+            )));
+        }
+
+        // 2) Offline blocker
+        if !has_valid_token {
+            let ws_signin = ws.clone();
+            return Some(wrap_banner(
+                ErrorBanner::new(
+                    ErrorBannerKind::Info,
+                    tr(lang, TextKey::BannerOfflineBlocker),
+                )
+                .primary_action(BannerAction {
+                    id: gpui_kit::ElementId::Name("bw-offline-signin".into()),
+                    label: tr(lang, TextKey::BtnSignInNow).into(),
+                    icon: Some(IconName::User),
+                    on_click: Rc::new(move |_, cx| {
+                        let _ = ws_signin.update(cx, |_, cx| {
+                            cx.emit(BatchWorkspaceEvent::RequestSignIn);
+                        });
+                    }),
+                }),
+            ));
+        }
+
+        // 3) Missing facility blocker (Create mode)
+        if show_facility_prompt {
+            let ws_retry = ws.clone();
+            let ws_cfg = ws.clone();
+            return Some(wrap_banner(
+                ErrorBanner::new(
+                    ErrorBannerKind::Warning,
+                    tr(lang, TextKey::InlineFacilityMissing),
+                )
+                .action(BannerAction {
+                    id: gpui_kit::ElementId::Name("bw-retry-profile".into()),
+                    label: tr(lang, TextKey::RetryProfileCta).into(),
+                    icon: Some(IconName::RefreshCw),
+                    on_click: Rc::new(move |_, cx| {
+                        let _ = ws_retry.update(cx, |_, cx| {
+                            cx.emit(BatchWorkspaceEvent::RetryProfile);
+                        });
+                    }),
+                })
+                .action(BannerAction {
+                    id: gpui_kit::ElementId::Name("bw-open-config".into()),
+                    label: tr(lang, TextKey::BtnOpenConfig).into(),
+                    icon: Some(IconName::SlidersHorizontal),
+                    on_click: Rc::new(move |_, cx| {
+                        let _ = ws_cfg.update(cx, |v, cx| {
+                            v.active_tab = WorkspaceTab::Config;
+                            cx.notify();
+                        });
+                    }),
+                }),
+            ));
+        }
+
+        // 4) Autofill summary strip
+        if let Some(summary) = self.autofill_summary.clone() {
+            return Some(self.render_autofill_strip(summary, cx).into_any_element());
+        }
+
+        if self.workflow_banner_dismissed {
+            return None;
+        }
+
+        // 5) Post-run summary banner
+        if let Some(outcome) = b.last_outcome() {
+            let summary = &outcome.summary;
+            let failed_count = summary.failed_count();
+            let ok_count = summary.ok_count();
+            let skipped_count = summary.skipped_count();
+            let results_path = outcome.run_dir.join("results.xlsx");
+            let has_results = outcome.has_results_xlsx || results_path.is_file();
+            let failed_path = outcome.run_dir.join(FAILED_ROWS_FILENAME);
+            let has_failed = outcome.has_failed_rows_xlsx || failed_path.is_file();
+            let ws_dismiss = ws.clone();
+
+            if b.last_dry_run_passed() {
+                let msg = match lang {
+                    Language::Vi => format!(
+                        "Chạy thử đạt ({ok_count} / {} dòng thành công) — sẵn sàng gửi thật.",
+                        summary.total
+                    ),
+                    Language::En => format!(
+                        "Dry-run passed ({ok_count} of {} rows succeeded) — ready for live submission.",
+                        summary.total
+                    ),
+                };
+                let ws_live = ws.clone();
+                return Some(wrap_banner(
+                    ErrorBanner::new(ErrorBannerKind::Success, msg)
+                        .primary_action(BannerAction {
+                            id: gpui_kit::ElementId::Name("bw-switch-to-live".into()),
+                            label: tr(lang, TextKey::BtnSwitchToLive).into(),
+                            icon: Some(IconName::TriangleAlert),
+                            on_click: Rc::new(move |window, cx| {
+                                let _ = ws_live.update(cx, |v, cx| {
+                                    v.batch.update(cx, |b, cx| b.set_dry_run(false, cx));
+                                    v.request_start_run(window, cx);
+                                });
+                            }),
+                        })
+                        .on_dismiss("bw-workflow-dismiss", move |_, cx| {
+                            let _ = ws_dismiss.update(cx, |v, cx| {
+                                v.workflow_banner_dismissed = true;
+                                cx.notify();
+                            });
+                        }),
+                ));
+            }
+
+            if failed_count > 0 {
+                let kind = if summary.aborted {
+                    ErrorBannerKind::Error
+                } else {
+                    ErrorBannerKind::Warning
+                };
+                let msg = match lang {
+                    Language::Vi => format!(
+                        "Có {failed_count} dòng gặp lỗi ({ok_count} thành công, {skipped_count} bỏ qua). Sửa file dòng lỗi rồi nạp lại để chạy lại."
+                    ),
+                    Language::En => format!(
+                        "{failed_count} row(s) failed ({ok_count} succeeded, {skipped_count} skipped). Edit failed_rows.xlsx and reload it to retry."
+                    ),
+                };
+                let mut banner = ErrorBanner::new(kind, msg);
+                if has_failed {
+                    let open_failed = failed_path.clone();
+                    let load_failed = failed_path;
+                    let ws_load = ws.clone();
+                    banner = banner
+                        .danger_action(BannerAction {
+                            id: gpui_kit::ElementId::Name("bw-open-failed-rows".into()),
+                            label: tr(lang, TextKey::BtnOpenFailedRows).into(),
+                            icon: Some(IconName::TriangleAlert),
+                            on_click: Rc::new(move |_, _| {
+                                let _ = open::that(&open_failed);
+                            }),
+                        })
+                        .primary_action(BannerAction {
+                            id: gpui_kit::ElementId::Name("bw-load-failed-retry".into()),
+                            label: tr(lang, TextKey::BtnLoadFailedRowsRetry).into(),
+                            icon: Some(IconName::RotateCcw),
+                            on_click: Rc::new(move |_, cx| {
+                                let _ = ws_load.update(cx, |v, cx| {
+                                    v.set_excel_path(load_failed.clone(), cx);
+                                });
+                            }),
+                        });
+                }
+                if has_results {
+                    let open_res = results_path;
+                    banner = banner.action(BannerAction {
+                        id: gpui_kit::ElementId::Name("bw-open-results".into()),
+                        label: tr(lang, TextKey::BtnOpenResults).into(),
+                        icon: Some(IconName::FileSpreadsheet),
+                        on_click: Rc::new(move |_, _| {
+                            let _ = open::that(&open_res);
+                        }),
+                    });
+                }
+                return Some(wrap_banner(banner.on_dismiss(
+                    "bw-workflow-dismiss",
+                    move |_, cx| {
+                        let _ = ws_dismiss.update(cx, |v, cx| {
+                            v.workflow_banner_dismissed = true;
+                            cx.notify();
+                        });
+                    },
+                )));
+            }
+
+            if !outcome.dry_run && !summary.aborted {
+                let msg = match lang {
+                    Language::Vi => format!(
+                        "Đã gửi thật thành công {ok_count} dòng ({skipped_count} dòng đã gửi trước đó được bỏ qua)."
+                    ),
+                    Language::En => format!(
+                        "Live run completed: {ok_count} succeeded ({skipped_count} already-sent skipped)."
+                    ),
+                };
+                let mut banner = ErrorBanner::new(ErrorBannerKind::Success, msg);
+                if has_results {
+                    let open_res = results_path;
+                    banner = banner.action(BannerAction {
+                        id: gpui_kit::ElementId::Name("bw-open-results-live".into()),
+                        label: tr(lang, TextKey::BtnOpenResults).into(),
+                        icon: Some(IconName::FileSpreadsheet),
+                        on_click: Rc::new(move |_, _| {
+                            let _ = open::that(&open_res);
+                        }),
+                    });
+                }
+                return Some(wrap_banner(banner.on_dismiss(
+                    "bw-workflow-dismiss",
+                    move |_, cx| {
+                        let _ = ws_dismiss.update(cx, |v, cx| {
+                            v.workflow_banner_dismissed = true;
+                            cx.notify();
+                        });
+                    },
+                )));
+            }
+        }
+
+        // 6) Post-validation banner
+        if let Some(val) = b.last_validation() {
+            let ws_dismiss = ws.clone();
+            if val.invalid_rows > 0 {
+                let msg = match lang {
+                    Language::Vi => format!(
+                        "Kiểm tra phát hiện {} / {} dòng không hợp lệ ({} cảnh báo). Sửa trong file Excel rồi bấm Kiểm tra lại.",
+                        val.invalid_rows, val.total_rows, val.warning_count
+                    ),
+                    Language::En => format!(
+                        "Validation found {} of {} invalid row(s) ({} warning(s)). Fix the Excel file and click Re-validate.",
+                        val.invalid_rows, val.total_rows, val.warning_count
+                    ),
+                };
+                let mut banner = ErrorBanner::new(ErrorBannerKind::Error, msg);
+                if let Some(path) = b.input_path().cloned() {
+                    banner = banner.action(BannerAction {
+                        id: gpui_kit::ElementId::Name("bw-val-open-excel".into()),
+                        label: tr(lang, TextKey::BtnOpenExcelFile).into(),
+                        icon: Some(IconName::ExternalLink),
+                        on_click: Rc::new(move |_, _| {
+                            let _ = open::that(&path);
+                        }),
+                    });
+                }
+                let ws_reval = ws.clone();
+                banner = banner.action(BannerAction {
+                    id: gpui_kit::ElementId::Name("bw-val-revalidate".into()),
+                    label: tr(lang, TextKey::BtnRevalidate).into(),
+                    icon: Some(IconName::RefreshCw),
+                    on_click: Rc::new(move |_, cx| {
+                        let _ = ws_reval.update(cx, |v, cx| {
+                            v.start_validate(cx);
+                        });
+                    }),
+                });
+                if caps.supports_autofill
+                    && matches!(mode, BatchMode::Update | BatchMode::Delete)
+                    && val.blank_record_id_rows > 0
+                {
+                    let ws_auto = ws.clone();
+                    banner = banner.primary_action(BannerAction {
+                        id: gpui_kit::ElementId::Name("bw-val-autofill".into()),
+                        label: tr(lang, TextKey::BtnAutofillRecordId).into(),
+                        icon: Some(IconName::WandSparkles),
+                        on_click: Rc::new(move |_, cx| {
+                            let _ = ws_auto.update(cx, |v, cx| {
+                                v.run_autofill(cx);
+                            });
+                        }),
+                    });
+                }
+                return Some(wrap_banner(banner.on_dismiss(
+                    "bw-workflow-dismiss",
+                    move |_, cx| {
+                        let _ = ws_dismiss.update(cx, |v, cx| {
+                            v.workflow_banner_dismissed = true;
+                            cx.notify();
+                        });
+                    },
+                )));
+            }
+
+            if val.warning_count > 0 {
+                let msg = match lang {
+                    Language::Vi => format!(
+                        "Dữ liệu hợp lệ nhưng có {} cảnh báo ở {} dòng. Hãy rà soát trong bảng trước khi chạy thử.",
+                        val.warning_count, val.rows_with_warnings
+                    ),
+                    Language::En => format!(
+                        "Valid with {} warning(s) across {} row(s). Review them in the table before starting a dry-run.",
+                        val.warning_count, val.rows_with_warnings
+                    ),
+                };
+                return Some(wrap_banner(
+                    ErrorBanner::new(ErrorBannerKind::Warning, msg).on_dismiss(
+                        "bw-workflow-dismiss",
+                        move |_, cx| {
+                            let _ = ws_dismiss.update(cx, |v, cx| {
+                                v.workflow_banner_dismissed = true;
+                                cx.notify();
+                            });
+                        },
+                    ),
+                ));
+            }
+        }
+
+        None
+    }
 }
 
 impl Render for BatchWorkspaceView {
@@ -1602,122 +2302,77 @@ impl Render for BatchWorkspaceView {
         let lang = self.lang;
         let b = self.batch.read(cx);
         let mode = b.batch_mode();
+        let has_file = b.input_path().is_some();
         let is_live = !b.dry_run();
-
-        let show_facility_prompt =
-            self.has_valid_token(cx) && mode == BatchMode::Create && !self.has_facility_id(cx);
 
         let prod_banner_text = match mode {
             BatchMode::Create => tr(lang, TextKey::BannerProductionCreate),
             BatchMode::Update => tr(lang, TextKey::BannerProductionUpdate),
             BatchMode::Delete => tr(lang, TextKey::BannerProductionDelete),
         };
-        let (border_color, popover_bg, prod_bg, prod_fg, prod_border) = {
+        let (popover_bg, prod_bg, prod_fg, prod_border) = {
             let theme = cx.theme();
             let (pb, pf, pbd) = production_banner_colors(theme);
-            (theme.border, theme.popover, pb, pf, pbd)
+            (theme.popover, pb, pf, pbd)
         };
 
-        let autofill_strip = self
-            .autofill_summary
-            .clone()
-            .map(|summary| self.render_autofill_strip(summary, cx));
-
-        let facility_strip = show_facility_prompt.then(|| {
-            let ws_reload = cx.entity().downgrade();
-            div()
-                .flex_shrink_0()
-                .px_4()
-                .py_1p5()
-                .border_b_1()
-                .border_color(border_color)
-                .child(
-                    ErrorBanner::new(
-                        ErrorBannerKind::Warning,
-                        tr(lang, TextKey::InlineFacilityMissing),
-                    )
-                    .action(BannerAction {
-                        id: gpui_kit::ElementId::Name("ws-reload-mapping-facility".into()),
-                        label: tr(lang, TextKey::BtnReloadMapping).into(),
-                        icon: Some(IconName::RefreshCw),
-                        on_click: std::rc::Rc::new(move |_, cx| {
-                            let _ = ws_reload.update(cx, |v, cx| {
-                                v.refresh_facility_from_mapping(cx);
-                            });
-                        }),
-                    }),
-                )
-        });
-
-        let notice_strip = self.notice.clone().map(|(kind, text)| {
-            let ws = cx.entity().downgrade();
-            div()
-                .flex_shrink_0()
-                .px_4()
-                .py_1p5()
-                .border_b_1()
-                .border_color(border_color)
-                .child(ErrorBanner::new(kind, text).on_dismiss(
-                    "bw-notice-dismiss",
-                    move |_, cx| {
-                        let _ = ws.update(cx, |v, cx| {
-                            v.notice = None;
-                            cx.notify();
-                        });
-                    },
-                ))
-        });
-
         let in_mode_tab = matches!(self.active_tab, WorkspaceTab::Mode(_));
+        let unified_banner = in_mode_tab
+            .then(|| self.render_unified_contextual_banner(cx))
+            .flatten();
 
-        v_flex()
+        let root = v_flex()
             .size_full()
             .flex_1()
             .min_h_0()
             .bg(popover_bg)
             .child(self.render_band1_header(cx))
-            .child(self.render_band2_mode_and_stepper(cx))
-            .when(in_mode_tab, |this| {
-                this.child(self.render_band3_workbook_strip(cx))
-                    .when_some(autofill_strip, |this, el| this.child(el))
-                    .child(self.render_band4_execution_bar(cx))
-                    .when(is_live, |this| {
-                        this.child(
-                            h_flex()
-                                .h(rems(1.875))
-                                .flex_shrink_0()
-                                .w_full()
-                                .items_center()
-                                .justify_center()
-                                .gap_2()
-                                .px_4()
-                                .border_b_1()
-                                .border_color(prod_border)
-                                .bg(prod_bg)
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(prod_fg)
-                                .child(
-                                    Icon::new(IconName::TriangleAlert)
-                                        .with_size(Size::XSmall)
-                                        .text_color(prod_fg),
-                                )
-                                .child(div().truncate().child(prod_banner_text)),
-                        )
-                    })
-                    .when_some(facility_strip, |this, el| this.child(el))
-                    .when_some(notice_strip, |this, el| this.child(el))
-                    .child(self.results_panel.clone())
-            })
-            .when(!in_mode_tab, |this| {
-                this.child(
-                    v_flex()
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
-                        .child(self.config_panel.clone()),
-                )
-            })
+            .child(self.render_band2_mode_and_stepper(cx));
+
+        if !in_mode_tab {
+            root.child(
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(self.config_panel.clone()),
+            )
+        } else if !has_file {
+            root.when_some(unified_banner, |this, el| this.child(el))
+                .child(self.render_hero_empty_state(cx))
+        } else {
+            root.child(self.render_band3_workbook_strip(cx))
+                .child(self.render_band4_execution_bar(cx))
+                .when(self.advanced_open, |this| {
+                    this.child(self.render_advanced_drawer(cx))
+                })
+                .when(is_live, |this| {
+                    this.child(
+                        h_flex()
+                            .h(rems(1.875))
+                            .flex_shrink_0()
+                            .w_full()
+                            .items_center()
+                            .justify_center()
+                            .gap_2()
+                            .px_4()
+                            .border_b_1()
+                            .border_color(prod_border)
+                            .bg(prod_bg)
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(prod_fg)
+                            .child(
+                                Icon::new(IconName::TriangleAlert)
+                                    .with_size(Size::XSmall)
+                                    .text_color(prod_fg),
+                            )
+                            .child(div().truncate().child(prod_banner_text)),
+                    )
+                })
+                .when_some(unified_banner, |this, el| this.child(el))
+                .child(self.results_panel.clone())
+        }
     }
 }
 
@@ -1787,5 +2442,78 @@ mod tests {
             evaluate_start_readiness(false, true, true, BatchMode::Create, true),
             StartBlockReason::Ready
         );
+    }
+
+    #[test]
+    fn format_advanced_options_label_summarizes_active_overrides() {
+        assert_eq!(
+            format_advanced_options_label(Language::Vi, 0, 1.0),
+            tr(Language::Vi, TextKey::BtnAdvancedOptions)
+        );
+        assert_eq!(
+            format_advanced_options_label(Language::En, 0, 1.0),
+            tr(Language::En, TextKey::BtnAdvancedOptions)
+        );
+        assert_eq!(
+            format_advanced_options_label(Language::Vi, 5, 1.0),
+            "Tuỳ chọn nâng cao · Giới hạn 5"
+        );
+        assert_eq!(
+            format_advanced_options_label(Language::En, 5, 2.5),
+            "Advanced options · Limit 5 · 2.5s"
+        );
+        assert_eq!(
+            format_advanced_options_label(Language::Vi, 0, 2.0),
+            "Tuỳ chọn nâng cao · 2.0s"
+        );
+    }
+
+    #[test]
+    fn format_start_cta_label_appends_effective_row_count_when_validated() {
+        assert_eq!(
+            format_start_cta_label(Language::Vi, true, BatchMode::Create, None, 0),
+            tr(Language::Vi, TextKey::BtnStartDryRun)
+        );
+        let summary = ValidationSummary {
+            total_rows: 120,
+            valid_rows: 120,
+            invalid_rows: 0,
+            warning_count: 0,
+            rows_with_warnings: 0,
+            blank_record_id_rows: 0,
+        };
+        assert_eq!(
+            format_start_cta_label(Language::Vi, true, BatchMode::Create, Some(summary), 0),
+            "Bắt đầu chạy thử (120 dòng)"
+        );
+        assert_eq!(
+            format_start_cta_label(Language::En, true, BatchMode::Create, Some(summary), 1),
+            "Start dry-run (1 row)"
+        );
+        assert_eq!(
+            format_start_cta_label(Language::En, false, BatchMode::Update, Some(summary), 5),
+            "Update live records (5 rows)"
+        );
+    }
+
+    #[test]
+    fn confirm_message_with_validation_ran_surfaces_invalid_row_warning() {
+        let with_errors = ValidationSummary {
+            total_rows: 10,
+            valid_rows: 7,
+            invalid_rows: 3,
+            warning_count: 0,
+            rows_with_warnings: 0,
+            blank_record_id_rows: 0,
+        };
+        let validation_ran = Some(with_errors).is_some();
+        let msg = crate::dialogs::confirm_production::build_confirm_message(
+            Language::En,
+            BatchMode::Create,
+            validation_ran,
+            with_errors.invalid_rows,
+        );
+        assert!(msg.contains("3 invalid row(s)"));
+        assert!(!msg.contains("not been validated"));
     }
 }
