@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use indexmap::IndexMap;
 
+use hssk_modules::health_checkup::HealthCheckupModule;
 use hssk_modules::medical_history::MedicalHistoryModule;
 use hssk_modules::traits::ClinicalModule;
 use hssk_platform::errors::MappingResolveError;
@@ -35,6 +36,7 @@ impl ModuleRegistry {
     pub fn with_builtin_modules() -> Self {
         let mut registry = Self::new();
         registry.register(Arc::new(MedicalHistoryModule));
+        registry.register(Arc::new(HealthCheckupModule));
         registry
     }
 

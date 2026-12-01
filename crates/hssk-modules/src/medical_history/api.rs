@@ -28,6 +28,8 @@ pub const SEARCH_FIELDS: &[&str] = &[
 
 const ECHOED_ID_FIELDS: &[&str] = &[
     "medicalIdentifierCode",
+    "identification",
+    "citizenIdentification",
     "healthInsuranceNumber",
     "personalPhoneNumber",
     "householdCode",

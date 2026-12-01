@@ -146,7 +146,7 @@ fn write_validation_xlsx(path: &Path) {
 fn module_registry_lookup_and_builtin_medical_history() {
     let reg = ModuleRegistry::with_builtin_modules();
     assert!(!reg.is_empty());
-    assert_eq!(reg.len(), 1);
+    assert_eq!(reg.len(), 2);
 
     let default = reg.default_module();
     assert_eq!(default.id(), DEFAULT_MODULE_ID);
@@ -165,8 +165,9 @@ fn module_registry_lookup_and_builtin_medical_history() {
     assert_eq!(by_get.id(), "medical-history");
 
     let list = reg.list();
-    assert_eq!(list.len(), 1);
+    assert_eq!(list.len(), 2);
     assert_eq!(list[0].id(), "medical-history");
+    assert_eq!(list[1].id(), "health-checkup");
 
     let err = reg.resolve("unknown-mod").err().unwrap();
     assert_eq!(
@@ -882,6 +883,101 @@ async fn batch_service_rejects_unsupported_update_and_delete_for_create_only_mod
             .unwrap_err();
         assert!(
             matches!(err, HsskError::Config(ref msg) if msg.contains("create-only-stub")),
+            "expected HsskError::Config for {batch_mode:?}, got {err:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn builtin_health_checkup_module_is_registered_create_only_and_rejects_update_delete() {
+    let dir = tempdir().unwrap();
+    let settings = Settings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+    let store = Arc::new(SqliteStore::open_in_memory().unwrap());
+    let reg = ModuleRegistry::with_builtin_modules();
+
+    let hc = reg
+        .get("health-checkup")
+        .expect("health-checkup registered in builtin modules");
+    assert_eq!(hc.id(), "health-checkup");
+    assert_eq!(hc.nav_group(), NavGroup::ClinicalWorkflow);
+    assert_eq!(hc.display_name(Language::Vi), "Kết quả khám sức khỏe");
+    assert_eq!(hc.display_name(Language::En), "Health Checkup Results");
+
+    let caps = hc.capabilities();
+    assert!(caps.supports_create);
+    assert!(!caps.supports_update);
+    assert!(!caps.supports_delete);
+    assert!(!caps.supports_export);
+    assert!(!caps.supports_autofill);
+
+    let service = BatchService::with_store(settings.clone(), reg, store).with_mapping_service(
+        MappingProfileService::new(settings.clone()).with_workspace_config_dir(None),
+    );
+
+    let create_tpl = dir.path().join("health_checkup_create.xlsx");
+    service
+        .generate_template(
+            "health-checkup",
+            TemplateMode::Create,
+            &create_tpl,
+            None,
+            true,
+            false,
+        )
+        .unwrap();
+    assert!(create_tpl.is_file());
+
+    let report = ValidationService::validate_with_profile(
+        service.mapping_service(),
+        &*hc,
+        BatchMode::Create,
+        &create_tpl,
+        None,
+    )
+    .unwrap();
+    assert!(
+        report.is_ok(),
+        "expected example template to validate cleanly: {:?}",
+        report.error_rows().collect::<Vec<_>>()
+    );
+    assert_eq!(report.total_rows, 2);
+    assert_eq!(report.warning_count, 0);
+
+    for mode in [TemplateMode::Update, TemplateMode::Delete] {
+        let out = dir.path().join(format!("hc_unsupported_{mode:?}.xlsx"));
+        let err = service
+            .generate_template("health-checkup", mode, &out, None, false, false)
+            .unwrap_err();
+        assert!(
+            matches!(err, HsskError::Config(ref msg) if msg.contains("health-checkup")),
+            "expected HsskError::Config for {mode:?}, got {err:?}"
+        );
+    }
+
+    let mut client =
+        ApiClient::new("test-token", settings, CancellationToken::new(), None).unwrap();
+    for batch_mode in [BatchMode::Update, BatchMode::Delete] {
+        let req = BatchRunRequest {
+            module_id: "health-checkup".to_string(),
+            batch_mode,
+            input_path: create_tpl.clone(),
+            explicit_mapping: None,
+            execution_mode: ExecutionMode::DryRun,
+            limit: None,
+            delay_override: None,
+            retry_pending: false,
+            reset_ledger: false,
+            token: None,
+            token_exp_unix: None,
+            profile: None,
+            cancel: CancellationToken::new(),
+        };
+        let err = service
+            .run_batch_with_transport(req, &mut client, Callbacks::default())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, HsskError::Config(ref msg) if msg.contains("health-checkup")),
             "expected HsskError::Config for {batch_mode:?}, got {err:?}"
         );
     }

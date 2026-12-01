@@ -1,0 +1,174 @@
+# HSSK Tools — Kết quả khám sức khỏe (health-checkup) Excel → API field mapping
+#
+# Copy or customize this file under your module config directory as `mapping.yaml`.
+# Only edit the Excel column headers on the LEFT if your spreadsheet uses different names;
+# keep the `target` field names on the RIGHT unchanged.
+
+sheet: null # null = first sheet; otherwise the sheet name
+# 1-based row that holds the column headers. Leave at 1 to auto-detect both 1-row
+# sheets (e.g. failed_rows.xlsx) and 3-row HSSK templates (Row 1 banner, Row 2 headers, Row 3 hints).
+header_row: 1
+
+identifier:
+  column: "Số CCCD / Mã định danh"
+
+columns:
+  # --- 1. Thông tin hành chính (AdminInfo) ---
+  "Số CCCD / Mã định danh": { target: citizenIdentification, type: str, required: true }
+  "Họ và tên": { target: fullname, type: str, required: true }
+  "Ngày sinh": { target: birthday, type: datetime, out_format: "%d/%m/%Y" }
+  "Giới tính": { target: genderId, type: str }
+  "Số điện thoại": { target: personalPhoneNumber, type: str }
+  "Ngày cấp CCCD": { target: citizenIdentificationDate, type: datetime, out_format: "%d/%m/%Y" }
+  "Nơi cấp CCCD": { target: citizenIdentificationPlace, type: str }
+  "Tỉnh/TP hiện tại": { target: newCurrentProvinceId, type: str }
+  "Phường/Xã hiện tại": { target: newCurrentWardId, type: str }
+  "Địa chỉ hiện tại": { target: currentAddress, type: str }
+  "Tỉnh/TP thường trú": { target: newResidentProvinceId, type: str }
+  "Phường/Xã thường trú": { target: newResidentWardId, type: str }
+  "Địa chỉ thường trú": { target: residentAddress, type: str }
+  "Nghề nghiệp": { target: jobId, type: str }
+  "Số thẻ BHYT": { target: healthInsuranceNumber, type: str }
+  "Ngày khám": { target: examinationDate, type: datetime, out_format: "%d/%m/%Y", required: true }
+  "Giờ khám": { target: examinationHour, type: str }
+  "Hình thức khám": { target: typeOfExamination, type: str }
+  "Đối tượng khám": { target: reasonCode, type: str }
+  "Lý do khám": { target: reasonsMedicalexamination, type: str }
+
+  # --- 2. Khám thể lực & Thị lực / Thính lực (PhysicalExam) ---
+  "Chiều cao": { target: height, type: float }
+  "Cân nặng": { target: weight, type: float }
+  "BMI": { target: bmi, type: str_num }
+  "Phân loại thể lực": { target: physicalType, type: str }
+  "Mạch": { target: pulse, type: int }
+  "Nhiệt độ": { target: temperature, type: float }
+  "HA tối đa": { target: bloodPressureMax, type: int }
+  "HA tối thiểu": { target: bloodPressureMin, type: int }
+  "Nhịp thở": { target: breath, type: int }
+  "Nhịp tim": { target: heartBeat, type: int }
+  "SpO2": { target: spo2Score, type: float }
+  "Vòng bụng": { target: waistCircumference, type: float }
+  "Vòng ngực": { target: chestCircumference, type: float }
+  "Thị lực mắt phải (không kính)": { target: rightEyeNoGlasses, type: str }
+  "Thị lực mắt trái (không kính)": { target: leftEyeNoGlasses, type: str }
+  "Thị lực mắt phải (có kính)": { target: rightEyeGlasses, type: str }
+  "Thị lực mắt trái (có kính)": { target: leftEyeGlasses, type: str }
+  "Thính lực tai trái (nói thường)": { target: leftEarSpeakDis, type: str }
+  "Thính lực tai trái (nói thầm)": { target: leftEarWhisperDis, type: str }
+  "Thính lực tai phải (nói thường)": { target: rightEarSpeakDis, type: str }
+  "Thính lực tai phải (nói thầm)": { target: rightEarWhisperDis, type: str }
+
+  # --- 3. Khám lâm sàng & Cận lâm sàng (ClinicalExam) ---
+  "Tiền sử bản thân": { target: personalHistory, type: str }
+  "Tiền sử gia đình": { target: familyHistory, type: str }
+  "Tuần hoàn": { target: heartDesc, type: str }
+  "Phân loại tuần hoàn": { target: heartType, type: str }
+  "Hô hấp": { target: respiratoryDesc, type: str }
+  "Phân loại hô hấp": { target: respiratoryType, type: str }
+  "Tiêu hóa": { target: digestDesc, type: str }
+  "Phân loại tiêu hóa": { target: digestType, type: str }
+  "Thận - Tiết niệu": { target: urologyDesc, type: str }
+  "Phân loại thận - tiết niệu": { target: urologyType, type: str }
+  "Cơ xương khớp": { target: osteoarthritisDesc, type: str }
+  "Phân loại cơ xương khớp": { target: osteoarthritisType, type: str }
+  "Kết quả cơ xương khớp": { target: osteoarthritisResult, type: str }
+  "Thần kinh": { target: nerveDesc, type: str }
+  "Phân loại thần kinh": { target: nerveType, type: str }
+  "Tâm thần": { target: mentalDesc, type: str }
+  "Phân loại tâm thần": { target: mentalType, type: str }
+  "Nội tiết": { target: endocrineDesc, type: str }
+  "Phân loại nội tiết": { target: endocrineType, type: str }
+  "Máu (lâm sàng)": { target: bloodDesc, type: str }
+  "Phân loại máu": { target: bloodType, type: str }
+  "Ngoại khoa": { target: surgeryDesc, type: str }
+  "Phân loại ngoại khoa": { target: surgeryType, type: str }
+  "Sản phụ khoa": { target: maternityDesc, type: str }
+  "Phân loại sản phụ khoa": { target: maternityType, type: str }
+  "Mắt": { target: eyeDesc, type: str }
+  "Phân loại mắt": { target: eyeType, type: str }
+  "Tai mũi họng": { target: earNoseThroatDesc, type: str }
+  "Phân loại tai mũi họng": { target: earNoseThroatType, type: str }
+  "Răng hàm mặt": { target: toothDesc, type: str }
+  "Hàm trên": { target: upperJawDesc, type: str }
+  "Hàm dưới": { target: lowerJawDesc, type: str }
+  "Phân loại răng hàm mặt": { target: toothType, type: str }
+  "Da liễu": { target: dermatologyDesc, type: str }
+  "Phân loại da liễu": { target: dermatologyType, type: str }
+
+  "Nhóm máu ABO": { target: bloodAbo, type: str }
+  "Nhóm máu Rh": { target: bloodRh, type: str }
+  "XN Hồng cầu (H01)": { target: labH01, type: str }
+  "XN Bạch cầu (H02)": { target: labH02, type: str }
+  "XN Tiểu cầu (H03)": { target: labH03, type: str }
+  "XN Huyết sắc tố (H04)": { target: labH04, type: str }
+  "XN Hematocrit (H05)": { target: labH05, type: str }
+  "XN Đường máu Glucose (H06)": { target: labH06, type: str }
+  "XN Ure (H07)": { target: labH07, type: str }
+  "XN Creatinin (H08)": { target: labH08, type: str }
+  "XN AST/GOT (H09)": { target: labH09, type: str }
+  "XN ALT/GPT (H10)": { target: labH10, type: str }
+  "XN Acid Uric (H11)": { target: labH11, type: str }
+  "XN Cholesterol TP (H12)": { target: labH12, type: str }
+  "XN Triglycerid (H13)": { target: labH13, type: str }
+  "XN HDL-C (H14)": { target: labH14, type: str }
+  "XN LDL-C (H15)": { target: labH15, type: str }
+  "XN GGT (H16)": { target: labH16, type: str }
+  "XN HbA1c (H17)": { target: labH17, type: str }
+  "NT Tỷ trọng (H23)": { target: labH23, type: str }
+  "NT pH (H24)": { target: labH24, type: str }
+  "NT Bạch cầu (H25)": { target: labH25, type: str }
+  "NT Nitrit (H26)": { target: labH26, type: str }
+  "NT Protein (H27)": { target: labH27, type: str }
+  "NT Glucose (H28)": { target: labH28, type: str }
+  "NT Ketone (H29)": { target: labH29, type: str }
+  "NT Urobilinogen (H30)": { target: labH30, type: str }
+  "NT Hồng cầu (H31)": { target: labH31, type: str }
+  "CĐHA X-quang tim phổi (H37)": { target: labH37, type: str }
+  "CĐHA Siêu âm ổ bụng (H38)": { target: labH38, type: str }
+  "TDCN Điện tâm đồ (H39)": { target: labH39, type: str }
+  "XN khác - Tên": { target: otherTestName, type: str }
+  "XN khác - Kết quả": { target: otherTestValue, type: str }
+  "CĐHA khác - Tên": { target: otherImageName, type: str }
+  "CĐHA khác - Kết quả": { target: otherImageValue, type: str }
+
+  # --- 4. Kết luận (Conclusion) ---
+  "Mã bệnh ICD-10": { target: diseases, type: list, required: true }
+  "Phân loại sức khỏe": { target: healthType, type: str, required: true }
+  "Lý do phân loại sức khỏe": { target: reasonHealth, type: str }
+  "Chẩn đoán sơ bộ": { target: preliminaryDiagnosis, type: str }
+  "Kết luận bệnh": { target: concludesDisease, type: str }
+  "Kết luận nguy cơ bệnh": { target: conclusionDiseaseRisk, type: str }
+  "Kết luận khác": { target: otherConclusionDesc, type: str }
+  "Đề nghị / Tái khám": { target: inspectionResults, type: str }
+  "Hướng xử trí / Điều trị": { target: treatmentDirection, type: str }
+  "Bác sĩ kết luận": { target: doctorName, type: str, required: true }
+  "Ngày kết thúc khám":
+    {
+      target: finishExaminationDate,
+      type: datetime,
+      out_format: "%d/%m/%Y %H:%M:%S",
+      default_time: "17:00:00",
+      required: true,
+    }
+
+computed:
+  bmi:
+    from: [weight, height]
+    only_if_missing: true
+    round: 2
+
+search:
+  profileStatus: "1"
+  page: 1
+  size: 20
+  multi_match: skip
+  allow_create_patient: false
+
+defaults:
+  normal_desc_value: "Bình thường"
+  medicalRecordInfo:
+    healthfacilitiesId: null
+    typeOfExamination: 15
+    examinationHour: "08:00"
+    reasonsMedicalexamination: "Khám sức khỏe định kỳ"
+  medicalPatientDetailInfo: {}
