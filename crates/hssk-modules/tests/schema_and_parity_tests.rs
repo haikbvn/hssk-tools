@@ -18,7 +18,10 @@ use hssk_schema::excel::template::{TemplateMode, make_template};
 use hssk_schema::mapping::{
     filter_delete_mapping, filter_update_mapping, load_mapping_for_schema, parse_mapping_for_schema,
 };
-use hssk_schema::schema::{ExampleVal, FieldDefault, FieldSection, RecordSchema, is_valid_target};
+use hssk_schema::schema::{
+    ExampleVal, ExtraColumnKind, FieldDefault, FieldSection, RecordSchema, TemplateSection,
+    is_valid_target,
+};
 
 use hssk_modules::medical_history::schema::MEDICAL_HISTORY_SCHEMA;
 use hssk_modules::medical_history::templates::{
@@ -412,6 +415,82 @@ fn delete_sample_reads_and_coerces_with_filtered_mapping() {
 
 #[test]
 fn generated_templates_round_trip_cleanly_using_medical_history_schema() {
+    const EXPECTED_COLUMNS_52: [&str; 52] = [
+        // 1. THÔNG TIN HÀNH CHÍNH (A–F, 6 cols)
+        "STT",
+        "Họ và tên",
+        "Ngày tháng năm sinh",
+        "Giới tính",
+        "Mã định danh",
+        "Mã đối tượng khám",
+        // 2. KHÁM THỂ LỰC (G–P, 10 cols)
+        "Cân nặng",
+        "Chiều cao",
+        "BMI",
+        "Mạch",
+        "HA tối đa",
+        "HA tối thiểu",
+        "Vòng ngực",
+        "Vòng bụng",
+        "Nhiệt độ",
+        "Nhịp thở",
+        // 3. KHÁM LÂM SÀNG (Q–AS, 29 cols)
+        "Ngày khám",
+        "Giờ kết thúc",
+        "Mã hình thức khám",
+        "Lý do khám",
+        "Bệnh sử",
+        "Toàn thân khác",
+        "Da niêm mạc",
+        "Tim mạch",
+        "Hô hấp",
+        "Tiêu hoá",
+        "Thận, tiết niệu",
+        "Nội tiết",
+        "Cơ xương khớp",
+        "Tâm thần - Thần kinh",
+        "Bệnh máu",
+        "Ngoại khoa",
+        "Mắt phải (không kính)",
+        "Mắt trái (không kính)",
+        "Mắt phải (kính)",
+        "Mắt trái (kính)",
+        "Mắt",
+        "Tai mũi họng",
+        "Răng hàm mặt",
+        "Da liễu",
+        "Sản phụ khoa",
+        "Dinh dưỡng",
+        "Vận động",
+        "Đánh giá phát triển thể chất",
+        "Cơ quan khác",
+        // 4. KẾT LUẬN (AT–AZ, 7 cols)
+        "Chẩn đoán",
+        "Bệnh kèm theo",
+        "Bệnh theo dõi",
+        "Tư vấn điều trị",
+        "Mã kết quả khám",
+        "Mã tình trạng ra viện",
+        "Bác sĩ",
+    ];
+
+    let extra_ctx = MEDICAL_HISTORY_SCHEMA.template_extra_columns(true);
+    assert_eq!(extra_ctx.len(), 4);
+    assert_eq!(extra_ctx[0].kind, ExtraColumnKind::AutoSequence);
+    assert!(
+        MEDICAL_HISTORY_SCHEMA
+            .template_extra_columns(false)
+            .is_empty()
+    );
+    assert_eq!(
+        MEDICAL_HISTORY_SCHEMA.template_section_for("medicalRecordId"),
+        TemplateSection::AdminInfo
+    );
+    assert_eq!(
+        MEDICAL_HISTORY_SCHEMA.template_column_width("medicalRecordId"),
+        Some(18.0)
+    );
+
     let dir = tempdir().unwrap();
     let base_mapping =
         load_mapping_for_schema(&example_mapping_path(), None, &MEDICAL_HISTORY_SCHEMA).unwrap();
@@ -436,8 +515,24 @@ fn generated_templates_round_trip_cleanly_using_medical_history_schema() {
         true,
     )
     .unwrap();
-    let create_rows = read_rows::<fn(Msg)>(&create_xlsx, &base_mapping, None).unwrap();
+    let mut create_warnings = Vec::new();
+    let create_rows = read_rows(
+        &create_xlsx,
+        &base_mapping,
+        Some(|m| create_warnings.push(m)),
+    )
+    .unwrap();
+    assert!(
+        create_warnings.is_empty(),
+        "unexpected create template warnings: {create_warnings:?}"
+    );
     assert_eq!(create_rows.len(), 2);
+    assert_eq!(create_rows[0].row_index, 4);
+    assert_eq!(create_rows[1].row_index, 5);
+    let create_headers: Vec<&str> = create_rows[0].headers.iter().map(String::as_str).collect();
+    assert_eq!(create_headers, EXPECTED_COLUMNS_52);
+    assert_eq!(create_rows[0].cell_str("STT"), Some("1"));
+    assert_eq!(create_rows[1].cell_str("STT"), Some("2"));
     for row in &create_rows {
         let res = coerce_row(row, &base_mapping, &MEDICAL_HISTORY_SCHEMA);
         assert!(
@@ -459,8 +554,36 @@ fn generated_templates_round_trip_cleanly_using_medical_history_schema() {
         true,
     )
     .unwrap();
-    let update_rows = read_rows::<fn(Msg)>(&update_xlsx, &update_mapping, None).unwrap();
+    let mut update_warnings = Vec::new();
+    let update_rows = read_rows(
+        &update_xlsx,
+        &update_mapping,
+        Some(|m| update_warnings.push(m)),
+    )
+    .unwrap();
+    assert!(
+        update_warnings.is_empty(),
+        "unexpected update template warnings: {update_warnings:?}"
+    );
     assert_eq!(update_rows.len(), 2);
+    assert_eq!(update_rows[0].row_index, 4);
+    assert_eq!(update_rows[1].row_index, 5);
+    let update_headers: Vec<&str> = update_rows[0].headers.iter().map(String::as_str).collect();
+    assert_eq!(update_headers.len(), 53);
+    // "Mã hồ sơ" must sit immediately after "Mã định danh" inside AdminInfo (first 7 columns).
+    assert_eq!(
+        &update_headers[..7],
+        &[
+            "STT",
+            "Họ và tên",
+            "Ngày tháng năm sinh",
+            "Giới tính",
+            "Mã định danh",
+            "Mã hồ sơ",
+            "Mã đối tượng khám",
+        ]
+    );
+    assert_eq!(&update_headers[7..], &EXPECTED_COLUMNS_52[6..]);
     for row in &update_rows {
         let res = coerce_row(row, &update_mapping, &MEDICAL_HISTORY_SCHEMA);
         assert!(
@@ -487,8 +610,24 @@ fn generated_templates_round_trip_cleanly_using_medical_history_schema() {
         true,
     )
     .unwrap();
-    let delete_rows = read_rows::<fn(Msg)>(&delete_xlsx, &delete_mapping, None).unwrap();
+    let mut delete_warnings = Vec::new();
+    let delete_rows = read_rows(
+        &delete_xlsx,
+        &delete_mapping,
+        Some(|m| delete_warnings.push(m)),
+    )
+    .unwrap();
+    assert!(
+        delete_warnings.is_empty(),
+        "unexpected delete template warnings: {delete_warnings:?}"
+    );
     assert_eq!(delete_rows.len(), 2);
+    assert_eq!(delete_rows[0].row_index, 4);
+    assert_eq!(delete_rows[1].row_index, 5);
+    assert_eq!(
+        delete_rows[0].headers,
+        vec!["Mã định danh".to_string(), "Mã hồ sơ".to_string()]
+    );
     for row in &delete_rows {
         let res = coerce_row(row, &delete_mapping, &MEDICAL_HISTORY_SCHEMA);
         assert!(

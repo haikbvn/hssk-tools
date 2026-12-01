@@ -7,17 +7,36 @@
 # Per-row values come from Excel. Everything under `defaults` is constant for every patient.
 
 sheet: null # null = first sheet; otherwise the sheet name
-header_row: 1 # 1-based row that holds the column headers
+# 1-based row that holds the column headers. Leave at 1 to auto-detect both classic 1-row
+# headers (Row 1) and 3-row HSSK templates (Row 1 section banner, Row 2 headers, Row 3 hints).
+header_row: 1
 
 identifier:
   column: "Mã định danh" # the Excel column holding medicalIdentifierCode (drives patient search)
 
 columns:
-  # --- key + dates (-> medicalRecordInfo) ---
+  # --- 1. Admin / Patient ID (-> medicalRecordInfo) ---
   "Mã định danh": { target: medicalIdentifierCode, type: str, required: true }
   # `hssk update` (editing existing records) needs the medicalRecordId column. It lives in a
   # separate overlay file, mapping.update.yaml, that update mode merges on top of this one —
   # edit that file (not this one) if your "Mã hồ sơ" column has a different header.
+  "Mã đối tượng khám": { target: reasonCode, type: int, required: true }
+
+  # --- 2. Physical Exam / Vitals (-> medicalPatientDetailInfo) ---
+  # str_num: the API expects weight/height/bmi as strings ("55", "55.5"), not JSON numbers —
+  # the tool converts numeric or text cells (comma or dot decimals) to that form.
+  "Cân nặng": { target: weight, type: str_num }
+  "Chiều cao": { target: height, type: str_num }
+  "BMI": { target: bmi, type: str_num } # leave blank in Excel to auto-calculate
+  "Mạch": { target: pulse, type: int }
+  "HA tối đa": { target: bloodPressureMax, type: int }
+  "HA tối thiểu": { target: bloodPressureMin, type: int }
+  "Vòng ngực": { target: chestCircumference, type: int }
+  "Vòng bụng": { target: waistCircumference, type: int }
+  "Nhiệt độ": { target: temperature, type: float }
+  "Nhịp thở": { target: breath, type: int }
+
+  # --- 3. Clinical Exam (-> medicalRecordInfo & eye acuity in medicalPatientDetailInfo) ---
   "Ngày khám":
     {
       target: examinationDate,
@@ -34,36 +53,35 @@ columns:
       default_time: "08:00:00",
       required: true,
     }
-
-  # --- exam meta (-> medicalRecordInfo) ---
   "Mã hình thức khám": { target: typeOfExamination, type: int, required: true }
-  "Mã đối tượng khám": { target: reasonCode, type: int, required: true }
   "Lý do khám": { target: reasonsMedicalexamination, type: str }
   "Bệnh sử": { target: symptoms, type: str }
-
-  # --- organ/system descriptions (-> medicalRecordInfo) ---
-  "Da niêm mạc": { target: bodySkinDesc, type: str }
   "Toàn thân khác": { target: bodyOtherDesc, type: str }
+  "Da niêm mạc": { target: bodySkinDesc, type: str }
   "Tim mạch": { target: heartDesc, type: str }
   "Hô hấp": { target: respiratoryDesc, type: str }
   "Tiêu hoá": { target: digestDesc, type: str }
   "Thận, tiết niệu": { target: urologyDesc, type: str }
-  "Tâm thần - Thần kinh": { target: nerveDesc, type: str }
-  "Cơ xương khớp": { target: osteoarthritisDesc, type: str }
   "Nội tiết": { target: endocrineDesc, type: str }
+  "Cơ xương khớp": { target: osteoarthritisDesc, type: str }
+  "Tâm thần - Thần kinh": { target: nerveDesc, type: str }
   "Bệnh máu": { target: bloodDesc, type: str }
   "Ngoại khoa": { target: surgeryDesc, type: str }
-  "Sản phụ khoa": { target: maternityDesc, type: str }
+  "Mắt phải (không kính)": { target: rightEyeNoGlasses, type: int }
+  "Mắt trái (không kính)": { target: leftEyeNoGlasses, type: int }
+  "Mắt phải (kính)": { target: rightEyeGlasses, type: int }
+  "Mắt trái (kính)": { target: leftEyeGlasses, type: int }
+  "Mắt": { target: eyeDesc, type: str }
   "Tai mũi họng": { target: earNoseThroatDesc, type: str }
   "Răng hàm mặt": { target: toothDesc, type: str }
-  "Mắt": { target: eyeDesc, type: str }
   "Da liễu": { target: dermatologyDesc, type: str }
+  "Sản phụ khoa": { target: maternityDesc, type: str }
   "Dinh dưỡng": { target: nutritionDesc, type: str }
   "Vận động": { target: motionDesc, type: str }
   "Đánh giá phát triển thể chất": { target: physicalDesc, type: str }
   "Cơ quan khác": { target: organsOtherDesc, type: str }
 
-  # --- diagnosis / treatment (-> medicalRecordInfo) ---
+  # --- 4. Conclusion / Diagnosis / Doctor (-> medicalRecordInfo) ---
   "Chẩn đoán": { target: diagnosesDischarge, type: str, required: true }
   # Leave blank and the payload builder mirrors "Chẩn đoán" (diagnosesDischarge) into this list
   # automatically; fill only for extra diagnoses (one per line, or ';'-separated).
@@ -73,27 +91,7 @@ columns:
   "Mã kết quả khám": { target: treatmentResultId, type: int, required: true }
   "Mã tình trạng ra viện":
     { target: dischargeStatusId, type: int, required: true }
-
-  # --- doctor (-> medicalRecordInfo) ---
   "Bác sĩ": { target: doctorName, type: str, required: true }
-
-  # --- vitals (-> medicalPatientDetailInfo) ---
-  "Mạch": { target: pulse, type: int }
-  "Nhiệt độ": { target: temperature, type: float }
-  "HA tối đa": { target: bloodPressureMax, type: int }
-  "HA tối thiểu": { target: bloodPressureMin, type: int }
-  "Nhịp thở": { target: breath, type: int }
-  # str_num: the API expects weight/height/bmi as strings ("55", "55.5"), not JSON numbers —
-  # the tool converts numeric or text cells (comma or dot decimals) to that form.
-  "Cân nặng": { target: weight, type: str_num }
-  "Chiều cao": { target: height, type: str_num }
-  "BMI": { target: bmi, type: str_num } # leave blank in Excel to auto-calculate
-  "Vòng bụng": { target: waistCircumference, type: int }
-  "Vòng ngực": { target: chestCircumference, type: int }
-  "Mắt trái (kính)": { target: leftEyeGlasses, type: int }
-  "Mắt trái (không kính)": { target: leftEyeNoGlasses, type: int }
-  "Mắt phải (kính)": { target: rightEyeGlasses, type: int }
-  "Mắt phải (không kính)": { target: rightEyeNoGlasses, type: int }
 
 computed:
   bmi:

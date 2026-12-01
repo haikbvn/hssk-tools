@@ -7,7 +7,9 @@ use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use chrono::Local;
-use rust_xlsxwriter::{Workbook, Worksheet};
+use rust_xlsxwriter::{
+    Color, Format, FormatAlign, FormatBorder, Formula, Workbook, Worksheet, XlsxError,
+};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -15,6 +17,14 @@ use hssk_platform::errors::HsskError;
 use hssk_platform::events::{MessageCode, RowStatus, render_status_en};
 use hssk_schema::excel::failed_rows::{FailedRowEntry, write_failed_rows_in_dir};
 use hssk_schema::excel::reader::RawRow;
+use hssk_schema::excel::style::{
+    BORDER_HAIRLINE, COLOR_OK, COLOR_WARN, FILL_ERR_SOFT, FILL_OK_SOFT, FILL_SKIP_SOFT,
+    FILL_WARN_SOFT, FILL_WHITE, FMT_INT, FMT_TEXT, FONT_NAME, GUIDE_TBL_HDR_BG, HERO_BG, TAB_DATA,
+    TAB_GUIDE, TEXT_DARK, TEXT_HINT, TEXT_PRIMARY, TEXT_REQ_CRIMSON, configure_data_sheet_page,
+    configure_summary_sheet_page, data_cell_format, guide_key_format, guide_table_header_format,
+    hero_subtitle_format, hero_title_format, internal_sheet_url, link_format,
+    section_heading_format, semantic_pill_format, table_header_format,
+};
 use hssk_schema::mapping::MappingConfig;
 
 use crate::operation::BatchMode;
@@ -150,37 +160,457 @@ impl ReportSink for CsvReportSink {
     }
 }
 
-/// Writes `<run_dir>/results.xlsx` (`"Results"` worksheet).
+/// Writes `<run_dir>/results.xlsx` (`"Results"` + `"Tổng quan"` worksheets).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct XlsxReportSink;
+
+fn status_pill_format(status: RowStatus) -> Format {
+    match status {
+        RowStatus::Created | RowStatus::Updated | RowStatus::Deleted | RowStatus::DryRunOk => {
+            semantic_pill_format(FILL_OK_SOFT, COLOR_OK, true, FormatAlign::Center)
+        }
+        RowStatus::PendingVerify => {
+            semantic_pill_format(FILL_WARN_SOFT, COLOR_WARN, true, FormatAlign::Center)
+        }
+        RowStatus::SkippedAlready => {
+            semantic_pill_format(FILL_SKIP_SOFT, TEXT_HINT, true, FormatAlign::Center)
+        }
+        RowStatus::Invalid
+        | RowStatus::NoPatient
+        | RowStatus::MultiMatch
+        | RowStatus::Failed
+        | RowStatus::AuthExpired
+        | RowStatus::RateLimited => {
+            semantic_pill_format(FILL_ERR_SOFT, TEXT_REQ_CRIMSON, true, FormatAlign::Center)
+        }
+    }
+}
+
+fn status_label_vi(status: RowStatus) -> &'static str {
+    match status {
+        RowStatus::Created => "Tạo mới thành công",
+        RowStatus::Updated => "Cập nhật thành công",
+        RowStatus::Deleted => "Xoá hồ sơ thành công",
+        RowStatus::DryRunOk => "Kiểm tra thử (Dry-run)",
+        RowStatus::SkippedAlready => "Bỏ qua (đã xử lý trước)",
+        RowStatus::PendingVerify => "Chờ xác minh (Pending)",
+        RowStatus::Invalid => "Dữ liệu không hợp lệ",
+        RowStatus::NoPatient => "Không tìm thấy bệnh nhân",
+        RowStatus::MultiMatch => "Trùng nhiều bệnh nhân",
+        RowStatus::Failed => "Lỗi xử lý API",
+        RowStatus::AuthExpired => "Hết phiên đăng nhập",
+        RowStatus::RateLimited => "Vượt giới hạn tốc độ",
+    }
+}
+
+fn wrapped_row_height(a: &str, b: &str, chars_per_line: usize) -> f64 {
+    let lines_for = |s: &str| -> usize {
+        s.split('\n')
+            .map(|line| line.chars().count().div_ceil(chars_per_line.max(1)).max(1))
+            .sum::<usize>()
+            .max(1)
+    };
+    let max_lines = lines_for(a).max(lines_for(b));
+    if max_lines <= 1 {
+        21.0
+    } else {
+        ((max_lines as f64) * 14.5 + 6.5).clamp(21.0, 120.0)
+    }
+}
+
+fn summary_value_format(align: FormatAlign, num_fmt: Option<&str>, bold: bool) -> Format {
+    let mut fmt = Format::new()
+        .set_font_name(FONT_NAME)
+        .set_font_size(10.0)
+        .set_font_color(Color::RGB(TEXT_DARK))
+        .set_background_color(Color::RGB(FILL_WHITE))
+        .set_border_bottom(FormatBorder::Thin)
+        .set_border_bottom_color(Color::RGB(BORDER_HAIRLINE))
+        .set_align(align)
+        .set_align(FormatAlign::VerticalCenter);
+    if align == FormatAlign::Left {
+        fmt = fmt.set_indent(1);
+    }
+    if bold {
+        fmt = fmt.set_bold();
+    }
+    if let Some(nf) = num_fmt {
+        fmt = fmt.set_num_format(nf);
+    }
+    fmt
+}
+
+fn build_results_summary_sheet(
+    wb: &mut Workbook,
+    ctx: &ReportContext<'_>,
+) -> Result<(), XlsxError> {
+    let ws = wb.add_worksheet();
+    ws.set_name("Tổng quan")?;
+    configure_summary_sheet_page(ws, TAB_GUIDE);
+
+    for (col, width) in [3.0_f64, 28.0, 24.0, 16.0, 18.0].into_iter().enumerate() {
+        ws.set_column_width(col as u16, width)?;
+    }
+
+    let mode_vi = match ctx.mode {
+        BatchMode::Create => "Tạo mới",
+        BatchMode::Update => "Cập nhật",
+        BatchMode::Delete => "Xoá hồ sơ",
+    };
+    let exec_vi = if ctx.dry_run {
+        "Chạy thử (Dry-run)"
+    } else {
+        "Gửi dữ liệu thật (Live)"
+    };
+    let duration_s = (ctx.duration_ms as f64) / 1000.0;
+
+    ws.set_row_height(1, 28.0)?;
+    ws.set_row_height(2, 22.0)?;
+    ws.merge_range(
+        1,
+        1,
+        1,
+        4,
+        "BÁO CÁO KẾT QUẢ CHẠY HÀNG LOẠT",
+        &hero_title_format(HERO_BG),
+    )?;
+    ws.merge_range(
+        2,
+        1,
+        2,
+        4,
+        &format!(
+            "Module: {}  ·  {} — {}  ·  Thời lượng: {duration_s:.1}s",
+            ctx.module_id, mode_vi, exec_vi
+        ),
+        &hero_subtitle_format(),
+    )?;
+
+    let total_rows = ctx.results.len();
+    let mut status_counts: HashMap<RowStatus, usize> = HashMap::new();
+    for r in ctx.results {
+        *status_counts.entry(r.status).or_insert(0) += 1;
+    }
+    let count_of = |s: RowStatus| -> usize { status_counts.get(&s).copied().unwrap_or(0) };
+
+    let ok_count = [
+        RowStatus::Created,
+        RowStatus::Updated,
+        RowStatus::Deleted,
+        RowStatus::DryRunOk,
+    ]
+    .into_iter()
+    .map(count_of)
+    .sum::<usize>();
+    let failed_count = [
+        RowStatus::Failed,
+        RowStatus::NoPatient,
+        RowStatus::MultiMatch,
+        RowStatus::Invalid,
+        RowStatus::PendingVerify,
+        RowStatus::AuthExpired,
+        RowStatus::RateLimited,
+    ]
+    .into_iter()
+    .map(count_of)
+    .sum::<usize>();
+    let skipped_count = count_of(RowStatus::SkippedAlready);
+
+    let last_excel_row = if total_rows == 0 { 2 } else { total_rows + 1 };
+
+    let fmt_sec = section_heading_format();
+    let fmt_key = guide_key_format();
+    let fmt_val_left = summary_value_format(FormatAlign::Left, None, false);
+    let fmt_kpi_num = summary_value_format(FormatAlign::Left, Some("#,##0"), true);
+    let fmt_link = link_format(FormatAlign::Left, true);
+
+    // Section 1: KPI summary
+    let mut row: u32 = 4;
+    ws.set_row_height(row, 24.0)?;
+    ws.merge_range(row, 1, row, 4, "1. Tổng quan đợt chạy", &fmt_sec)?;
+    row += 1;
+
+    let write_kv_text =
+        |ws: &mut Worksheet, r: u32, key: &str, val: &str| -> Result<(), XlsxError> {
+            ws.set_row_height(r, 22.0)?;
+            ws.write_string_with_format(r, 1, key, &fmt_key)?;
+            ws.merge_range(r, 2, r, 4, val, &fmt_val_left)?;
+            Ok(())
+        };
+
+    write_kv_text(ws, row, "Mã đợt chạy (Run ID)", ctx.run_id)?;
+    row += 1;
+    write_kv_text(ws, row, "Thời điểm bắt đầu", ctx.started_at)?;
+    row += 1;
+    write_kv_text(
+        ws,
+        row,
+        "Chế độ thực thi",
+        &format!("{mode_vi} · {exec_vi}"),
+    )?;
+    row += 1;
+
+    let total_formula = format!("=COUNTA(Results!A2:A{last_excel_row})");
+    ws.set_row_height(row, 22.0)?;
+    ws.write_string_with_format(row, 1, "Tổng số dòng xử lý", &fmt_key)?;
+    ws.merge_range(row, 2, row, 4, "", &fmt_kpi_num)?;
+    ws.write_formula_with_format(
+        row,
+        2,
+        Formula::new(&total_formula).set_result(total_rows.to_string()),
+        &fmt_kpi_num,
+    )?;
+    row += 1;
+
+    let ok_formula = format!(
+        "=COUNTIF(Results!C2:C{last_excel_row},\"CREATED\")+COUNTIF(Results!C2:C{last_excel_row},\"UPDATED\")+COUNTIF(Results!C2:C{last_excel_row},\"DELETED\")+COUNTIF(Results!C2:C{last_excel_row},\"DRY_RUN_OK\")"
+    );
+    ws.set_row_height(row, 22.0)?;
+    ws.write_string_with_format(row, 1, "Thành công", &fmt_key)?;
+    ws.merge_range(row, 2, row, 4, "", &fmt_kpi_num)?;
+    ws.write_formula_with_format(
+        row,
+        2,
+        Formula::new(&ok_formula).set_result(ok_count.to_string()),
+        &fmt_kpi_num,
+    )?;
+    row += 1;
+
+    let fail_formula = format!(
+        "=COUNTIF(Results!C2:C{last_excel_row},\"FAILED\")+COUNTIF(Results!C2:C{last_excel_row},\"NO_PATIENT\")+COUNTIF(Results!C2:C{last_excel_row},\"MULTI_MATCH\")+COUNTIF(Results!C2:C{last_excel_row},\"INVALID\")+COUNTIF(Results!C2:C{last_excel_row},\"PENDING_VERIFY\")+COUNTIF(Results!C2:C{last_excel_row},\"AUTH_EXPIRED\")+COUNTIF(Results!C2:C{last_excel_row},\"RATE_LIMITED\")"
+    );
+    ws.set_row_height(row, 22.0)?;
+    ws.write_string_with_format(row, 1, "Thất bại / Cần kiểm tra", &fmt_key)?;
+    ws.merge_range(row, 2, row, 4, "", &fmt_kpi_num)?;
+    ws.write_formula_with_format(
+        row,
+        2,
+        Formula::new(&fail_formula).set_result(failed_count.to_string()),
+        &fmt_kpi_num,
+    )?;
+    row += 1;
+
+    let skip_formula = format!("=COUNTIF(Results!C2:C{last_excel_row},\"SKIPPED_ALREADY\")");
+    ws.set_row_height(row, 22.0)?;
+    ws.write_string_with_format(row, 1, "Bỏ qua (trùng lặp)", &fmt_key)?;
+    ws.merge_range(row, 2, row, 4, "", &fmt_kpi_num)?;
+    ws.write_formula_with_format(
+        row,
+        2,
+        Formula::new(&skip_formula).set_result(skipped_count.to_string()),
+        &fmt_kpi_num,
+    )?;
+    row += 1;
+
+    ws.set_row_height(row, 22.0)?;
+    ws.write_string_with_format(row, 1, "Bảng dữ liệu chi tiết", &fmt_key)?;
+    ws.merge_range(row, 2, row, 4, "", &fmt_link)?;
+    ws.write_url_with_format(
+        row,
+        2,
+        internal_sheet_url("Results", "A1", "Mở bảng Results →", "Đi tới sheet Results"),
+        &fmt_link,
+    )?;
+    row += 2;
+
+    // Section 2: Status breakdown table
+    ws.set_row_height(row, 24.0)?;
+    ws.merge_range(row, 1, row, 4, "2. Chi tiết theo trạng thái", &fmt_sec)?;
+    row += 1;
+
+    let fmt_hdr_left = guide_table_header_format(FormatAlign::Left);
+    let fmt_hdr_center = guide_table_header_format(FormatAlign::Center);
+    ws.set_row_height(row, 24.0)?;
+    ws.write_string_with_format(row, 1, "Trạng thái", &fmt_hdr_left)?;
+    ws.write_string_with_format(row, 2, "Mã trạng thái", &fmt_hdr_center)?;
+    ws.write_string_with_format(row, 3, "Số dòng", &fmt_hdr_center)?;
+    ws.write_string_with_format(row, 4, "Tỷ lệ", &fmt_hdr_center)?;
+    row += 1;
+
+    let canonical_statuses = [
+        RowStatus::Created,
+        RowStatus::Updated,
+        RowStatus::Deleted,
+        RowStatus::DryRunOk,
+        RowStatus::SkippedAlready,
+        RowStatus::PendingVerify,
+        RowStatus::Invalid,
+        RowStatus::NoPatient,
+        RowStatus::MultiMatch,
+        RowStatus::Failed,
+        RowStatus::AuthExpired,
+        RowStatus::RateLimited,
+    ];
+    let active_statuses: Vec<RowStatus> = if total_rows == 0 {
+        vec![
+            RowStatus::Created,
+            RowStatus::SkippedAlready,
+            RowStatus::Invalid,
+            RowStatus::Failed,
+        ]
+    } else {
+        canonical_statuses
+            .into_iter()
+            .filter(|s| count_of(*s) > 0)
+            .collect()
+    };
+
+    let fmt_count = summary_value_format(FormatAlign::Center, Some("#,##0"), false);
+    let fmt_pct = summary_value_format(FormatAlign::Center, Some("0.0%"), false);
+    let fmt_label = summary_value_format(FormatAlign::Left, None, false);
+    let fmt_total_lbl = summary_value_format(FormatAlign::Left, None, true);
+    let fmt_total_num = summary_value_format(FormatAlign::Center, Some("#,##0"), true);
+    let fmt_total_pct = summary_value_format(FormatAlign::Center, Some("0.0%"), true);
+
+    for status in active_statuses {
+        let token = status_token(status);
+        let count = count_of(status);
+        let ratio = if total_rows == 0 {
+            0.0
+        } else {
+            (count as f64) / (total_rows as f64)
+        };
+        let excel_r = row + 1;
+        let cnt_formula = format!("=COUNTIF(Results!C2:C{last_excel_row},\"{token}\")");
+        let pct_formula = format!(
+            "=IF(COUNTA(Results!A2:A{last_excel_row})=0,0,D{excel_r}/COUNTA(Results!A2:A{last_excel_row}))"
+        );
+
+        ws.set_row_height(row, 22.0)?;
+        ws.write_string_with_format(row, 1, status_label_vi(status), &fmt_label)?;
+        ws.write_string_with_format(row, 2, token, &status_pill_format(status))?;
+        ws.write_formula_with_format(
+            row,
+            3,
+            Formula::new(&cnt_formula).set_result(count.to_string()),
+            &fmt_count,
+        )?;
+        ws.write_formula_with_format(
+            row,
+            4,
+            Formula::new(&pct_formula).set_result(format!("{ratio:.6}")),
+            &fmt_pct,
+        )?;
+        row += 1;
+    }
+
+    let excel_total_r = row + 1;
+    ws.set_row_height(row, 24.0)?;
+    ws.write_string_with_format(row, 1, "Tổng cộng", &fmt_total_lbl)?;
+    ws.write_string_with_format(row, 2, "", &fmt_total_lbl)?;
+    ws.write_formula_with_format(
+        row,
+        3,
+        Formula::new(&total_formula).set_result(total_rows.to_string()),
+        &fmt_total_num,
+    )?;
+    ws.write_formula_with_format(
+        row,
+        4,
+        Formula::new(format!("=IF(D{excel_total_r}=0,0,1)")).set_result(if total_rows == 0 {
+            "0"
+        } else {
+            "1"
+        }),
+        &fmt_total_pct,
+    )?;
+
+    Ok(())
+}
 
 impl ReportSink for XlsxReportSink {
     fn write(&self, ctx: &ReportContext<'_>) -> Result<(), HsskError> {
         fs::create_dir_all(ctx.run_dir)?;
         let mut wb = Workbook::new();
+        let default_fmt = Format::new().set_font_name(FONT_NAME).set_font_size(10.0);
+        wb.set_default_format(&default_fmt, 20, 64)
+            .map_err(xlsx_err)?;
         let ws = wb.add_worksheet();
         ws.set_name("Results").map_err(xlsx_err)?;
+        configure_data_sheet_page(ws, TAB_DATA, 0, 0).map_err(xlsx_err)?;
 
+        let fmt_hdr = table_header_format(GUIDE_TBL_HDR_BG, TEXT_PRIMARY, HERO_BG);
+        ws.set_row_height(0, 28.0).map_err(xlsx_err)?;
+
+        let mut col_widths: Vec<usize> = COLUMNS.iter().map(|c| c.chars().count() + 4).collect();
         for (c_idx, col) in COLUMNS.iter().enumerate() {
-            ws.write_string(0, c_idx as u16, *col).map_err(xlsx_err)?;
+            ws.write_string_with_format(0, c_idx as u16, *col, &fmt_hdr)
+                .map_err(xlsx_err)?;
         }
+
+        let fmt_row_num = data_cell_format(Some(FMT_INT), FormatAlign::Center, false, false, false);
+        let fmt_ident = data_cell_format(Some(FMT_TEXT), FormatAlign::Left, false, false, false);
+        let fmt_id_num = data_cell_format(Some(FMT_INT), FormatAlign::Center, false, false, false);
+        let fmt_id_text =
+            data_cell_format(Some(FMT_TEXT), FormatAlign::Center, false, false, false);
+        let fmt_msg = data_cell_format(Some(FMT_TEXT), FormatAlign::Left, true, false, false);
+        let fmt_ts = data_cell_format(Some(FMT_TEXT), FormatAlign::Center, false, false, false);
 
         for (idx, o) in ctx.results.iter().enumerate() {
             let r = (idx + 1) as u32;
-            ws.write_number(r, 0, o.row_index as f64)
+            let ident = o.identifier.as_deref().unwrap_or("");
+            let status_str = status_token(o.status);
+            let msg = o.message();
+            let warns = o.warning_texts().join("; ");
+
+            ws.set_row_height(r, wrapped_row_height(&msg, &warns, 48))
                 .map_err(xlsx_err)?;
-            ws.write_string(r, 1, o.identifier.as_deref().unwrap_or(""))
+
+            ws.write_number_with_format(r, 0, o.row_index as f64, &fmt_row_num)
                 .map_err(xlsx_err)?;
-            ws.write_string(r, 2, status_token(o.status))
+            col_widths[0] = col_widths[0].max(o.row_index.to_string().len() + 2);
+
+            ws.write_string_with_format(r, 1, ident, &fmt_ident)
                 .map_err(xlsx_err)?;
-            write_xlsx_id_cell(ws, r, 3, o.patient_id.as_ref()).map_err(xlsx_err)?;
-            write_xlsx_id_cell(ws, r, 4, o.record_id.as_ref()).map_err(xlsx_err)?;
-            ws.write_string(r, 5, o.message()).map_err(xlsx_err)?;
-            ws.write_string(r, 6, o.warning_texts().join("; "))
+            col_widths[1] = col_widths[1].max(ident.chars().count() + 2);
+
+            ws.write_string_with_format(r, 2, status_str, &status_pill_format(o.status))
                 .map_err(xlsx_err)?;
-            ws.write_string(r, 7, o.timestamp.as_str())
+            col_widths[2] = col_widths[2].max(status_str.len() + 4);
+
+            let pid_len =
+                write_xlsx_id_cell(ws, r, 3, o.patient_id.as_ref(), &fmt_id_num, &fmt_id_text)
+                    .map_err(xlsx_err)?;
+            col_widths[3] = col_widths[3].max(pid_len + 2);
+
+            let rid_len =
+                write_xlsx_id_cell(ws, r, 4, o.record_id.as_ref(), &fmt_id_num, &fmt_id_text)
+                    .map_err(xlsx_err)?;
+            col_widths[4] = col_widths[4].max(rid_len + 2);
+
+            ws.write_string_with_format(r, 5, &msg, &fmt_msg)
+                .map_err(xlsx_err)?;
+            col_widths[5] = col_widths[5].max(msg.chars().count() + 2);
+
+            ws.write_string_with_format(r, 6, &warns, &fmt_msg)
+                .map_err(xlsx_err)?;
+            col_widths[6] = col_widths[6].max(warns.chars().count() + 2);
+
+            ws.write_string_with_format(r, 7, o.timestamp.as_str(), &fmt_ts)
+                .map_err(xlsx_err)?;
+            col_widths[7] = col_widths[7].max(o.timestamp.chars().count() + 2);
+        }
+
+        let bounds: [(usize, usize); 8] = [
+            (8, 12),
+            (16, 28),
+            (16, 22),
+            (14, 22),
+            (14, 22),
+            (28, 55),
+            (20, 45),
+            (20, 24),
+        ];
+        for (c_idx, (w, (min_w, max_w))) in col_widths.iter().zip(bounds.iter()).enumerate() {
+            ws.set_column_width(c_idx as u16, (*w).clamp(*min_w, *max_w) as f64)
                 .map_err(xlsx_err)?;
         }
+
+        ws.set_freeze_panes(1, 1).map_err(xlsx_err)?;
+        ws.autofilter(0, 0, 0, (COLUMNS.len() - 1) as u16)
+            .map_err(xlsx_err)?;
+
+        build_results_summary_sheet(&mut wb, ctx).map_err(xlsx_err)?;
 
         wb.save(ctx.run_dir.join("results.xlsx"))
             .map_err(xlsx_err)?;
@@ -373,29 +803,36 @@ fn write_xlsx_id_cell(
     row: u32,
     col: u16,
     val: Option<&Value>,
-) -> Result<(), rust_xlsxwriter::XlsxError> {
+    fmt_num: &Format,
+    fmt_text: &Format,
+) -> Result<usize, XlsxError> {
     match val {
         None | Some(Value::Null) => {
-            ws.write_string(row, col, "")?;
+            ws.write_blank(row, col, fmt_text)?;
+            Ok(0)
         }
         Some(Value::Number(n)) => {
             if let Some(f) = n.as_f64() {
-                ws.write_number(row, col, f)?;
+                ws.write_number_with_format(row, col, f, fmt_num)?;
             } else {
-                ws.write_string(row, col, n.to_string())?;
+                ws.write_string_with_format(row, col, n.to_string(), fmt_text)?;
             }
+            Ok(n.to_string().len())
         }
         Some(Value::String(s)) => {
-            ws.write_string(row, col, s)?;
+            ws.write_string_with_format(row, col, s, fmt_text)?;
+            Ok(s.chars().count())
         }
         Some(Value::Bool(b)) => {
-            ws.write_boolean(row, col, *b)?;
+            ws.write_boolean_with_format(row, col, *b, fmt_text)?;
+            Ok(5)
         }
         Some(other) => {
-            ws.write_string(row, col, other.to_string())?;
+            let s = other.to_string();
+            ws.write_string_with_format(row, col, &s, fmt_text)?;
+            Ok(s.chars().count())
         }
     }
-    Ok(())
 }
 
 fn csv_to_io(err: csv::Error) -> HsskError {

@@ -780,8 +780,18 @@ async fn batch_runner_e2e_reports_failed_rows_xlsx_and_run_record() {
     assert_eq!(&csv_rows[3][2], "CREATED");
     assert!(csv_rows[3][6].contains("pulse=250"));
 
-    // Verify results.xlsx is readable and contains all 4 rows
-    let res_map = read_mapping_for_headers(
+    // Verify results.xlsx has ["Results", "Tổng quan"] and contains all 4 rows
+    let mut res_probe = read_mapping_for_headers(&[], "row");
+    res_probe.sheet = Some("__probe__".to_string());
+    let res_probe_err = reader::read_rows::<fn(_)>(&xlsx_path, &res_probe, None)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        res_probe_err.contains(r#"["Results", "Tổng quan"]"#),
+        "unexpected sheets in results.xlsx: {res_probe_err}"
+    );
+
+    let mut res_map = read_mapping_for_headers(
         &[
             "row",
             "identifier",
@@ -794,16 +804,37 @@ async fn batch_runner_e2e_reports_failed_rows_xlsx_and_run_record() {
         ],
         "row",
     );
+    res_map.sheet = Some("Results".to_string());
     let xlsx_rows = reader::read_rows::<fn(_)>(&xlsx_path, &res_map, None).unwrap();
     assert_eq!(xlsx_rows.len(), 4);
     assert_eq!(xlsx_rows[0].cell_str("status"), Some("CREATED"));
     assert_eq!(xlsx_rows[2].cell_str("status"), Some("NO_PATIENT"));
 
-    // Verify failed_rows.xlsx contains ONLY the 2 failed rows + preserved columns + "Lỗi / Ghi chú"
-    let failed_map = read_mapping_for_headers(
+    let mut summary_map = read_mapping_for_headers(&[], "");
+    summary_map.sheet = Some("Tổng quan".to_string());
+    summary_map.header_row = 2;
+    let summary_rows = reader::read_rows::<fn(_)>(&xlsx_path, &summary_map, None).unwrap();
+    assert!(
+        !summary_rows.is_empty(),
+        "Tổng quan sheet should contain summary rows"
+    );
+
+    // Verify failed_rows.xlsx has ["Dữ liệu", "Tóm tắt lỗi"] and ONLY the 2 failed rows
+    let mut failed_probe = read_mapping_for_headers(&[], "Ngày khám");
+    failed_probe.sheet = Some("__probe__".to_string());
+    let failed_probe_err = reader::read_rows::<fn(_)>(&failed_path, &failed_probe, None)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        failed_probe_err.contains(r#"["Dữ liệu", "Tóm tắt lỗi"]"#),
+        "unexpected sheets in failed_rows.xlsx: {failed_probe_err}"
+    );
+
+    let mut failed_map = read_mapping_for_headers(
         &["Mã định danh", "Ngày khám", "Mạch", ERROR_COLUMN_HEADER],
         "Ngày khám",
     );
+    failed_map.sheet = Some("Dữ liệu".to_string());
     let failed_rows = reader::read_rows::<fn(_)>(&failed_path, &failed_map, None).unwrap();
     assert_eq!(failed_rows.len(), 2);
     assert_eq!(failed_rows[0].cell_str("Mã định danh"), None);
@@ -816,6 +847,16 @@ async fn batch_runner_e2e_reports_failed_rows_xlsx_and_run_record() {
             .cell_str(ERROR_COLUMN_HEADER)
             .unwrap()
             .contains("No patient found")
+    );
+
+    let mut err_summary_map = read_mapping_for_headers(&[], "");
+    err_summary_map.sheet = Some("Tóm tắt lỗi".to_string());
+    err_summary_map.header_row = 2;
+    let err_summary_rows =
+        reader::read_rows::<fn(_)>(&failed_path, &err_summary_map, None).unwrap();
+    assert!(
+        !err_summary_rows.is_empty(),
+        "Tóm tắt lỗi sheet should contain summary rows"
     );
 
     // Verify events.jsonl has 4 compact JSON lines (valid JSON per line)
@@ -1244,4 +1285,64 @@ fn run_lock_enforces_mutual_exclusion_until_dropped() {
         .read_exact(&mut header)
         .unwrap();
     assert_eq!(&header, b"PK");
+}
+
+#[test]
+fn xlsx_report_sink_handles_zero_rows_with_valid_summary_sheet() {
+    use hssk_jobs::report::{ReportContext, ReportSink, XlsxReportSink};
+    use hssk_jobs::runner::RunSummary;
+
+    let dir = tempdir().unwrap();
+    let mapping = mock_mapping();
+    let summary = RunSummary::default();
+    let ctx = ReportContext {
+        module_id: "mock-clinical",
+        mode: BatchMode::Create,
+        dry_run: true,
+        run_id: "run-empty",
+        run_dir: dir.path(),
+        started_at: "2026-12-01T10:00:00",
+        duration_ms: 0,
+        summary: &summary,
+        results: &[],
+        raw_rows: &[],
+        mapping: &mapping,
+    };
+
+    XlsxReportSink.write(&ctx).unwrap();
+    let xlsx_path = dir.path().join("results.xlsx");
+    assert!(xlsx_path.exists());
+
+    let mut probe = read_mapping_for_headers(&[], "row");
+    probe.sheet = Some("__probe__".to_string());
+    let err = reader::read_rows::<fn(_)>(&xlsx_path, &probe, None)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains(r#"["Results", "Tổng quan"]"#),
+        "unexpected sheets: {err}"
+    );
+
+    let mut res_map = read_mapping_for_headers(
+        &[
+            "row",
+            "identifier",
+            "status",
+            "patientId",
+            "recordId",
+            "message",
+            "warnings",
+            "timestamp",
+        ],
+        "row",
+    );
+    res_map.sheet = Some("Results".to_string());
+    let rows = reader::read_rows::<fn(_)>(&xlsx_path, &res_map, None).unwrap();
+    assert!(rows.is_empty());
+
+    let mut summary_map = read_mapping_for_headers(&[], "");
+    summary_map.sheet = Some("Tổng quan".to_string());
+    summary_map.header_row = 2;
+    let summary_rows = reader::read_rows::<fn(_)>(&xlsx_path, &summary_map, None).unwrap();
+    assert!(!summary_rows.is_empty());
 }

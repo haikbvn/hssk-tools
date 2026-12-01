@@ -187,6 +187,34 @@ pub struct FieldMeta {
     pub examples: [ExampleVal; 2],
 }
 
+/// High-level clinical workbook section for template banners, grouping, and guide navigation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TemplateSection {
+    AdminInfo,
+    PhysicalExam,
+    ClinicalExam,
+    Conclusion,
+}
+
+/// Well-known non-mapped contextual columns a module may prepend to templates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ExtraColumnKind {
+    AutoSequence,
+    FullName,
+    DateOfBirth,
+    GenderCode,
+}
+
+/// Definition of a non-mapped contextual column in a generated workbook template.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TemplateExtraColumn {
+    pub header: &'static str,
+    pub section: TemplateSection,
+    pub kind: ExtraColumnKind,
+    pub width: f64,
+    pub required: bool,
+}
+
 /// Schema contract implemented by each concrete clinical module.
 pub trait RecordSchema: Send + Sync {
     fn module_id(&self) -> &'static str;
@@ -195,6 +223,28 @@ pub trait RecordSchema: Send + Sync {
     fn patient_detail_targets(&self) -> HashSet<&'static str>;
     fn field_by_id(&self, id: &str) -> Option<&'static FieldMeta>;
     fn validate_payload(&self, payload: &Value) -> Result<(), HsskError>;
+
+    /// Contextual non-mapped columns prepended to templates when `include_context` is true.
+    fn template_extra_columns(&self, _include_context: bool) -> &'static [TemplateExtraColumn] {
+        &[]
+    }
+
+    /// Map a field `target` (`api_path` or `id`) to a [`TemplateSection`].
+    fn template_section_for(&self, target: &str) -> TemplateSection {
+        let field = field_by_api_path_from_fields(self.fields(), target)
+            .or_else(|| self.field_by_id(target));
+        match field.map(|f| f.group) {
+            Some(FieldGroup::PatientId) => TemplateSection::AdminInfo,
+            Some(FieldGroup::Vitals) => TemplateSection::PhysicalExam,
+            Some(FieldGroup::Diagnosis | FieldGroup::Costs) => TemplateSection::Conclusion,
+            _ => TemplateSection::ClinicalExam,
+        }
+    }
+
+    /// Optional preferred Excel column width for a mapped field `target`.
+    fn template_column_width(&self, _target: &str) -> Option<f64> {
+        None
+    }
 }
 
 /// Look up a [`FieldMeta`] by `api_path` first, falling back to `id` (via [`RecordSchema::field_by_id`]).

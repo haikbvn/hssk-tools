@@ -1,7 +1,8 @@
 //! Generate `<run_dir>/failed_rows.xlsx` containing only failed input rows with
-//! original column headers, preserved raw cell values, and a styled `"Lỗi / Ghi chú"` column.
+//! original column headers, preserved raw cell values, a styled `"Lỗi / Ghi chú"`
+//! diagnostic column, and a `"Tóm tắt lỗi"` summary sheet with jump links.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -12,6 +13,14 @@ use rust_xlsxwriter::{
 use hssk_platform::errors::HsskError;
 
 use crate::excel::reader::{CellValue, RawRow};
+use crate::excel::style::{
+    BORDER_HAIRLINE, FILL_ERR_HEADER, FILL_WHITE, FMT_INT, FMT_TEXT, FONT_NAME, GUIDE_TBL_HDR_BG,
+    HERO_BG, TAB_ERROR, TAB_GUIDE, TEXT_BODY, TEXT_DARK, TEXT_MUTED, TEXT_PRIMARY,
+    TEXT_REQ_CRIMSON, configure_data_sheet_page, configure_summary_sheet_page, data_cell_format,
+    error_cell_format, guide_body_format, guide_table_header_format, hero_subtitle_format,
+    hero_title_format, internal_sheet_url, link_format, section_heading_format,
+    table_header_format,
+};
 
 /// Header of the trailing diagnostic column appended to `failed_rows.xlsx`.
 pub const ERROR_COLUMN_HEADER: &str = "Lỗi / Ghi chú";
@@ -19,13 +28,14 @@ pub const ERROR_COLUMN_HEADER: &str = "Lỗi / Ghi chú";
 /// Default workbook file name inside a run directory.
 pub const FAILED_ROWS_FILENAME: &str = "failed_rows.xlsx";
 
-const FILL_DATA_HEADER: u32 = 0xDDEBF7;
-const COLOR_DATA_HEADER: u32 = 0x1F4E78;
-const FILL_ERR_HEADER: u32 = 0xFFC7CE;
-const COLOR_ERR_HEADER: u32 = 0x9C0006;
-const FILL_ERR_CELL: u32 = 0xFFF2F2;
-const COLOR_BORDER_THIN: u32 = 0xBFBFBF;
-const COLOR_BORDER_MED: u32 = 0x808080;
+const MAX_SUMMARY_DETAIL_ROWS: usize = 200;
+const IDENTIFIER_CANDIDATE_HEADERS: &[&str] = &[
+    "Mã định danh",
+    "CCCD / Mã BHYT",
+    "Mã BHYT",
+    "identifier",
+    "Identifier",
+];
 
 /// Input pair linking a failed [`RawRow`] to its human-readable diagnostic note.
 #[derive(Debug, Clone)]
@@ -57,27 +67,9 @@ fn collect_ordered_headers(entries: &[FailedRowEntry<'_>]) -> Vec<String> {
     headers
 }
 
-fn header_format(fill_rgb: u32, font_rgb: u32) -> Format {
-    Format::new()
-        .set_bold()
-        .set_font_size(11)
-        .set_font_color(Color::RGB(font_rgb))
-        .set_background_color(Color::RGB(fill_rgb))
-        .set_border_left(FormatBorder::Thin)
-        .set_border_left_color(Color::RGB(COLOR_BORDER_THIN))
-        .set_border_right(FormatBorder::Thin)
-        .set_border_right_color(Color::RGB(COLOR_BORDER_THIN))
-        .set_border_top(FormatBorder::Thin)
-        .set_border_top_color(Color::RGB(COLOR_BORDER_THIN))
-        .set_border_bottom(FormatBorder::Medium)
-        .set_border_bottom_color(Color::RGB(COLOR_BORDER_MED))
-        .set_align(FormatAlign::Center)
-        .set_align(FormatAlign::VerticalCenter)
-        .set_text_wrap()
-}
-
 struct CellFormats {
     base: Format,
+    num: Format,
     text: Format,
     date: Format,
 }
@@ -101,15 +93,15 @@ fn write_raw_cell(
                 return Ok(s.chars().count());
             }
             CellValue::Int(i) => {
-                ws.write_number_with_format(row, col, *i as f64, &fmts.base)?;
+                ws.write_number_with_format(row, col, *i as f64, &fmts.num)?;
                 return Ok(i.to_string().len());
             }
             CellValue::Float(f) => {
-                ws.write_number_with_format(row, col, *f, &fmts.base)?;
+                ws.write_number_with_format(row, col, *f, &fmts.num)?;
                 return Ok(f.to_string().len());
             }
             CellValue::Bool(b) => {
-                ws.write_boolean_with_format(row, col, *b, &fmts.base)?;
+                ws.write_boolean_with_format(row, col, *b, &fmts.num)?;
                 return Ok(5);
             }
             CellValue::DateTime(dt) => {
@@ -135,6 +127,183 @@ fn write_raw_cell(
     Ok(0)
 }
 
+fn wrapped_row_height(text: &str, chars_per_line: usize) -> f64 {
+    let explicit_lines = text.split('\n').map(|line| {
+        let count = line.chars().count();
+        count.div_ceil(chars_per_line.max(1)).max(1)
+    });
+    let total_lines: usize = explicit_lines.sum::<usize>().max(1);
+    if total_lines <= 1 {
+        21.0
+    } else {
+        ((total_lines as f64) * 14.5 + 6.5).clamp(21.0, 120.0)
+    }
+}
+
+fn summary_cell_format(align: FormatAlign, num_fmt: Option<&str>, color: u32) -> Format {
+    let mut fmt = Format::new()
+        .set_font_name(FONT_NAME)
+        .set_font_size(10.0)
+        .set_font_color(Color::RGB(color))
+        .set_background_color(Color::RGB(FILL_WHITE))
+        .set_border_bottom(FormatBorder::Thin)
+        .set_border_bottom_color(Color::RGB(BORDER_HAIRLINE))
+        .set_align(align)
+        .set_align(FormatAlign::VerticalCenter);
+    if let Some(nf) = num_fmt {
+        fmt = fmt.set_num_format(nf);
+    }
+    fmt
+}
+
+fn extract_identifier_label(raw_row: &RawRow) -> String {
+    for candidate in IDENTIFIER_CANDIDATE_HEADERS {
+        if let Some(val) = raw_row.cell_str(candidate) {
+            return val.to_string();
+        }
+    }
+    format!("Dòng gốc {}", raw_row.row_index)
+}
+
+fn build_error_summary_sheet(
+    wb: &mut Workbook,
+    failed_rows: &[FailedRowEntry<'_>],
+    sorted_indices: &[usize],
+    orig_col_count: usize,
+) -> Result<(), XlsxError> {
+    let ws = wb.add_worksheet();
+    ws.set_name("Tóm tắt lỗi")?;
+    configure_summary_sheet_page(ws, TAB_GUIDE);
+
+    for (col, width) in [3.0_f64, 14.0, 22.0, 48.0, 18.0].into_iter().enumerate() {
+        ws.set_column_width(col as u16, width)?;
+    }
+
+    let total_failed = sorted_indices.len();
+
+    // Hero banner B2:E2 and subtitle bar B3:E3
+    ws.set_row_height(1, 28.0)?;
+    ws.set_row_height(2, 22.0)?;
+    let fmt_hero = hero_title_format(TAB_ERROR);
+    let fmt_sub = hero_subtitle_format();
+    ws.merge_range(1, 1, 1, 4, "TỔNG HỢP DÒNG LỖI — HSSK", &fmt_hero)?;
+    ws.merge_range(
+        2,
+        1,
+        2,
+        4,
+        &format!("Tổng số dòng lỗi: {total_failed}  ·  Số cột dữ liệu gốc: {orig_col_count}"),
+        &fmt_sub,
+    )?;
+
+    let fmt_sec = section_heading_format();
+    let fmt_hdr_center = guide_table_header_format(FormatAlign::Center);
+    let fmt_hdr_left = guide_table_header_format(FormatAlign::Left);
+    let fmt_body = guide_body_format();
+    let fmt_stt = summary_cell_format(FormatAlign::Center, Some(FMT_INT), TEXT_DARK);
+    let fmt_count = summary_cell_format(FormatAlign::Center, Some("#,##0"), TEXT_DARK);
+    let fmt_pct = summary_cell_format(FormatAlign::Center, Some("0.0%"), TEXT_BODY);
+    let fmt_ident = summary_cell_format(FormatAlign::Left, Some(FMT_TEXT), TEXT_DARK).set_indent(1);
+    let fmt_link = link_format(FormatAlign::Center, true);
+
+    // Table 1: Phân loại lỗi
+    let mut row: u32 = 4;
+    ws.set_row_height(row, 24.0)?;
+    ws.merge_range(row, 1, row, 4, "1. Phân loại lỗi", &fmt_sec)?;
+    row += 1;
+
+    ws.set_row_height(row, 24.0)?;
+    ws.write_string_with_format(row, 1, "STT", &fmt_hdr_center)?;
+    ws.write_string_with_format(row, 2, "Nội dung lỗi", &fmt_hdr_left)?;
+    ws.write_string_with_format(row, 3, "Số dòng", &fmt_hdr_center)?;
+    ws.write_string_with_format(row, 4, "Tỷ lệ", &fmt_hdr_center)?;
+    row += 1;
+
+    let mut freq_map: HashMap<&str, usize> = HashMap::new();
+    for &idx in sorted_indices {
+        *freq_map
+            .entry(failed_rows[idx].diagnostic.as_str())
+            .or_insert(0) += 1;
+    }
+    let mut grouped: Vec<(&str, usize)> = freq_map.into_iter().collect();
+    grouped.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+
+    for (i, (msg, count)) in grouped.iter().enumerate() {
+        let ratio = if total_failed == 0 {
+            0.0
+        } else {
+            (*count as f64) / (total_failed as f64)
+        };
+        ws.set_row_height(row, wrapped_row_height(msg, 20))?;
+        ws.write_number_with_format(row, 1, (i + 1) as f64, &fmt_stt)?;
+        ws.write_string_with_format(row, 2, *msg, &fmt_body)?;
+        ws.write_number_with_format(row, 3, *count as f64, &fmt_count)?;
+        ws.write_number_with_format(row, 4, ratio, &fmt_pct)?;
+        row += 1;
+    }
+
+    // Spacer + Table 2: Chi tiết dòng lỗi — bấm để mở dòng
+    row += 1;
+    ws.set_row_height(row, 24.0)?;
+    ws.merge_range(
+        row,
+        1,
+        row,
+        4,
+        "2. Chi tiết dòng lỗi — bấm để mở dòng",
+        &fmt_sec,
+    )?;
+    row += 1;
+
+    ws.set_row_height(row, 24.0)?;
+    ws.write_string_with_format(row, 1, "Dòng (Sheet 1)", &fmt_hdr_center)?;
+    ws.write_string_with_format(row, 2, "Mã định danh", &fmt_hdr_left)?;
+    ws.write_string_with_format(row, 3, "Nội dung lỗi", &fmt_hdr_left)?;
+    ws.write_string_with_format(row, 4, "Mở dòng", &fmt_hdr_center)?;
+    row += 1;
+
+    for (idx, &entry_idx) in sorted_indices
+        .iter()
+        .take(MAX_SUMMARY_DETAIL_ROWS)
+        .enumerate()
+    {
+        let entry = &failed_rows[entry_idx];
+        let excel_row = 2 + idx;
+        let ident = extract_identifier_label(entry.raw_row);
+        let url = internal_sheet_url(
+            "Dữ liệu",
+            &format!("A{excel_row}"),
+            &format!("Dòng {excel_row} →"),
+            "Mở dòng lỗi tương ứng trong sheet Dữ liệu",
+        );
+
+        ws.set_row_height(row, wrapped_row_height(&entry.diagnostic, 45))?;
+        ws.write_number_with_format(row, 1, excel_row as f64, &fmt_stt)?;
+        ws.write_string_with_format(row, 2, &ident, &fmt_ident)?;
+        ws.write_string_with_format(row, 3, &entry.diagnostic, &fmt_body)?;
+        ws.write_url_with_format(row, 4, &url, &fmt_link)?;
+        row += 1;
+    }
+
+    if total_failed > MAX_SUMMARY_DETAIL_ROWS {
+        let remaining = total_failed - MAX_SUMMARY_DETAIL_ROWS;
+        let fmt_note = summary_cell_format(FormatAlign::Left, None, TEXT_MUTED)
+            .set_italic()
+            .set_indent(1);
+        ws.set_row_height(row, 22.0)?;
+        ws.merge_range(
+            row,
+            1,
+            row,
+            4,
+            &format!("… và {remaining} dòng lỗi khác (xem đầy đủ trong sheet \"Dữ liệu\")."),
+            &fmt_note,
+        )?;
+    }
+
+    Ok(())
+}
+
 /// Write `failed_rows.xlsx` directly to `out_path` containing only failed rows.
 ///
 /// Returns `Ok(None)` without creating a file when `failed_rows` is empty.
@@ -157,40 +326,37 @@ pub fn write_failed_rows(
     sorted_indices.sort_by_key(|&i| failed_rows[i].raw_row.row_index);
 
     let mut wb = Workbook::new();
+    let default_fmt = Format::new().set_font_name(FONT_NAME).set_font_size(10.0);
+    wb.set_default_format(&default_fmt, 20, 64)
+        .map_err(|e| HsskError::Excel(format!("Failed to set default workbook format: {e}")))?;
     let ws = wb.add_worksheet();
     ws.set_name("Dữ liệu")
         .map_err(|e| HsskError::Excel(format!("Failed to name failed_rows sheet: {e}")))?;
+    configure_data_sheet_page(ws, TAB_ERROR, 0, 0)
+        .map_err(|e| HsskError::Excel(format!("Failed to configure failed_rows page: {e}")))?;
 
-    let fmt_data_hdr = header_format(FILL_DATA_HEADER, COLOR_DATA_HEADER);
-    let fmt_err_hdr = header_format(FILL_ERR_HEADER, COLOR_ERR_HEADER);
+    let fmt_data_hdr = table_header_format(GUIDE_TBL_HDR_BG, TEXT_PRIMARY, HERO_BG);
+    let fmt_err_hdr = table_header_format(FILL_ERR_HEADER, TEXT_REQ_CRIMSON, TEXT_REQ_CRIMSON);
 
     let cell_fmts = CellFormats {
-        base: Format::new()
-            .set_font_size(11)
-            .set_border(FormatBorder::Thin)
-            .set_border_color(Color::RGB(COLOR_BORDER_THIN)),
-        text: Format::new()
-            .set_font_size(11)
-            .set_num_format("@")
-            .set_border(FormatBorder::Thin)
-            .set_border_color(Color::RGB(COLOR_BORDER_THIN)),
-        date: Format::new()
-            .set_font_size(11)
-            .set_num_format("dd/mm/yyyy hh:mm:ss")
-            .set_border(FormatBorder::Thin)
-            .set_border_color(Color::RGB(COLOR_BORDER_THIN)),
+        base: data_cell_format(None, FormatAlign::Left, false, false, false),
+        num: data_cell_format(None, FormatAlign::Center, false, false, false),
+        text: data_cell_format(Some(FMT_TEXT), FormatAlign::Left, false, false, false),
+        date: data_cell_format(
+            Some("dd/mm/yyyy hh:mm:ss"),
+            FormatAlign::Center,
+            false,
+            false,
+            false,
+        ),
     };
-    let fmt_err_cell = Format::new()
-        .set_font_size(11)
-        .set_font_color(Color::RGB(COLOR_ERR_HEADER))
-        .set_background_color(Color::RGB(FILL_ERR_CELL))
-        .set_text_wrap()
-        .set_border(FormatBorder::Thin)
-        .set_border_color(Color::RGB(COLOR_BORDER_THIN));
+    let fmt_err_cell = error_cell_format().set_align(FormatAlign::Top);
 
     let mut col_widths: Vec<usize> = headers.iter().map(|h| h.chars().count() + 4).collect();
     let mut err_col_width = ERROR_COLUMN_HEADER.chars().count() + 4;
 
+    ws.set_row_height(0, 28.0)
+        .map_err(|e| HsskError::Excel(format!("Failed to set header row height: {e}")))?;
     for (c_idx, h) in headers.iter().enumerate() {
         ws.write_string_with_format(0, c_idx as u16, h, &fmt_data_hdr)
             .map_err(|e| HsskError::Excel(format!("Failed to write header: {e}")))?;
@@ -202,6 +368,8 @@ pub fn write_failed_rows(
     for (row_offset, &entry_idx) in sorted_indices.iter().enumerate() {
         let row = (row_offset + 1) as u32;
         let entry = &failed_rows[entry_idx];
+        ws.set_row_height(row, wrapped_row_height(&entry.diagnostic, 55))
+            .map_err(|e| HsskError::Excel(format!("Failed to set failed row height: {e}")))?;
 
         for (c_idx, header) in headers.iter().enumerate() {
             let len = write_raw_cell(ws, row, c_idx as u16, entry.raw_row, header, &cell_fmts)
@@ -218,13 +386,17 @@ pub fn write_failed_rows(
         ws.set_column_width(c_idx as u16, (*w).clamp(12, 42) as f64)
             .map_err(|e| HsskError::Excel(format!("Failed to set column width: {e}")))?;
     }
-    ws.set_column_width(err_col, err_col_width.clamp(30, 65) as f64)
+    ws.set_column_width(err_col, err_col_width.clamp(36, 65) as f64)
         .map_err(|e| HsskError::Excel(format!("Failed to set error column width: {e}")))?;
 
-    ws.set_freeze_panes(1, 0)
+    let freeze_col = if headers.len() >= 2 { 1 } else { 0 };
+    ws.set_freeze_panes(1, freeze_col)
         .map_err(|e| HsskError::Excel(format!("Failed to freeze panes: {e}")))?;
     ws.autofilter(0, 0, 0, err_col)
         .map_err(|e| HsskError::Excel(format!("Failed to enable autofilter: {e}")))?;
+
+    build_error_summary_sheet(&mut wb, failed_rows, &sorted_indices, headers.len())
+        .map_err(|e| HsskError::Excel(format!("Failed to build error summary sheet: {e}")))?;
 
     wb.save(out_path).map_err(|e| {
         HsskError::Excel(format!(
@@ -244,4 +416,78 @@ pub fn write_failed_rows_in_dir(
     failed_rows: &[FailedRowEntry<'_>],
 ) -> Result<Option<PathBuf>, HsskError> {
     write_failed_rows(&run_dir.join(FAILED_ROWS_FILENAME), failed_rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use calamine::{Data, Reader, open_workbook_auto};
+    use indexmap::IndexMap;
+    use tempfile::tempdir;
+
+    #[test]
+    fn failed_rows_creates_summary_sheet_with_grouped_counts_and_jump_links() {
+        let dir = tempdir().unwrap();
+        let headers = vec!["Mã định danh".to_string(), "Mạch".to_string()];
+
+        let mut r2 = IndexMap::new();
+        r2.insert("Mã định danh".into(), CellValue::String("001".into()));
+        r2.insert("Mạch".into(), CellValue::String("bad".into()));
+        let raw2 = RawRow::new(2, headers.clone(), r2);
+
+        let mut r3 = IndexMap::new();
+        r3.insert("Mã định danh".into(), CellValue::String("002".into()));
+        r3.insert("Mạch".into(), CellValue::Int(80));
+        let raw3 = RawRow::new(3, headers.clone(), r3);
+
+        let mut r4 = IndexMap::new();
+        r4.insert("Mã định danh".into(), CellValue::String("003".into()));
+        r4.insert("Mạch".into(), CellValue::String("xyz".into()));
+        let raw4 = RawRow::new(4, headers, r4);
+
+        let entries = vec![
+            FailedRowEntry {
+                raw_row: &raw4,
+                diagnostic: "Lỗi parse".to_string(),
+            },
+            FailedRowEntry {
+                raw_row: &raw2,
+                diagnostic: "Lỗi parse".to_string(),
+            },
+            FailedRowEntry {
+                raw_row: &raw3,
+                diagnostic: "Không tìm thấy bệnh nhân".to_string(),
+            },
+        ];
+
+        let path = write_failed_rows_in_dir(dir.path(), &entries)
+            .unwrap()
+            .unwrap();
+        let mut wb = open_workbook_auto(&path).unwrap();
+        assert_eq!(
+            wb.sheet_names(),
+            &["Dữ liệu".to_string(), "Tóm tắt lỗi".to_string()]
+        );
+
+        let summary = wb.worksheet_range("Tóm tắt lỗi").unwrap();
+        let text: Vec<String> = summary
+            .rows()
+            .flat_map(|r| r.iter().map(|c| c.to_string()))
+            .collect();
+        assert!(text.iter().any(|s| s == "TỔNG HỢP DÒNG LỖI — HSSK"));
+        assert!(text.iter().any(|s| s.contains("Tổng số dòng lỗi: 3")));
+        assert!(text.iter().any(|s| s == "Lỗi parse"));
+        assert!(text.iter().any(|s| s == "Dòng 2 →"));
+        assert!(text.iter().any(|s| s == "Dòng 4 →"));
+
+        // Table 1 sorted descending: "Lỗi parse" (count 2) before "Không tìm thấy bệnh nhân" (count 1)
+        let parse_row = summary
+            .rows()
+            .find(|r| {
+                r.iter()
+                    .any(|c| matches!(c, Data::String(s) if s == "Lỗi parse"))
+            })
+            .unwrap();
+        assert!(parse_row.contains(&Data::Float(2.0)));
+    }
 }

@@ -11,12 +11,13 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use hssk_app::{
     AutofillService, BatchMode, DEFAULT_MODULE_ID, ExportPresetService, FacilityReadiness,
     FacilitySource, HistoryService, MappingProfileService, MappingSource, ModuleRegistry,
-    SessionService, ValidationService, default_autofilled_output_path,
+    SessionService, TemplateMode, ValidationService, default_autofilled_output_path, make_template,
+    read_rows,
 };
 use hssk_platform::auth::{Credentials, InMemorySecretStore, OtpCode, ProfileOutcome};
 use hssk_platform::config::Settings;
 use hssk_platform::errors::{HsskError, MappingResolveError, StorageError};
-use hssk_platform::events::{Language, MessageCode};
+use hssk_platform::events::{Language, MessageCode, Msg};
 use hssk_platform::storage::{RunFilter, RunRecord, SqliteStore, StateStore};
 
 fn write_autofill_xlsx(path: &Path, rows: &[(&str, &str, Option<i64>, Option<&str>)]) {
@@ -366,6 +367,168 @@ fn autofill_service_matches_sqlite_preserves_existing_and_never_mutates_input() 
         .autofill_workbook(&*module, &input_path, Some(&input_path), None)
         .unwrap_err();
     assert!(matches!(err, HsskError::Config(_)));
+}
+
+#[test]
+fn autofill_service_handles_three_row_update_template_and_round_trips_via_read_rows() {
+    let dir = tempdir().unwrap();
+    let settings = Settings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+    let mapping_svc = MappingProfileService::new(settings).with_workspace_config_dir(None);
+    let reg = ModuleRegistry::with_builtin_modules();
+    let module = reg.default_module();
+    let upd_mapping = mapping_svc
+        .load_for_mode(&*module, BatchMode::Update, None)
+        .unwrap();
+
+    let store = Arc::new(SqliteStore::open_in_memory().unwrap());
+    store
+        .mark_done(
+            "medical-history",
+            "2700020596A|17/06/2026",
+            Some("101"),
+            Some("9001"),
+            100.0,
+        )
+        .unwrap();
+    store
+        .mark_done(
+            "medical-history",
+            "2700020597B|17/06/2026",
+            Some("102"),
+            Some("9002"),
+            101.0,
+        )
+        .unwrap();
+
+    // Generate a real 3-row Update template via `make_template`
+    let tpl_path = dir.path().join("update_tpl_blank.xlsx");
+    make_template(
+        module.schema(),
+        &upd_mapping,
+        TemplateMode::Update,
+        &tpl_path,
+        false,
+        false,
+    )
+    .unwrap();
+
+    // Copy Rows 1-3 (banners, headers, hints) + "Hướng dẫn" sheet and populate data on Rows 4-6
+    let mut tpl_wb = open_workbook_auto(&tpl_path).unwrap();
+    let tpl_range = tpl_wb.worksheet_range("Dữ liệu").unwrap();
+    let tpl_rows: Vec<Vec<Data>> = tpl_range.rows().take(3).map(|r| r.to_vec()).collect();
+    assert_eq!(tpl_rows.len(), 3);
+    let headers: Vec<String> = tpl_rows[1].iter().map(|c| c.to_string()).collect();
+    let id_col = headers.iter().position(|h| h == "Mã định danh").unwrap() as u16;
+    let rid_col = headers.iter().position(|h| h == "Mã hồ sơ").unwrap() as u16;
+    let date_col = headers.iter().position(|h| h == "Ngày khám").unwrap() as u16;
+    let name_col = headers.iter().position(|h| h == "Họ và tên").unwrap() as u16;
+
+    let input_path = dir.path().join("update_three_row_input.xlsx");
+    let mut in_wb = rust_xlsxwriter::Workbook::new();
+    let ws = in_wb.add_worksheet();
+    ws.set_name("Dữ liệu").unwrap();
+    for (r, row_cells) in tpl_rows.iter().enumerate() {
+        for (c, cell) in row_cells.iter().enumerate() {
+            let s = cell.to_string();
+            if !s.is_empty() {
+                ws.write_string(r as u32, c as u16, &s).unwrap();
+            }
+        }
+    }
+    // Row 4 (0-based 3): blank Mã hồ sơ -> matches DB "9001"
+    ws.write_string(3, name_col, "Nguyễn Văn An").unwrap();
+    ws.write_string(3, id_col, "2700020596A").unwrap();
+    ws.write_string(3, date_col, "17/06/2026").unwrap();
+
+    // Row 5 (0-based 4): already filled -> preserved "77777"
+    ws.write_string(4, name_col, "Trần Thị Bình").unwrap();
+    ws.write_string(4, id_col, "2700020597B").unwrap();
+    ws.write_string(4, date_col, "17/06/2026").unwrap();
+    ws.write_number(4, rid_col, 77777.0).unwrap();
+
+    // Row 6 (0-based 5): blank Mã hồ sơ -> unmatched
+    ws.write_string(5, name_col, "Lê Văn Cường").unwrap();
+    ws.write_string(5, id_col, "2700020598C").unwrap();
+    ws.write_string(5, date_col, "18/06/2026").unwrap();
+
+    let guide_range = tpl_wb.worksheet_range("Hướng dẫn").unwrap();
+    let guide_ws = in_wb.add_worksheet();
+    guide_ws.set_name("Hướng dẫn").unwrap();
+    for (r, row_cells) in guide_range.rows().enumerate() {
+        for (c, cell) in row_cells.iter().enumerate() {
+            let s = cell.to_string();
+            if !s.is_empty() {
+                guide_ws.write_string(r as u32, c as u16, &s).unwrap();
+            }
+        }
+    }
+    in_wb.save(&input_path).unwrap();
+
+    let autofill = AutofillService::new(store, mapping_svc);
+    let summary = autofill
+        .autofill_workbook(&*module, &input_path, None, None)
+        .unwrap();
+
+    // Row 3 hint row must NOT be counted or overwritten as a patient row
+    assert_eq!(summary.total_rows, 3);
+    assert_eq!(summary.matched, 1);
+    assert_eq!(summary.already_filled, 1);
+    assert_eq!(summary.unmatched, 1);
+
+    // Inspect raw cells of the autofilled workbook
+    let mut out_wb = open_workbook_auto(&summary.output_path).unwrap();
+    assert_eq!(
+        out_wb.sheet_names(),
+        &["Dữ liệu".to_string(), "Hướng dẫn".to_string()]
+    );
+    let out_range = out_wb.worksheet_range("Dữ liệu").unwrap();
+    let out_rows: Vec<Vec<Data>> = out_range.rows().map(|r| r.to_vec()).collect();
+    assert_eq!(out_rows.len(), 6);
+    // Row 1 banners preserved
+    let out_banners: Vec<String> = out_rows[0]
+        .iter()
+        .map(|c| c.to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    assert_eq!(
+        out_banners,
+        vec![
+            "THÔNG TIN HÀNH CHÍNH",
+            "KHÁM THỂ LỰC",
+            "KHÁM LÂM SÀNG",
+            "KẾT LUẬN"
+        ]
+    );
+    // Row 2 headers preserved
+    assert_eq!(
+        out_rows[1][rid_col as usize],
+        Data::String("Mã hồ sơ".into())
+    );
+    // Row 3 hints intact and NOT overwritten
+    assert_eq!(out_rows[2][rid_col as usize], tpl_rows[2][rid_col as usize]);
+    assert_eq!(out_rows[2][id_col as usize], tpl_rows[2][id_col as usize]);
+    // Data rows
+    assert_eq!(out_rows[3][rid_col as usize], Data::Float(9001.0));
+    assert_eq!(out_rows[4][rid_col as usize], Data::Float(77777.0));
+    assert_eq!(out_rows[5][rid_col as usize], Data::Empty);
+
+    // Round-trip back through `reader::read_rows`
+    let mut warnings = Vec::new();
+    let read_back = read_rows(
+        &summary.output_path,
+        &upd_mapping,
+        Some(|m: Msg| warnings.push(m)),
+    )
+    .unwrap();
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    assert_eq!(read_back.len(), 3);
+    assert_eq!(read_back[0].row_index, 4);
+    assert_eq!(read_back[0].cell_str("Mã định danh"), Some("2700020596A"));
+    assert_eq!(read_back[0].cell_str("Mã hồ sơ"), Some("9001"));
+    assert_eq!(read_back[1].row_index, 5);
+    assert_eq!(read_back[1].cell_str("Mã hồ sơ"), Some("77777"));
+    assert_eq!(read_back[2].row_index, 6);
+    assert_eq!(read_back[2].cell_str("Mã hồ sơ"), None);
 }
 
 #[test]

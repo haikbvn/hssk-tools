@@ -6,8 +6,9 @@ use serde_json::Value;
 
 use hssk_platform::errors::HsskError;
 use hssk_schema::schema::{
-    ExampleVal, ExportSource, FieldDefault, FieldGroup, FieldKind, FieldMeta, FieldSection,
-    RecordSchema, ValueShape, field_by_id_from_fields, patient_detail_targets_from_fields,
+    ExampleVal, ExportSource, ExtraColumnKind, FieldDefault, FieldGroup, FieldKind, FieldMeta,
+    FieldSection, RecordSchema, TemplateExtraColumn, TemplateSection, ValueShape,
+    field_by_api_path_from_fields, field_by_id_from_fields, patient_detail_targets_from_fields,
     record_info_targets_from_fields, validate_sectioned_payload,
 };
 
@@ -1030,6 +1031,37 @@ const TOP_LEVEL_KEYS: [&str; 4] = [
     "drugList",
 ];
 
+const MEDICAL_HISTORY_EXTRA_COLUMNS: [TemplateExtraColumn; 4] = [
+    TemplateExtraColumn {
+        header: "STT",
+        section: TemplateSection::AdminInfo,
+        kind: ExtraColumnKind::AutoSequence,
+        width: 7.0,
+        required: false,
+    },
+    TemplateExtraColumn {
+        header: "Họ và tên",
+        section: TemplateSection::AdminInfo,
+        kind: ExtraColumnKind::FullName,
+        width: 26.0,
+        required: true,
+    },
+    TemplateExtraColumn {
+        header: "Ngày tháng năm sinh",
+        section: TemplateSection::AdminInfo,
+        kind: ExtraColumnKind::DateOfBirth,
+        width: 18.0,
+        required: true,
+    },
+    TemplateExtraColumn {
+        header: "Giới tính",
+        section: TemplateSection::AdminInfo,
+        kind: ExtraColumnKind::GenderCode,
+        width: 14.0,
+        required: true,
+    },
+];
+
 /// [`RecordSchema`] implementation for the `medical-history` module.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct MedicalHistorySchema;
@@ -1059,6 +1091,76 @@ impl RecordSchema for MedicalHistorySchema {
 
     fn validate_payload(&self, payload: &Value) -> Result<(), HsskError> {
         validate_payload(payload)
+    }
+
+    fn template_extra_columns(&self, include_context: bool) -> &'static [TemplateExtraColumn] {
+        if include_context {
+            &MEDICAL_HISTORY_EXTRA_COLUMNS
+        } else {
+            &[]
+        }
+    }
+
+    fn template_section_for(&self, target: &str) -> TemplateSection {
+        match target {
+            "medicalIdentifierCode"
+            | "medicalRecordId"
+            | "patientId"
+            | "patientDetailId"
+            | "reasonCode" => TemplateSection::AdminInfo,
+            "weight" | "height" | "bmi" | "pulse" | "bloodPressureMax" | "bloodPressureMin"
+            | "chestCircumference" | "waistCircumference" | "temperature" | "breath" => {
+                TemplateSection::PhysicalExam
+            }
+            "diagnosesDischarge"
+            | "diagnosesDischargeList"
+            | "noteDisease"
+            | "treatmentDirection"
+            | "treatmentResultId"
+            | "dischargeStatusId"
+            | "doctorName" => TemplateSection::Conclusion,
+            _ => {
+                let field = field_by_api_path_from_fields(&MEDICAL_HISTORY_FIELDS, target)
+                    .or_else(|| self.field_by_id(target));
+                match field.map(|f| f.group) {
+                    Some(FieldGroup::Diagnosis | FieldGroup::Costs) => TemplateSection::Conclusion,
+                    _ => TemplateSection::ClinicalExam,
+                }
+            }
+        }
+    }
+
+    fn template_column_width(&self, target: &str) -> Option<f64> {
+        match target {
+            "medicalRecordId" | "medicalIdentifierCode" => Some(18.0),
+            "reasonCode" => Some(21.0),
+            "weight" | "height" | "temperature" => Some(15.0),
+            "bmi" => Some(19.0),
+            "pulse" | "bloodPressureMax" | "breath" => Some(14.0),
+            "bloodPressureMin" => Some(16.0),
+            "chestCircumference" | "waistCircumference" => Some(17.0),
+            "examinationDate" | "finishExaminationDate" => Some(19.0),
+            "typeOfExamination" => Some(21.0),
+            "reasonsMedicalexamination" => Some(16.0),
+            "symptoms" => Some(14.0),
+            "bodyOtherDesc" => Some(18.0),
+            "bodySkinDesc" => Some(15.0),
+            "heartDesc" | "respiratoryDesc" | "digestDesc" | "endocrineDesc" | "nerveDesc"
+            | "bloodDesc" | "surgeryDesc" | "eyeDesc" | "dermatologyDesc" | "nutritionDesc"
+            | "motionDesc" => Some(14.0),
+            "urologyDesc" => Some(19.0),
+            "osteoarthritisDesc" => Some(17.0),
+            "rightEyeNoGlasses" | "leftEyeNoGlasses" => Some(15.0),
+            "rightEyeGlasses" | "leftEyeGlasses" => Some(19.0),
+            "earNoseThroatDesc" | "toothDesc" | "maternityDesc" | "organsOtherDesc" => Some(16.0),
+            "physicalDesc" => Some(18.0),
+            "diagnosesDischarge" => Some(25.0),
+            "diagnosesDischargeList" => Some(21.0),
+            "noteDisease" | "doctorName" => Some(17.0),
+            "treatmentDirection" | "treatmentResultId" => Some(19.0),
+            "dischargeStatusId" => Some(16.0),
+            _ => None,
+        }
     }
 }
 

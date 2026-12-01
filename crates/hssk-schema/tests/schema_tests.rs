@@ -16,7 +16,9 @@ use hssk_schema::excel::export_writer::{ExportFormat, ExportWriter, write_export
 use hssk_schema::excel::failed_rows::{
     ERROR_COLUMN_HEADER, FailedRowEntry, write_failed_rows_in_dir,
 };
-use hssk_schema::excel::reader::{CellValue, RawRow, make_dedup_key, read_rows};
+use hssk_schema::excel::reader::{
+    CellValue, RawRow, STANDARD_DISPLAY_COLUMNS, check_headers, make_dedup_key, read_rows,
+};
 use hssk_schema::excel::template::{TemplateMode, make_template};
 use hssk_schema::mapping::{
     filter_delete_mapping, filter_update_mapping, load_mapping_for_schema, load_mapping_or_default,
@@ -532,15 +534,51 @@ fn template_generation_round_trip_create_update_delete() {
     .unwrap();
     let create_rows = read_rows::<fn(Msg)>(&create_path, &create_mapping, None).unwrap();
     assert_eq!(create_rows.len(), 2);
+    assert_eq!(create_rows[0].row_index, 4);
+    assert_eq!(create_rows[1].row_index, 5);
     for row in &create_rows {
         let res = coerce_row(row, &create_mapping, &schema);
         assert!(res.ok(), "create example row failed: {:?}", res.errors);
         assert!(res.values.contains_key("bmi"));
     }
 
-    // Verify "Hướng dẫn" guide sheet exists
-    let wb = open_workbook_auto(&create_path).unwrap();
+    // Verify 3-row header structure + "Hướng dẫn" guide sheet
+    let mut wb = open_workbook_auto(&create_path).unwrap();
     assert!(wb.sheet_names().contains(&"Hướng dẫn".to_string()));
+    let create_range = wb.worksheet_range("Dữ liệu").unwrap();
+    let mut create_raw_rows = create_range.rows();
+    let r1_banners: Vec<String> = create_raw_rows
+        .next()
+        .unwrap()
+        .iter()
+        .map(|c| c.to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    assert_eq!(
+        r1_banners,
+        vec![
+            "THÔNG TIN HÀNH CHÍNH",
+            "KHÁM THỂ LỰC",
+            "KHÁM LÂM SÀNG",
+            "KẾT LUẬN"
+        ]
+    );
+    let r2_headers: Vec<String> = create_raw_rows
+        .next()
+        .unwrap()
+        .iter()
+        .map(|c| c.to_string())
+        .collect();
+    assert_eq!(r2_headers.len(), 12);
+    assert_eq!(r2_headers[0], "Mã định danh");
+    let r3_hints: Vec<String> = create_raw_rows
+        .next()
+        .unwrap()
+        .iter()
+        .map(|c| c.to_string())
+        .collect();
+    assert_eq!(r3_hints.len(), 12);
+    assert!(r3_hints.iter().all(|h| !h.trim().is_empty()));
 
     // 2. Create without examples -> 0 data rows
     let empty_path = dir.path().join("create_empty.xlsx");
@@ -569,6 +607,8 @@ fn template_generation_round_trip_create_update_delete() {
     .unwrap();
     let update_rows = read_rows::<fn(Msg)>(&update_path, &update_mapping, None).unwrap();
     assert_eq!(update_rows.len(), 2);
+    assert_eq!(update_rows[0].row_index, 4);
+    assert_eq!(update_rows[1].row_index, 5);
     for row in &update_rows {
         let res = coerce_row(row, &update_mapping, &schema);
         assert!(res.ok(), "update example row failed: {:?}", res.errors);
@@ -579,6 +619,32 @@ fn template_generation_round_trip_create_update_delete() {
                 .is_some()
         );
     }
+    let mut upd_wb = open_workbook_auto(&update_path).unwrap();
+    let upd_range = upd_wb.worksheet_range("Dữ liệu").unwrap();
+    let mut upd_raw_rows = upd_range.rows();
+    let upd_r1: Vec<String> = upd_raw_rows
+        .next()
+        .unwrap()
+        .iter()
+        .map(|c| c.to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    assert_eq!(
+        upd_r1,
+        vec![
+            "THÔNG TIN HÀNH CHÍNH",
+            "KHÁM THỂ LỰC",
+            "KHÁM LÂM SÀNG",
+            "KẾT LUẬN"
+        ]
+    );
+    let upd_r2: Vec<String> = upd_raw_rows
+        .next()
+        .unwrap()
+        .iter()
+        .map(|c| c.to_string())
+        .collect();
+    assert_eq!(&upd_r2[..2], &["Mã định danh", "Mã hồ sơ"]);
 
     // 4. Delete with examples + protection
     let delete_path = dir.path().join("delete_tpl.xlsx");
@@ -593,6 +659,8 @@ fn template_generation_round_trip_create_update_delete() {
     .unwrap();
     let delete_rows = read_rows::<fn(Msg)>(&delete_path, &delete_mapping, None).unwrap();
     assert_eq!(delete_rows.len(), 2);
+    assert_eq!(delete_rows[0].row_index, 4);
+    assert_eq!(delete_rows[1].row_index, 5);
     for row in &delete_rows {
         let res = coerce_row(row, &delete_mapping, &schema);
         assert!(res.ok(), "delete example row failed: {:?}", res.errors);
@@ -604,6 +672,24 @@ fn template_generation_round_trip_create_update_delete() {
                 .is_some()
         );
     }
+    let mut del_wb = open_workbook_auto(&delete_path).unwrap();
+    let del_range = del_wb.worksheet_range("Dữ liệu").unwrap();
+    let mut del_raw_rows = del_range.rows();
+    let del_r1: Vec<String> = del_raw_rows
+        .next()
+        .unwrap()
+        .iter()
+        .map(|c| c.to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    assert_eq!(del_r1, vec!["THÔNG TIN HÀNH CHÍNH"]);
+    let del_r2: Vec<String> = del_raw_rows
+        .next()
+        .unwrap()
+        .iter()
+        .map(|c| c.to_string())
+        .collect();
+    assert_eq!(del_r2, vec!["Mã định danh", "Mã hồ sơ"]);
 }
 
 #[test]
@@ -798,4 +884,450 @@ fn validate_payload_against_schema_rejects_unknown_keys_without_leaking_pii() {
     assert!(!detail.contains("HIV"));
     assert!(!detail.contains("Nguyễn"));
     assert_eq!(make_dedup_key(Some("A"), Some("B")), "A|B");
+}
+
+#[test]
+fn legacy_one_row_workbook_round_trips_via_read_rows() {
+    let dir = tempdir().unwrap();
+    let schema = TestRecordSchema;
+    let mapping =
+        parse_mapping_for_schema(TEST_BASE_MAPPING_YAML, None, &schema, "legacy").unwrap();
+
+    let path = dir.path().join("legacy_one_row.xlsx");
+    let mut wb = rust_xlsxwriter::Workbook::new();
+    let ws = wb.add_worksheet();
+    let headers: Vec<&str> = mapping.columns.keys().map(String::as_str).collect();
+    for (c, h) in headers.iter().enumerate() {
+        ws.write_string(0, c as u16, *h).unwrap();
+    }
+    // Row 2: patient 1
+    ws.write_string(1, 0, "027148003240").unwrap();
+    ws.write_string(1, 1, "17/06/2026").unwrap();
+    ws.write_string(1, 2, "17/06/2026 08:30:00").unwrap();
+    ws.write_number(1, 7, 80.0).unwrap();
+    ws.write_number(1, 9, 60.0).unwrap();
+    ws.write_number(1, 10, 165.0).unwrap();
+
+    // Row 3: patient 2
+    ws.write_string(2, 0, "2720551044").unwrap();
+    ws.write_string(2, 1, "18/06/2026").unwrap();
+    ws.write_string(2, 2, "18/06/2026 09:00:00").unwrap();
+    ws.write_number(2, 7, 76.0).unwrap();
+    wb.save(&path).unwrap();
+
+    let mut warnings = Vec::new();
+    let rows = read_rows(&path, &mapping, Some(|m| warnings.push(m))).unwrap();
+    assert!(warnings.is_empty());
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].row_index, 2);
+    assert_eq!(rows[1].row_index, 3);
+    assert_eq!(rows[0].cell_str("Mã định danh"), Some("027148003240"));
+    assert_eq!(rows[1].cell_str("Mã định danh"), Some("2720551044"));
+
+    for row in &rows {
+        let res = coerce_row(row, &mapping, &schema);
+        assert!(
+            res.ok(),
+            "legacy row {} failed: {:?}",
+            row.row_index,
+            res.errors
+        );
+    }
+}
+
+#[test]
+fn check_headers_ignores_standard_display_columns_while_warning_on_custom() {
+    let schema = TestRecordSchema;
+    let mapping = parse_mapping_for_schema(TEST_BASE_MAPPING_YAML, None, &schema, "hdrs").unwrap();
+
+    let mut headers: Vec<String> = STANDARD_DISPLAY_COLUMNS
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    headers.extend(mapping.columns.keys().cloned());
+
+    assert!(check_headers(&headers, &mapping).is_empty());
+
+    headers.push("Cột Tuỳ Chỉnh".to_string());
+    let warnings = check_headers(&headers, &mapping);
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings[0].code, MessageCode::LogUnmappedColumns);
+    assert!(render_en(&warnings[0]).contains("Cột Tuỳ Chỉnh"));
+}
+
+#[test]
+fn template_and_failed_rows_xml_verify_arial_unlocked_no_zebra_no_comments_and_summary_sheet() {
+    let dir = tempdir().unwrap();
+    let schema = TestRecordSchema;
+    let create_mapping =
+        parse_mapping_for_schema(TEST_BASE_MAPPING_YAML, None, &schema, "create").unwrap();
+
+    let tpl_path = dir.path().join("styled_template.xlsx");
+    make_template(
+        &schema,
+        &create_mapping,
+        TemplateMode::Create,
+        &tpl_path,
+        true,
+        true,
+    )
+    .unwrap();
+
+    let tpl_entries = read_xlsx_entries(&tpl_path);
+    for name in tpl_entries.keys() {
+        let lower = name.to_ascii_lowercase();
+        assert!(
+            !lower.contains("comments") && !lower.contains("vmldrawing"),
+            "unexpected comment/VML entry in template: {name}"
+        );
+    }
+
+    let tpl_styles = String::from_utf8(tpl_entries["xl/styles.xml"].clone()).unwrap();
+    assert!(
+        tpl_styles.contains("Arial"),
+        "template styles must use Arial"
+    );
+    assert!(
+        !tpl_styles.contains("Calibri"),
+        "template styles must not contain Calibri: {tpl_styles}"
+    );
+    assert!(
+        !tpl_styles.to_ascii_uppercase().contains("F4F7FA"),
+        "template styles must not contain zebra fill F4F7FA"
+    );
+    assert!(
+        tpl_styles.contains("locked=\"0\""),
+        "protected template must unlock editable column/cell styles"
+    );
+
+    let tpl_sheet1 = String::from_utf8(tpl_entries["xl/worksheets/sheet1.xml"].clone()).unwrap();
+    assert!(
+        !tpl_sheet1.contains("MOD(ROW(),2)"),
+        "template sheet1 must not contain zebra MOD(ROW(),2) conditional formatting"
+    );
+    assert!(
+        !tpl_sheet1.to_ascii_uppercase().contains("F4F7FA"),
+        "template sheet1 must not contain F4F7FA"
+    );
+    assert!(
+        tpl_sheet1.contains("sheetProtection"),
+        "protected template must include sheetProtection"
+    );
+
+    // Failed rows workbook verification (Sheet 1 "Dữ liệu" + Sheet 2 "Tóm tắt lỗi")
+    let headers = vec!["Mã định danh".to_string(), "Mạch".to_string()];
+    let mut cells = IndexMap::new();
+    cells.insert(
+        "Mã định danh".into(),
+        CellValue::String("027148003240".into()),
+    );
+    cells.insert("Mạch".into(), CellValue::String("bad".into()));
+    let raw_row = RawRow::new(2, headers, cells);
+    let failed = vec![FailedRowEntry {
+        raw_row: &raw_row,
+        diagnostic: "Mạch không hợp lệ".to_string(),
+    }];
+
+    let failed_path = write_failed_rows_in_dir(dir.path(), &failed)
+        .unwrap()
+        .expect("failed_rows.xlsx should be generated");
+
+    let mut failed_wb = open_workbook_auto(&failed_path).unwrap();
+    assert_eq!(failed_wb.sheet_names(), &["Dữ liệu", "Tóm tắt lỗi"]);
+    let summary_range = failed_wb.worksheet_range("Tóm tắt lỗi").unwrap();
+    let summary_text: String = summary_range
+        .rows()
+        .flat_map(|r| r.iter())
+        .map(|c| c.to_string())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        summary_text.contains("TỔNG HỢP DÒNG LỖI"),
+        "Sheet 2 should contain summary title, got: {summary_text}"
+    );
+    assert!(
+        summary_text.contains("Mạch không hợp lệ"),
+        "Sheet 2 should contain diagnostic summary, got: {summary_text}"
+    );
+
+    let failed_entries = read_xlsx_entries(&failed_path);
+    for name in failed_entries.keys() {
+        let lower = name.to_ascii_lowercase();
+        assert!(
+            !lower.contains("comments") && !lower.contains("vmldrawing"),
+            "unexpected comment/VML entry in failed_rows.xlsx: {name}"
+        );
+    }
+    let failed_styles = String::from_utf8(failed_entries["xl/styles.xml"].clone()).unwrap();
+    assert!(failed_styles.contains("Arial"));
+    assert!(
+        !failed_styles.contains("Calibri"),
+        "failed_rows styles must not contain Calibri: {failed_styles}"
+    );
+    assert!(!failed_styles.to_ascii_uppercase().contains("F4F7FA"));
+
+    let failed_sheet1 =
+        String::from_utf8(failed_entries["xl/worksheets/sheet1.xml"].clone()).unwrap();
+    assert!(!failed_sheet1.contains("MOD(ROW(),2)"));
+    assert!(!failed_sheet1.to_ascii_uppercase().contains("F4F7FA"));
+}
+
+// ── Minimal pure-Rust ZIP + RFC 1951 DEFLATE reader for OOXML assertions ────
+
+fn read_u16_le(bytes: &[u8], off: usize) -> u16 {
+    u16::from_le_bytes([bytes[off], bytes[off + 1]])
+}
+
+fn read_u32_le(bytes: &[u8], off: usize) -> u32 {
+    u32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]])
+}
+
+fn read_xlsx_entries(path: &std::path::Path) -> BTreeMap<String, Vec<u8>> {
+    let data = fs::read(path).expect("read xlsx bytes");
+    let eocd_pos = (0..=data.len().saturating_sub(22))
+        .rev()
+        .find(|&i| &data[i..i + 4] == b"PK\x05\x06")
+        .expect("ZIP EOCD not found");
+    let total_entries = read_u16_le(&data, eocd_pos + 10) as usize;
+    let cd_offset = read_u32_le(&data, eocd_pos + 16) as usize;
+
+    let mut out = BTreeMap::new();
+    let mut pos = cd_offset;
+    for _ in 0..total_entries {
+        assert_eq!(&data[pos..pos + 4], b"PK\x01\x02", "invalid ZIP CD header");
+        let method = read_u16_le(&data, pos + 10);
+        let comp_size = read_u32_le(&data, pos + 20) as usize;
+        let fname_len = read_u16_le(&data, pos + 28) as usize;
+        let extra_len = read_u16_le(&data, pos + 30) as usize;
+        let comment_len = read_u16_le(&data, pos + 32) as usize;
+        let local_off = read_u32_le(&data, pos + 42) as usize;
+        let name = String::from_utf8(data[pos + 46..pos + 46 + fname_len].to_vec()).unwrap();
+        pos += 46 + fname_len + extra_len + comment_len;
+
+        assert_eq!(
+            &data[local_off..local_off + 4],
+            b"PK\x03\x04",
+            "invalid ZIP local header"
+        );
+        let lf_fname_len = read_u16_le(&data, local_off + 26) as usize;
+        let lf_extra_len = read_u16_le(&data, local_off + 28) as usize;
+        let payload_start = local_off + 30 + lf_fname_len + lf_extra_len;
+        let payload = &data[payload_start..payload_start + comp_size];
+
+        let bytes = match method {
+            0 => payload.to_vec(),
+            8 => inflate_raw(payload),
+            other => panic!("unsupported ZIP compression method {other} for {name}"),
+        };
+        out.insert(name, bytes);
+    }
+    out
+}
+
+struct BitReader<'a> {
+    data: &'a [u8],
+    pos: usize,
+    buf: u32,
+    bits: u8,
+}
+
+impl<'a> BitReader<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self {
+            data,
+            pos: 0,
+            buf: 0,
+            bits: 0,
+        }
+    }
+
+    fn read_bits(&mut self, n: u8) -> u32 {
+        while self.bits < n {
+            let b = self.data[self.pos] as u32;
+            self.pos += 1;
+            self.buf |= b << self.bits;
+            self.bits += 8;
+        }
+        let mask = (1u32 << n) - 1;
+        let val = self.buf & mask;
+        self.buf >>= n;
+        self.bits -= n;
+        val
+    }
+
+    fn align_byte(&mut self) {
+        let drop = self.bits % 8;
+        self.buf >>= drop;
+        self.bits -= drop;
+    }
+
+    fn read_aligned_u16(&mut self) -> u16 {
+        self.align_byte();
+        let lo = self.read_bits(8) as u16;
+        let hi = self.read_bits(8) as u16;
+        lo | (hi << 8)
+    }
+}
+
+struct HuffTable {
+    count: [u16; 16],
+    symbols: Vec<u16>,
+}
+
+impl HuffTable {
+    fn from_lengths(lengths: &[u8]) -> Self {
+        let mut count = [0u16; 16];
+        for &len in lengths {
+            if len > 0 {
+                count[len as usize] += 1;
+            }
+        }
+        let mut offsets = [0u16; 16];
+        for bits in 1..15 {
+            offsets[bits + 1] = offsets[bits] + count[bits];
+        }
+        let total: usize = count.iter().map(|&c| c as usize).sum();
+        let mut symbols = vec![0u16; total];
+        for (sym, &len) in lengths.iter().enumerate() {
+            if len > 0 {
+                let idx = offsets[len as usize] as usize;
+                offsets[len as usize] += 1;
+                symbols[idx] = sym as u16;
+            }
+        }
+        Self { count, symbols }
+    }
+
+    fn decode(&self, reader: &mut BitReader<'_>) -> u16 {
+        let mut code: i32 = 0;
+        let mut first: i32 = 0;
+        let mut index: usize = 0;
+        for len in 1..=15 {
+            code |= reader.read_bits(1) as i32;
+            let count = self.count[len] as i32;
+            if code - count < first {
+                return self.symbols[index + (code - first) as usize];
+            }
+            index += count as usize;
+            first += count;
+            first <<= 1;
+            code <<= 1;
+        }
+        panic!("invalid Huffman code in DEFLATE stream");
+    }
+}
+
+fn inflate_raw(input: &[u8]) -> Vec<u8> {
+    const LEN_BASE: [usize; 29] = [
+        3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115,
+        131, 163, 195, 227, 258,
+    ];
+    const LEN_EXTRA: [u8; 29] = [
+        0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+    ];
+    const DIST_BASE: [usize; 30] = [
+        1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537,
+        2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+    ];
+    const DIST_EXTRA: [u8; 30] = [
+        0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12,
+        13, 13,
+    ];
+    const CL_ORDER: [usize; 19] = [
+        16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
+    ];
+
+    let mut br = BitReader::new(input);
+    let mut out = Vec::new();
+
+    loop {
+        let bfinal = br.read_bits(1);
+        let btype = br.read_bits(2);
+        match btype {
+            0 => {
+                let len = br.read_aligned_u16() as usize;
+                let nlen = br.read_aligned_u16();
+                assert_eq!(len as u16, !nlen, "invalid stored DEFLATE block");
+                for _ in 0..len {
+                    out.push(br.read_bits(8) as u8);
+                }
+            }
+            1 | 2 => {
+                let (lit_table, dist_table) = if btype == 1 {
+                    let mut lit_lens = vec![0u8; 288];
+                    for (i, len) in lit_lens.iter_mut().enumerate() {
+                        *len = match i {
+                            0..=143 => 8,
+                            144..=255 => 9,
+                            256..=279 => 7,
+                            _ => 8,
+                        };
+                    }
+                    let dist_lens = vec![5u8; 32];
+                    (
+                        HuffTable::from_lengths(&lit_lens),
+                        HuffTable::from_lengths(&dist_lens),
+                    )
+                } else {
+                    let hlit = br.read_bits(5) as usize + 257;
+                    let hdist = br.read_bits(5) as usize + 1;
+                    let hclen = br.read_bits(4) as usize + 4;
+                    let mut cl_lens = [0u8; 19];
+                    for &idx in CL_ORDER.iter().take(hclen) {
+                        cl_lens[idx] = br.read_bits(3) as u8;
+                    }
+                    let cl_table = HuffTable::from_lengths(&cl_lens);
+                    let mut all_lens = Vec::with_capacity(hlit + hdist);
+                    while all_lens.len() < hlit + hdist {
+                        let sym = cl_table.decode(&mut br);
+                        match sym {
+                            0..=15 => all_lens.push(sym as u8),
+                            16 => {
+                                let prev = *all_lens.last().unwrap();
+                                let repeat = br.read_bits(2) as usize + 3;
+                                all_lens.resize(all_lens.len() + repeat, prev);
+                            }
+                            17 => {
+                                let repeat = br.read_bits(3) as usize + 3;
+                                all_lens.resize(all_lens.len() + repeat, 0);
+                            }
+                            18 => {
+                                let repeat = br.read_bits(7) as usize + 11;
+                                all_lens.resize(all_lens.len() + repeat, 0);
+                            }
+                            _ => unreachable!(),
+                        }
+                    }
+                    (
+                        HuffTable::from_lengths(&all_lens[..hlit]),
+                        HuffTable::from_lengths(&all_lens[hlit..]),
+                    )
+                };
+
+                loop {
+                    let sym = lit_table.decode(&mut br);
+                    if sym < 256 {
+                        out.push(sym as u8);
+                    } else if sym == 256 {
+                        break;
+                    } else {
+                        let len_idx = (sym - 257) as usize;
+                        let length = LEN_BASE[len_idx] + br.read_bits(LEN_EXTRA[len_idx]) as usize;
+                        let dist_sym = dist_table.decode(&mut br) as usize;
+                        let distance =
+                            DIST_BASE[dist_sym] + br.read_bits(DIST_EXTRA[dist_sym]) as usize;
+                        for _ in 0..length {
+                            let b = out[out.len() - distance];
+                            out.push(b);
+                        }
+                    }
+                }
+            }
+            other => panic!("invalid DEFLATE block type {other}"),
+        }
+        if bfinal == 1 {
+            break;
+        }
+    }
+    out
 }

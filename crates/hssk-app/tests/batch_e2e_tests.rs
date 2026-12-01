@@ -1000,15 +1000,54 @@ fn batch_service_template_generation_for_create_update_delete() {
     .unwrap();
     let mut wb_upd = open_workbook_auto(&update_path).unwrap();
     let r_upd = wb_upd.worksheet_range("Dữ liệu").unwrap();
-    let hdrs_upd: Vec<String> = r_upd
-        .rows()
+    let mut rows_upd = r_upd.rows();
+    let banner_upd: Vec<String> = rows_upd
+        .next()
+        .unwrap()
+        .iter()
+        .map(|c| c.to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    assert_eq!(
+        banner_upd,
+        vec![
+            "THÔNG TIN HÀNH CHÍNH",
+            "KHÁM THỂ LỰC",
+            "KHÁM LÂM SÀNG",
+            "KẾT LUẬN"
+        ]
+    );
+    let hdrs_upd: Vec<String> = rows_upd
         .next()
         .unwrap()
         .iter()
         .map(|c| c.to_string())
         .collect();
+    assert_eq!(
+        &hdrs_upd[..6],
+        &[
+            "STT",
+            "Họ và tên",
+            "Ngày tháng năm sinh",
+            "Giới tính",
+            "Mã định danh",
+            "Mã hồ sơ"
+        ]
+    );
     assert!(hdrs_upd.contains(&"Mã hồ sơ".to_string()));
     assert!(hdrs_upd.contains(&"Mã định danh".to_string()));
+    assert!(hdrs_upd.contains(&"Chẩn đoán".to_string()));
+    let hints_upd: Vec<String> = rows_upd
+        .next()
+        .unwrap()
+        .iter()
+        .map(|c| c.to_string())
+        .collect();
+    assert_eq!(hints_upd.len(), hdrs_upd.len());
+    assert_eq!(
+        hints_upd.iter().filter(|s| !s.trim().is_empty()).count(),
+        hdrs_upd.len()
+    );
 
     let delete_path = dir.path().join("delete_tpl.xlsx");
     svc.generate_template(
@@ -1022,12 +1061,28 @@ fn batch_service_template_generation_for_create_update_delete() {
     .unwrap();
     let mut wb_del = open_workbook_auto(&delete_path).unwrap();
     let r_del = wb_del.worksheet_range("Dữ liệu").unwrap();
-    let hdrs_del: Vec<String> = r_del
-        .rows()
+    let mut rows_del = r_del.rows();
+    let banner_del: Vec<String> = rows_del
+        .next()
+        .unwrap()
+        .iter()
+        .map(|c| c.to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    assert_eq!(banner_del, vec!["THÔNG TIN HÀNH CHÍNH"]);
+    let hdrs_del: Vec<String> = rows_del
         .next()
         .unwrap()
         .iter()
         .map(|c| c.to_string())
         .collect();
     assert_eq!(hdrs_del, vec!["Mã định danh", "Mã hồ sơ"]);
+    let hints_del: Vec<String> = rows_del
+        .next()
+        .unwrap()
+        .iter()
+        .map(|c| c.to_string())
+        .collect();
+    assert_eq!(hints_del.len(), 2);
+    assert!(hints_del.iter().all(|s| !s.trim().is_empty()));
 }

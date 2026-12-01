@@ -216,6 +216,26 @@ fn data_to_cell_value(cell: &Data) -> CellValue {
     }
 }
 
+/// Non-mapped contextual columns commonly included in display-friendly templates.
+///
+/// `check_headers` suppresses `LOG_UNMAPPED_COLUMNS` warnings for these headers so templates
+/// containing display context columns stay warning-free while genuinely unknown columns still warn.
+pub const STANDARD_DISPLAY_COLUMNS: &[&str] =
+    &["STT", "Họ và tên", "Ngày tháng năm sinh", "Giới tính"];
+
+const HINT_ROW_MARKERS: &[&str] = &[
+    "\n",
+    "Tự động",
+    "Để trống =",
+    "Mặc định:",
+    "Số nguyên",
+    "Số thập phân",
+    "dd/mm/yyyy",
+    "(bắt buộc)",
+];
+
+const IDENTIFIER_HINT_MARKERS: &[&str] = &["\n", "bắt buộc", "CCCD", "Mã hồ sơ"];
+
 /// Non-fatal header diagnostics: Excel columns not in `mapping.columns` that will be ignored.
 ///
 /// Returns at most one combined [`Msg`] (`LOG_UNMAPPED_COLUMNS`).
@@ -223,7 +243,11 @@ pub fn check_headers(headers: &[String], mapping: &MappingConfig) -> Vec<Msg> {
     let mut seen: HashSet<&str> = HashSet::new();
     let mut extra: Vec<&str> = Vec::new();
     for h in headers {
-        if !h.is_empty() && !mapping.columns.contains_key(h) && seen.insert(h.as_str()) {
+        if !h.is_empty()
+            && !STANDARD_DISPLAY_COLUMNS.contains(&h.as_str())
+            && !mapping.columns.contains_key(h)
+            && seen.insert(h.as_str())
+        {
             extra.push(h.as_str());
         }
     }
@@ -240,6 +264,91 @@ pub fn check_headers(headers: &[String], mapping: &MappingConfig) -> Vec<Msg> {
             .with("n", extra.len() as u64)
             .with("cols", cols),
     ]
+}
+
+fn row_at_1based(range: &calamine::Range<Data>, row_1based: usize) -> Option<&[Data]> {
+    let start_row = range.start().map(|(r, _)| r as usize).unwrap_or(0);
+    let min_row_1based = start_row + 1;
+    if row_1based < min_row_1based {
+        return None;
+    }
+    range.rows().nth(row_1based - min_row_1based)
+}
+
+fn row_matches_mapping_headers(row_cells: &[Data], mapping: &MappingConfig) -> bool {
+    let mut matched_cols = 0usize;
+    for cell in row_cells {
+        let h = clean_header(cell);
+        if h.is_empty() {
+            continue;
+        }
+        if h == mapping.identifier.column {
+            return true;
+        }
+        if mapping.columns.contains_key(&h) {
+            matched_cols += 1;
+            if matched_cols >= 2 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Resolve the 1-based Excel header row for `range`, supporting both 1-row and 3-row templates.
+///
+/// Checks `mapping.header_row` first; if it does not match and `mapping.header_row == 1`,
+/// falls back to Excel Row 2 when Row 2 matches `mapping.identifier.column` or at least two
+/// `mapping.columns` keys.
+pub fn resolve_header_row(range: &calamine::Range<Data>, mapping: &MappingConfig) -> usize {
+    if let Some(row_cells) = row_at_1based(range, mapping.header_row)
+        && row_matches_mapping_headers(row_cells, mapping)
+    {
+        return mapping.header_row;
+    }
+    if mapping.header_row == 1
+        && let Some(row_cells) = row_at_1based(range, 2)
+        && row_matches_mapping_headers(row_cells, mapping)
+    {
+        return 2;
+    }
+    mapping.header_row
+}
+
+/// Return `true` when `row_cells` (aligned with `headers`) looks like an inline template hint row.
+pub fn is_template_hint_row(
+    row_cells: &[Data],
+    headers: &[String],
+    mapping: &MappingConfig,
+) -> bool {
+    let mut id_cell_text = String::new();
+    let mut mapped_hint_matches = 0usize;
+
+    for (header, cell) in headers.iter().zip(row_cells.iter()) {
+        if header.is_empty() {
+            continue;
+        }
+        let text = data_to_cell_value(cell).to_raw_string();
+        let trimmed = text.trim();
+
+        if header == &mapping.identifier.column {
+            id_cell_text = trimmed.to_string();
+            if IDENTIFIER_HINT_MARKERS.iter().any(|m| trimmed.contains(m)) {
+                return true;
+            }
+        }
+
+        if mapping.columns.contains_key(header)
+            && HINT_ROW_MARKERS.iter().any(|m| trimmed.contains(m))
+        {
+            mapped_hint_matches += 1;
+        }
+    }
+
+    let id_is_plain_token =
+        !id_cell_text.is_empty() && !id_cell_text.chars().any(char::is_whitespace);
+
+    !id_is_plain_token && mapped_hint_matches >= 2
 }
 
 fn check_columns(
@@ -341,6 +450,7 @@ where
         ))
     })?;
 
+    let effective_header_row = resolve_header_row(&range, mapping);
     let start_row = range.start().map(|(r, _)| r as usize).unwrap_or(0);
     let mut headers: Vec<String> = Vec::new();
     let mut found_header = false;
@@ -348,12 +458,18 @@ where
 
     for (offset, row_cells) in range.rows().enumerate() {
         let r_idx = start_row + offset + 1; // 1-based Excel row index
-        if r_idx < mapping.header_row {
+        if r_idx < effective_header_row {
             continue;
         }
-        if r_idx == mapping.header_row {
+        if r_idx == effective_header_row {
             headers = row_cells.iter().map(clean_header).collect();
             found_header = true;
+            continue;
+        }
+        if effective_header_row >= 2
+            && r_idx == effective_header_row + 1
+            && is_template_hint_row(row_cells, &headers, mapping)
+        {
             continue;
         }
         let values: Vec<CellValue> = row_cells.iter().map(data_to_cell_value).collect();
@@ -374,7 +490,7 @@ where
     if !found_header || headers.is_empty() {
         return Err(HsskError::Config(format!(
             "No header row found at row {} in {}",
-            mapping.header_row,
+            effective_header_row,
             path.display()
         )));
     }
@@ -388,4 +504,172 @@ where
     }
 
     Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mapping::{ColumnSpec, ColumnType, IdentifierSpec};
+    use rust_xlsxwriter::Workbook;
+    use tempfile::tempdir;
+
+    fn sample_mapping() -> MappingConfig {
+        let mut columns = IndexMap::new();
+        columns.insert(
+            "Mã định danh".to_string(),
+            ColumnSpec {
+                target: "medicalIdentifierCode".to_string(),
+                col_type: ColumnType::Str,
+                required: true,
+                out_format: "%d/%m/%Y %H:%M:%S".to_string(),
+                default_time: None,
+            },
+        );
+        columns.insert(
+            "Ngày khám".to_string(),
+            ColumnSpec {
+                target: "examinationDate".to_string(),
+                col_type: ColumnType::Datetime,
+                required: true,
+                out_format: "%d/%m/%Y %H:%M:%S".to_string(),
+                default_time: Some("07:00:00".to_string()),
+            },
+        );
+        columns.insert(
+            "Mạch".to_string(),
+            ColumnSpec {
+                target: "pulse".to_string(),
+                col_type: ColumnType::Int,
+                required: false,
+                out_format: "%d/%m/%Y %H:%M:%S".to_string(),
+                default_time: None,
+            },
+        );
+        MappingConfig {
+            sheet: None,
+            header_row: 1,
+            identifier: IdentifierSpec {
+                column: "Mã định danh".to_string(),
+            },
+            columns,
+            computed: Default::default(),
+            search: Default::default(),
+            defaults: Default::default(),
+        }
+    }
+
+    #[test]
+    fn check_headers_ignores_standard_display_columns_only() {
+        let mapping = sample_mapping();
+        let headers = vec![
+            "STT".to_string(),
+            "Họ và tên".to_string(),
+            "Ngày tháng năm sinh".to_string(),
+            "Giới tính".to_string(),
+            "Mã định danh".to_string(),
+            "Ngày khám".to_string(),
+            "Mạch".to_string(),
+        ];
+        assert!(check_headers(&headers, &mapping).is_empty());
+
+        let mut with_extra = headers;
+        with_extra.push("Ghi chú lạ".to_string());
+        let warnings = check_headers(&with_extra, &mapping);
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].code, MessageCode::LogUnmappedColumns);
+    }
+
+    #[test]
+    fn read_rows_detects_three_row_template_and_preserves_excel_row_indices() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("three_row.xlsx");
+        let mut wb = Workbook::new();
+        let ws = wb.add_worksheet();
+        // Row 1 (0): section banners
+        ws.write_string(0, 0, "THÔNG TIN HÀNH CHÍNH").unwrap();
+        ws.write_string(0, 5, "KHÁM THỂ LỰC").unwrap();
+        // Row 2 (1): actual headers with standard display columns
+        for (c, h) in [
+            "STT",
+            "Họ và tên",
+            "Ngày tháng năm sinh",
+            "Giới tính",
+            "Mã định danh",
+            "Ngày khám",
+            "Mạch",
+        ]
+        .iter()
+        .enumerate()
+        {
+            ws.write_string(1, c as u16, *h).unwrap();
+        }
+        // Row 3 (2): inline hints
+        ws.write_string(2, 0, "Tự động\n(không nhập)").unwrap();
+        ws.write_string(2, 4, "CCCD / thẻ BHYT\n(bắt buộc)")
+            .unwrap();
+        ws.write_string(2, 5, "dd/mm/yyyy\n(bắt buộc)").unwrap();
+        ws.write_string(2, 6, "Số nguyên\n30–220 l/ph").unwrap();
+        // Row 4 (3): data row 1
+        ws.write_number(3, 0, 1.0).unwrap();
+        ws.write_string(3, 1, "Nguyễn Văn An").unwrap();
+        ws.write_string(3, 4, "027148003240").unwrap();
+        ws.write_string(3, 5, "17/06/2026").unwrap();
+        ws.write_number(3, 6, 80.0).unwrap();
+        wb.save(&path).unwrap();
+
+        let mapping = sample_mapping();
+        let mut warnings = Vec::new();
+        let rows = read_rows(&path, &mapping, Some(|m| warnings.push(m))).unwrap();
+
+        assert!(warnings.is_empty());
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].row_index, 4);
+        assert_eq!(rows[0].cell_str("Mã định danh"), Some("027148003240"));
+        assert_eq!(rows[0].cell_str("Mạch"), Some("80"));
+    }
+
+    #[test]
+    fn read_rows_keeps_one_row_template_data_at_row_two() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("one_row.xlsx");
+        let mut wb = Workbook::new();
+        let ws = wb.add_worksheet();
+        ws.write_string(0, 0, "Mã định danh").unwrap();
+        ws.write_string(0, 1, "Ngày khám").unwrap();
+        ws.write_string(0, 2, "Mạch").unwrap();
+        ws.write_string(1, 0, "027148003240").unwrap();
+        ws.write_string(1, 1, "17/06/2026").unwrap();
+        ws.write_number(1, 2, 75.0).unwrap();
+        wb.save(&path).unwrap();
+
+        let mapping = sample_mapping();
+        let rows = read_rows::<fn(Msg)>(&path, &mapping, None).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].row_index, 2);
+    }
+
+    #[test]
+    fn is_template_hint_row_does_not_false_positive_on_real_id_row() {
+        let mapping = sample_mapping();
+        let headers = vec![
+            "Mã định danh".to_string(),
+            "Ngày khám".to_string(),
+            "Mạch".to_string(),
+        ];
+        // Even if two mapped cells happen to contain newlines or marker text, a plain ID token
+        // keeps it classified as real data.
+        let real_row = vec![
+            Data::String("027148003240".to_string()),
+            Data::String("line1\nline2".to_string()),
+            Data::String("Mặc định:\n80".to_string()),
+        ];
+        assert!(!is_template_hint_row(&real_row, &headers, &mapping));
+
+        let hint_row = vec![
+            Data::Empty,
+            Data::String("dd/mm/yyyy\n(bắt buộc)".to_string()),
+            Data::String("Số nguyên\n30–220".to_string()),
+        ];
+        assert!(is_template_hint_row(&hint_row, &headers, &mapping));
+    }
 }

@@ -5,23 +5,25 @@
 //! a separate `<stem>_autofilled.xlsx` (or explicit output path) without ever mutating
 //! the input workbook in place.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-
-use calamine::{Data, Reader, open_workbook_auto};
-use chrono::{Datelike, Timelike};
-use indexmap::IndexMap;
-use rust_xlsxwriter::{ExcelDateTime, Format, Workbook, Worksheet};
 use std::sync::Arc;
+
+use calamine::{Data, Range, Reader, open_workbook_auto};
+use chrono::{Datelike, NaiveTime, Timelike};
+use indexmap::IndexMap;
+use rust_xlsxwriter::{ExcelDateTime, Format, FormatAlign, Workbook, Worksheet};
 
 use hssk_jobs::operation::BatchMode;
 use hssk_modules::traits::ClinicalModule;
 use hssk_platform::errors::HsskError;
 use hssk_platform::storage::StateStore;
 use hssk_schema::excel::coerce::coerce_row;
-use hssk_schema::excel::reader::{self, RawRow};
+use hssk_schema::excel::reader::{self, RawRow, is_template_hint_row, resolve_header_row};
+use hssk_schema::excel::style;
 use hssk_schema::mapping::{ColumnSpec, MappingConfig, filter_update_mapping};
+use hssk_schema::schema::TemplateSection;
 
 use crate::mapping_service::MappingProfileService;
 
@@ -118,17 +120,23 @@ impl AutofillService {
             &validated_mapping,
             &record_id_col,
             &header_info.raw_headers,
+            header_info.effective_header_row,
         );
-        let raw_rows = reader::read_rows(
+        let mut raw_rows = reader::read_rows(
             input_path,
             &slim_mapping,
             None::<fn(hssk_platform::events::Msg)>,
         )?;
+        if header_info.has_hint_row {
+            let hint_row_1based = header_info.effective_header_row + 1;
+            raw_rows.retain(|row| row.row_index != hint_row_1based);
+        }
 
         let mut matched = 0usize;
         let mut already_filled = 0usize;
         let mut unmatched = 0usize;
         let mut fills_by_row: HashMap<usize, String> = HashMap::new();
+        let mut unmatched_rows: HashSet<usize> = HashSet::new();
 
         for row in &raw_rows {
             if is_record_id_filled(row, &record_id_col) {
@@ -152,6 +160,7 @@ impl AutofillService {
                 fills_by_row.insert(row.row_index, record_id);
             } else {
                 unmatched += 1;
+                unmatched_rows.insert(row.row_index);
             }
         }
 
@@ -159,8 +168,9 @@ impl AutofillService {
             input_path,
             &resolved_out,
             &target_sheet,
-            header_info.abs_record_id_col,
+            &header_info,
             &fills_by_row,
+            &unmatched_rows,
         )?;
 
         Ok(AutofillSummary {
@@ -174,8 +184,12 @@ impl AutofillService {
 }
 
 struct SheetHeaderInfo {
+    effective_header_row: usize,
+    has_hint_row: bool,
     raw_headers: Vec<String>,
+    required_cols: Vec<bool>,
     abs_record_id_col: u16,
+    start_col: u16,
 }
 
 fn ensure_distinct_output_path(input: &Path, output: &Path) -> Result<(), HsskError> {
@@ -220,6 +234,14 @@ fn clean_header_cell(cell: &Data) -> String {
     }
 }
 
+fn is_calamine_blank(cell: &Data) -> bool {
+    match cell {
+        Data::Empty => true,
+        Data::String(s) => s.trim().is_empty(),
+        _ => false,
+    }
+}
+
 fn inspect_target_sheet(
     input_path: &Path,
     mapping: &MappingConfig,
@@ -254,45 +276,81 @@ fn inspect_target_sheet(
         ))
     })?;
 
+    let effective_header_row = resolve_header_row(&range, mapping);
     let (start_row, start_col) = range.start().unwrap_or((0, 0));
-    let start_row = start_row as usize;
+    let min_row_1based = start_row as usize + 1;
+    let header_cells = if effective_header_row >= min_row_1based {
+        range.rows().nth(effective_header_row - min_row_1based)
+    } else {
+        None
+    };
 
-    for (offset, row_cells) in range.rows().enumerate() {
-        let r_idx = start_row + offset + 1;
-        if r_idx == mapping.header_row {
-            let headers: Vec<String> = row_cells.iter().map(clean_header_cell).collect();
-            let col_pos = headers
-                .iter()
-                .position(|h| h == record_id_col)
-                .ok_or_else(|| {
-                    HsskError::Config(format!(
-                        "Required column '{record_id_col}' not found in header row of {}",
-                        input_path.display()
-                    ))
-                })?;
-            let abs_col = u16::try_from(start_col as usize + col_pos)
-                .map_err(|_| HsskError::Excel("Excel column index exceeds u16::MAX".to_string()))?;
-            return Ok((
-                sheet_name,
-                SheetHeaderInfo {
-                    raw_headers: headers,
-                    abs_record_id_col: abs_col,
-                },
-            ));
-        }
-    }
+    let Some(row_cells) = header_cells else {
+        return Err(HsskError::Config(format!(
+            "No header row found at row {} in {}",
+            effective_header_row,
+            input_path.display()
+        )));
+    };
 
-    Err(HsskError::Config(format!(
-        "No header row found at row {} in {}",
-        mapping.header_row,
-        input_path.display()
-    )))
+    let raw_headers: Vec<String> = row_cells.iter().map(clean_header_cell).collect();
+    let col_pos = raw_headers
+        .iter()
+        .position(|h| h == record_id_col)
+        .ok_or_else(|| {
+            HsskError::Config(format!(
+                "Required column '{record_id_col}' not found in header row of {}",
+                input_path.display()
+            ))
+        })?;
+    let abs_col = u16::try_from(start_col as usize + col_pos)
+        .map_err(|_| HsskError::Excel("Excel column index exceeds u16::MAX".to_string()))?;
+    let start_col_u16 = u16::try_from(start_col)
+        .map_err(|_| HsskError::Excel("Excel start column exceeds u16::MAX".to_string()))?;
+
+    let hint_cells = if effective_header_row >= 2 {
+        let hint_row_1based = effective_header_row + 1;
+        range
+            .rows()
+            .nth(hint_row_1based - min_row_1based)
+            .filter(|cells| is_template_hint_row(cells, &raw_headers, mapping))
+    } else {
+        None
+    };
+    let has_hint_row = hint_cells.is_some();
+
+    let required_cols = raw_headers
+        .iter()
+        .enumerate()
+        .map(|(idx, h)| {
+            let mapped_req = *h == mapping.identifier.column
+                || mapping.columns.get(h).is_some_and(|spec| spec.required);
+            let hint_req = hint_cells
+                .and_then(|cells| cells.get(idx))
+                .map(clean_header_cell)
+                .is_some_and(|t| t.contains("(bắt buộc)") || t.contains("Bắt buộc"));
+            mapped_req || hint_req
+        })
+        .collect();
+
+    Ok((
+        sheet_name,
+        SheetHeaderInfo {
+            effective_header_row,
+            has_hint_row,
+            raw_headers,
+            required_cols,
+            abs_record_id_col: abs_col,
+            start_col: start_col_u16,
+        },
+    ))
 }
 
 fn build_autofill_read_mapping(
     mapping: &MappingConfig,
     record_id_col: &str,
     headers: &[String],
+    effective_header_row: usize,
 ) -> MappingConfig {
     let mut kept: IndexMap<String, ColumnSpec> = IndexMap::new();
     let id_col = &mapping.identifier.column;
@@ -311,6 +369,7 @@ fn build_autofill_read_mapping(
     }
 
     let mut slim = mapping.clone();
+    slim.header_row = effective_header_row;
     slim.columns = kept;
     slim
 }
@@ -322,12 +381,120 @@ fn is_record_id_filled(row: &RawRow, record_id_col: &str) -> bool {
     row.cell_str(record_id_col).is_some()
 }
 
+struct CellFormats {
+    text: Format,
+    int: Format,
+    float: Format,
+    bool_fmt: Format,
+    date: Format,
+    datetime: Format,
+    blank: Format,
+}
+
+impl CellFormats {
+    fn new(unlocked: bool) -> Self {
+        Self {
+            text: style::data_cell_format(
+                Some(style::FMT_TEXT),
+                FormatAlign::Left,
+                false,
+                false,
+                unlocked,
+            ),
+            int: style::data_cell_format(
+                Some(style::FMT_INT),
+                FormatAlign::Center,
+                false,
+                false,
+                unlocked,
+            ),
+            float: style::data_cell_format(None, FormatAlign::Center, false, false, unlocked),
+            bool_fmt: style::data_cell_format(None, FormatAlign::Center, false, false, unlocked),
+            date: style::data_cell_format(
+                Some(style::FMT_DATE),
+                FormatAlign::Center,
+                false,
+                false,
+                unlocked,
+            ),
+            datetime: style::data_cell_format(
+                Some("dd/mm/yyyy hh:mm:ss"),
+                FormatAlign::Center,
+                false,
+                false,
+                unlocked,
+            ),
+            blank: style::data_cell_format(None, FormatAlign::Left, false, false, unlocked),
+        }
+    }
+}
+
+fn banner_fill_for_label(label: &str) -> u32 {
+    let trimmed = label.trim();
+    for sec in [
+        TemplateSection::AdminInfo,
+        TemplateSection::PhysicalExam,
+        TemplateSection::ClinicalExam,
+        TemplateSection::Conclusion,
+    ] {
+        let st = style::section_style(sec);
+        if trimmed == st.label || trimmed.eq_ignore_ascii_case(st.label) {
+            return st.banner_fill;
+        }
+    }
+    style::HERO_BG
+}
+
+fn write_banner_row(
+    ws: &mut Worksheet,
+    abs_row: u32,
+    first_abs_col: u16,
+    num_cols: usize,
+    row_cells: &[Data],
+) -> Result<(), HsskError> {
+    ws.set_row_height(abs_row, 24.0)
+        .map_err(|e| HsskError::Excel(format!("Failed to set banner row height: {e}")))?;
+
+    let mut c = 0usize;
+    while c < num_cols {
+        let label = row_cells.get(c).map(clean_header_cell).unwrap_or_default();
+        if label.is_empty() {
+            c += 1;
+            continue;
+        }
+
+        let mut c_end = c;
+        while c_end + 1 < num_cols {
+            let next_empty = row_cells
+                .get(c_end + 1)
+                .is_none_or(|cell| clean_header_cell(cell).is_empty());
+            if next_empty {
+                c_end += 1;
+            } else {
+                break;
+            }
+        }
+
+        let fill_rgb = banner_fill_for_label(&label);
+        let banner_fmt = style::banner_format(fill_rgb);
+        let first_col = first_abs_col + c as u16;
+        let last_col = first_abs_col + c_end as u16;
+        style::write_banner_span(ws, abs_row, first_col, last_col, &label, &banner_fmt)
+            .map_err(|e| HsskError::Excel(format!("Failed to write banner span: {e}")))?;
+
+        c = c_end + 1;
+    }
+
+    Ok(())
+}
+
 fn write_enriched_copy(
     input_path: &Path,
     output_path: &Path,
     target_sheet: &str,
-    abs_record_id_col: u16,
+    header_info: &SheetHeaderInfo,
     fills_by_row: &HashMap<usize, String>,
+    unmatched_rows: &HashSet<usize>,
 ) -> Result<(), HsskError> {
     if let Some(parent) = output_path.parent()
         && !parent.as_os_str().is_empty()
@@ -344,8 +511,14 @@ fn write_enriched_copy(
     let sheet_names = in_wb.sheet_names().to_vec();
 
     let mut out_wb = Workbook::new();
-    let text_fmt = Format::new().set_num_format("@");
-    let date_fmt = Format::new().set_num_format("dd/mm/yyyy hh:mm:ss");
+    let default_fmt = Format::new()
+        .set_font_name(style::FONT_NAME)
+        .set_font_size(10.0);
+    out_wb
+        .set_default_format(&default_fmt, 20, 64)
+        .map_err(|e| HsskError::Excel(format!("Failed to set default workbook format: {e}")))?;
+    let data_formats = CellFormats::new(true);
+    let extra_formats = CellFormats::new(false);
 
     for sheet_name in sheet_names {
         let range = in_wb.worksheet_range(&sheet_name).map_err(|err| {
@@ -355,20 +528,17 @@ fn write_enriched_copy(
         ws.set_name(&sheet_name)
             .map_err(|e| HsskError::Excel(format!("Failed to name sheet '{sheet_name}': {e}")))?;
 
-        let (start_row, start_col) = range.start().unwrap_or((0, 0));
-        for (r_off, row_cells) in range.rows().enumerate() {
-            let abs_row = start_row + r_off as u32;
-            for (c_off, cell) in row_cells.iter().enumerate() {
-                let abs_col = start_col as u16 + c_off as u16;
-                write_calamine_cell(ws, abs_row, abs_col, cell, &text_fmt, &date_fmt)?;
-            }
-        }
-
         if sheet_name == target_sheet {
-            for (&excel_row_1based, record_id) in fills_by_row {
-                let abs_row = (excel_row_1based - 1) as u32;
-                write_record_id_value(ws, abs_row, abs_record_id_col, record_id, &text_fmt)?;
-            }
+            write_styled_target_sheet(
+                ws,
+                &range,
+                header_info,
+                fills_by_row,
+                unmatched_rows,
+                &data_formats,
+            )?;
+        } else {
+            write_preserved_extra_sheet(ws, &range, &extra_formats)?;
         }
     }
 
@@ -382,22 +552,309 @@ fn write_enriched_copy(
     Ok(())
 }
 
+fn write_styled_target_sheet(
+    ws: &mut Worksheet,
+    range: &Range<Data>,
+    header_info: &SheetHeaderInfo,
+    fills_by_row: &HashMap<usize, String>,
+    unmatched_rows: &HashSet<usize>,
+    formats: &CellFormats,
+) -> Result<(), HsskError> {
+    let num_cols = header_info.raw_headers.len().max(range.width()).max(1);
+    let first_abs_col = header_info.start_col;
+    let last_abs_col = first_abs_col + (num_cols - 1) as u16;
+
+    let (repeat_start, repeat_end, filter_row, freeze_row, freeze_col) =
+        if header_info.effective_header_row == 2 {
+            if header_info.has_hint_row {
+                (0u32, 2u32, 2u32, 3u32, 1u16)
+            } else {
+                (0u32, 1u32, 1u32, 2u32, 1u16)
+            }
+        } else if header_info.effective_header_row == 1 {
+            let fc = if num_cols > 1 { 1u16 } else { 0u16 };
+            (0u32, 0u32, 0u32, 1u32, fc)
+        } else {
+            let hdr_r0 = (header_info.effective_header_row - 1) as u32;
+            let end_r0 = hdr_r0 + u32::from(header_info.has_hint_row);
+            let fc = if num_cols > 1 { 1u16 } else { 0u16 };
+            (hdr_r0, end_r0, end_r0, end_r0 + 1, fc)
+        };
+
+    style::configure_data_sheet_page(ws, style::TAB_DATA, repeat_start, repeat_end)
+        .map_err(|e| HsskError::Excel(format!("Failed to configure page setup: {e}")))?;
+    ws.set_default_row_height(20.25);
+
+    let header_fmt =
+        style::table_header_format(style::GUIDE_TBL_HDR_BG, style::TEXT_PRIMARY, style::HERO_BG);
+    let filled_int_fmt = style::autofill_filled_format();
+    let filled_text_fmt = style::autofill_filled_format().set_num_format(style::FMT_TEXT);
+    let missing_fmt = style::autofill_missing_format();
+    let record_id_already_int_fmt = style::data_cell_format(
+        Some(style::FMT_INT),
+        FormatAlign::Center,
+        false,
+        false,
+        true,
+    );
+    let record_id_already_text_fmt = style::data_cell_format(
+        Some(style::FMT_TEXT),
+        FormatAlign::Center,
+        false,
+        false,
+        true,
+    );
+
+    let mut col_max_chars: Vec<usize> = (0..num_cols)
+        .map(|i| {
+            header_info
+                .raw_headers
+                .get(i)
+                .map(|h| h.chars().count())
+                .unwrap_or(0)
+        })
+        .collect();
+
+    let (start_row, _) = range.start().unwrap_or((0, 0));
+    let mut last_data_abs_row = filter_row;
+
+    for (r_off, row_cells) in range.rows().enumerate() {
+        let abs_row = start_row + r_off as u32;
+        let excel_row_1based = abs_row as usize + 1;
+
+        if header_info.effective_header_row == 2 && excel_row_1based == 1 {
+            write_banner_row(ws, abs_row, first_abs_col, num_cols, row_cells)?;
+            continue;
+        }
+
+        if excel_row_1based == header_info.effective_header_row {
+            ws.set_row_height(abs_row, 32.0)
+                .map_err(|e| HsskError::Excel(format!("Failed to set header row height: {e}")))?;
+            for (c_off, max_chars) in col_max_chars.iter_mut().enumerate() {
+                let abs_col = first_abs_col + c_off as u16;
+                let text = row_cells
+                    .get(c_off)
+                    .map(clean_header_cell)
+                    .unwrap_or_default();
+                *max_chars = (*max_chars).max(text.chars().count());
+                ws.write_string_with_format(abs_row, abs_col, &text, &header_fmt)
+                    .map_err(|e| HsskError::Excel(format!("Failed to write header cell: {e}")))?;
+            }
+            continue;
+        }
+
+        if header_info.has_hint_row && excel_row_1based == header_info.effective_header_row + 1 {
+            ws.set_row_height(abs_row, 34.0)
+                .map_err(|e| HsskError::Excel(format!("Failed to set hint row height: {e}")))?;
+            for (c_off, max_chars) in col_max_chars.iter_mut().enumerate() {
+                let abs_col = first_abs_col + c_off as u16;
+                let text = row_cells
+                    .get(c_off)
+                    .map(clean_header_cell)
+                    .unwrap_or_default();
+                let is_req = header_info
+                    .required_cols
+                    .get(c_off)
+                    .copied()
+                    .unwrap_or(false);
+                let hint_fmt = style::hint_row_format(is_req, style::HERO_BG);
+                let max_line = text
+                    .lines()
+                    .map(|line| line.chars().count())
+                    .max()
+                    .unwrap_or(0);
+                *max_chars = (*max_chars).max(max_line);
+                ws.write_string_with_format(abs_row, abs_col, &text, &hint_fmt)
+                    .map_err(|e| HsskError::Excel(format!("Failed to write hint cell: {e}")))?;
+            }
+            continue;
+        }
+
+        if excel_row_1based < header_info.effective_header_row {
+            for (c_off, cell) in row_cells.iter().enumerate() {
+                let abs_col = first_abs_col + c_off as u16;
+                if !is_calamine_blank(cell) {
+                    write_calamine_cell(ws, abs_row, abs_col, cell, formats, false)?;
+                }
+            }
+            continue;
+        }
+
+        let is_blank_row = row_cells.iter().all(is_calamine_blank)
+            && !fills_by_row.contains_key(&excel_row_1based)
+            && !unmatched_rows.contains(&excel_row_1based);
+        if is_blank_row {
+            continue;
+        }
+
+        last_data_abs_row = last_data_abs_row.max(abs_row);
+        ws.set_row_height(abs_row, 21.0)
+            .map_err(|e| HsskError::Excel(format!("Failed to set data row height: {e}")))?;
+
+        for (c_off, max_chars) in col_max_chars.iter_mut().enumerate() {
+            let abs_col = first_abs_col + c_off as u16;
+            let cell = row_cells.get(c_off).unwrap_or(&Data::Empty);
+
+            if abs_col == header_info.abs_record_id_col {
+                if let Some(record_id) = fills_by_row.get(&excel_row_1based) {
+                    *max_chars = (*max_chars).max(record_id.trim().chars().count());
+                    write_record_id_value(
+                        ws,
+                        abs_row,
+                        abs_col,
+                        record_id,
+                        &filled_int_fmt,
+                        &filled_text_fmt,
+                    )?;
+                } else if unmatched_rows.contains(&excel_row_1based) {
+                    ws.write_blank(abs_row, abs_col, &missing_fmt)
+                        .map_err(|e| {
+                            HsskError::Excel(format!("Failed to write missing recordId cell: {e}"))
+                        })?;
+                } else {
+                    *max_chars = (*max_chars).max(cell_display_len(cell));
+                    write_existing_record_id_cell(
+                        ws,
+                        abs_row,
+                        abs_col,
+                        cell,
+                        &record_id_already_int_fmt,
+                        &record_id_already_text_fmt,
+                        formats,
+                    )?;
+                }
+            } else {
+                *max_chars = (*max_chars).max(cell_display_len(cell));
+                write_calamine_cell(ws, abs_row, abs_col, cell, formats, true)?;
+            }
+        }
+    }
+
+    for (c_off, max_chars) in col_max_chars.iter().enumerate() {
+        let abs_col = first_abs_col + c_off as u16;
+        let min_w = if abs_col == header_info.abs_record_id_col {
+            18.0
+        } else {
+            12.0
+        };
+        let width = ((*max_chars as f64) * 1.15 + 4.0).clamp(min_w, 42.0);
+        ws.set_column_width(abs_col, width)
+            .map_err(|e| HsskError::Excel(format!("Failed to set column width: {e}")))?;
+    }
+
+    ws.set_freeze_panes(freeze_row, freeze_col)
+        .map_err(|e| HsskError::Excel(format!("Failed to set freeze panes: {e}")))?;
+    ws.autofilter(filter_row, first_abs_col, last_data_abs_row, last_abs_col)
+        .map_err(|e| HsskError::Excel(format!("Failed to set autofilter: {e}")))?;
+
+    Ok(())
+}
+
+fn write_preserved_extra_sheet(
+    ws: &mut Worksheet,
+    range: &Range<Data>,
+    formats: &CellFormats,
+) -> Result<(), HsskError> {
+    style::configure_summary_sheet_page(ws, style::TAB_GUIDE);
+
+    let num_cols = range.width();
+    let mut col_max_chars = vec![0usize; num_cols];
+    let (start_row, start_col) = range.start().unwrap_or((0, 0));
+
+    for (r_off, row_cells) in range.rows().enumerate() {
+        let abs_row = start_row + r_off as u32;
+        for (c_off, cell) in row_cells.iter().enumerate() {
+            let abs_col = start_col as u16 + c_off as u16;
+            if !is_calamine_blank(cell) {
+                if c_off < col_max_chars.len() {
+                    col_max_chars[c_off] = col_max_chars[c_off].max(cell_display_len(cell));
+                }
+                write_calamine_cell(ws, abs_row, abs_col, cell, formats, false)?;
+            }
+        }
+    }
+
+    for (c_off, max_chars) in col_max_chars.iter().enumerate() {
+        let abs_col = start_col as u16 + c_off as u16;
+        let width = ((*max_chars as f64) * 1.1 + 3.0).clamp(10.0, 50.0);
+        ws.set_column_width(abs_col, width)
+            .map_err(|e| HsskError::Excel(format!("Failed to set sheet column width: {e}")))?;
+    }
+
+    Ok(())
+}
+
+fn cell_display_len(cell: &Data) -> usize {
+    match cell {
+        Data::Empty => 0,
+        Data::String(s) => s.lines().map(|l| l.chars().count()).max().unwrap_or(0),
+        Data::DateTime(_) | Data::DateTimeIso(_) => 16,
+        other => other.to_string().chars().count(),
+    }
+}
+
+fn write_existing_record_id_cell(
+    ws: &mut Worksheet,
+    row: u32,
+    col: u16,
+    cell: &Data,
+    int_fmt: &Format,
+    text_fmt: &Format,
+    fallback: &CellFormats,
+) -> Result<(), HsskError> {
+    let res = match cell {
+        Data::Int(i) => ws
+            .write_number_with_format(row, col, *i as f64, int_fmt)
+            .map(|_| ()),
+        Data::Float(f) => {
+            let fmt = if f.is_finite() && f.fract() == 0.0 {
+                int_fmt
+            } else {
+                &fallback.float
+            };
+            ws.write_number_with_format(row, col, *f, fmt).map(|_| ())
+        }
+        Data::String(s) => ws
+            .write_string_with_format(row, col, s, text_fmt)
+            .map(|_| ()),
+        _ => return write_calamine_cell(ws, row, col, cell, fallback, true),
+    };
+    res.map_err(|e| HsskError::Excel(format!("Failed to write existing recordId cell: {e}")))
+}
+
 fn write_calamine_cell(
     ws: &mut Worksheet,
     row: u32,
     col: u16,
     cell: &Data,
-    text_fmt: &Format,
-    date_fmt: &Format,
+    formats: &CellFormats,
+    write_empty_cell: bool,
 ) -> Result<(), HsskError> {
     let res = match cell {
-        Data::Empty => Ok(()),
+        Data::Empty => {
+            if write_empty_cell {
+                ws.write_blank(row, col, &formats.blank).map(|_| ())
+            } else {
+                Ok(())
+            }
+        }
         Data::String(s) => ws
-            .write_string_with_format(row, col, s, text_fmt)
+            .write_string_with_format(row, col, s, &formats.text)
             .map(|_| ()),
-        Data::Int(i) => ws.write_number(row, col, *i as f64).map(|_| ()),
-        Data::Float(f) => ws.write_number(row, col, *f).map(|_| ()),
-        Data::Bool(b) => ws.write_boolean(row, col, *b).map(|_| ()),
+        Data::Int(i) => ws
+            .write_number_with_format(row, col, *i as f64, &formats.int)
+            .map(|_| ()),
+        Data::Float(f) => {
+            let fmt = if f.is_finite() && f.fract() == 0.0 {
+                &formats.int
+            } else {
+                &formats.float
+            };
+            ws.write_number_with_format(row, col, *f, fmt).map(|_| ())
+        }
+        Data::Bool(b) => ws
+            .write_boolean_with_format(row, col, *b, &formats.bool_fmt)
+            .map(|_| ()),
         Data::DateTime(dt) => match dt.as_datetime() {
             Some(naive) => {
                 let d = naive.date();
@@ -405,16 +862,23 @@ fn write_calamine_cell(
                 let edt = ExcelDateTime::from_ymd(d.year() as u16, d.month() as u8, d.day() as u8)
                     .and_then(|e| e.and_hms(t.hour() as u16, t.minute() as u8, t.second() as u8))
                     .map_err(|e| HsskError::Excel(format!("Invalid datetime cell: {e}")))?;
-                ws.write_datetime_with_format(row, col, &edt, date_fmt)
+                let fmt = if t == NaiveTime::MIN {
+                    &formats.date
+                } else {
+                    &formats.datetime
+                };
+                ws.write_datetime_with_format(row, col, &edt, fmt)
                     .map(|_| ())
             }
-            None => ws.write_number(row, col, dt.as_f64()).map(|_| ()),
+            None => ws
+                .write_number_with_format(row, col, dt.as_f64(), &formats.float)
+                .map(|_| ()),
         },
         Data::DateTimeIso(s) | Data::DurationIso(s) => ws
-            .write_string_with_format(row, col, s, text_fmt)
+            .write_string_with_format(row, col, s, &formats.text)
             .map(|_| ()),
         Data::Error(e) => ws
-            .write_string_with_format(row, col, e.to_string(), text_fmt)
+            .write_string_with_format(row, col, e.to_string(), &formats.text)
             .map(|_| ()),
     };
     res.map_err(|e| HsskError::Excel(format!("Failed to write Excel cell: {e}")))
@@ -425,6 +889,7 @@ fn write_record_id_value(
     row: u32,
     col: u16,
     record_id: &str,
+    int_fmt: &Format,
     text_fmt: &Format,
 ) -> Result<(), HsskError> {
     let trimmed = record_id.trim();
@@ -434,7 +899,8 @@ fn write_record_id_value(
         && (!trimmed.starts_with('0') || trimmed == "0");
 
     let res = if is_plain_int && let Ok(num) = trimmed.parse::<i64>() {
-        ws.write_number(row, col, num as f64).map(|_| ())
+        ws.write_number_with_format(row, col, num as f64, int_fmt)
+            .map(|_| ())
     } else {
         ws.write_string_with_format(row, col, trimmed, text_fmt)
             .map(|_| ())
