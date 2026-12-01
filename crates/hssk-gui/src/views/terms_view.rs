@@ -145,7 +145,6 @@ impl Render for TermsView {
                                                 img(ASSET_APP_ICON)
                                                     .size_9()
                                                     .object_fit(ObjectFit::Contain)
-                                                    .rounded(theme.radius_tokens().lg)
                                                     .flex_shrink_0(),
                                             )
                                             .child(

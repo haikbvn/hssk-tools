@@ -37,8 +37,7 @@ pub fn open_about_dialog(lang: Language, window: &mut Window, cx: &mut App) {
                     .child(
                         img(ASSET_APP_ICON)
                             .size(rems(3.75))
-                            .object_fit(ObjectFit::Contain)
-                            .rounded(radius.xl),
+                            .object_fit(ObjectFit::Contain),
                     )
                     .child(
                         v_flex()

@@ -1,0 +1,171 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <!-- Soft ambient + contact macOS Dock shadow behind the squircle (hidden for tight-framed PNG/ICO) -->
+    <filter id="dock-shadow-filter" filterUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="16" result="blur-ambient" />
+      <feOffset in="blur-ambient" dx="0" dy="15" result="offset-ambient" />
+      <feFlood flood-color="#051917" flood-opacity="0.24" result="color-ambient" />
+      <feComposite in="color-ambient" in2="offset-ambient" operator="in" result="shadow-ambient" />
+
+      <feGaussianBlur in="SourceAlpha" stdDeviation="6" result="blur-contact" />
+      <feOffset in="blur-contact" dx="0" dy="5" result="offset-contact" />
+      <feFlood flood-color="#041412" flood-opacity="0.16" result="color-contact" />
+      <feComposite in="color-contact" in2="offset-contact" operator="in" result="shadow-contact" />
+
+      <feMerge>
+        <feMergeNode in="shadow-ambient" />
+        <feMergeNode in="shadow-contact" />
+      </feMerge>
+    </filter>
+
+    <!-- Front card soft realistic elevation drop shadow -->
+    <filter id="card-shadow" filterUnits="userSpaceOnUse" x="240" y="270" width="560" height="540">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="14" result="blur-ambient" />
+      <feOffset in="blur-ambient" dx="0" dy="11" result="offset-ambient" />
+      <feFlood flood-color="#073B38" flood-opacity="0.20" result="color-ambient" />
+      <feComposite in="color-ambient" in2="offset-ambient" operator="in" result="shadow-ambient" />
+
+      <feGaussianBlur in="SourceAlpha" stdDeviation="4" result="blur-contact" />
+      <feOffset in="blur-contact" dx="0" dy="3" result="offset-contact" />
+      <feFlood flood-color="#052E2B" flood-opacity="0.10" result="color-contact" />
+      <feComposite in="color-contact" in2="offset-contact" operator="in" result="shadow-contact" />
+
+      <feMerge>
+        <feMergeNode in="shadow-ambient" />
+        <feMergeNode in="shadow-contact" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+
+    <!-- Bottom-right checkmark badge soft elevation shadow onto card and teal plate -->
+    <filter id="badge-shadow" filterUnits="userSpaceOnUse" x="500" y="510" width="330" height="330">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="12" result="blur-ambient" />
+      <feOffset in="blur-ambient" dx="0" dy="9" result="offset-ambient" />
+      <feFlood flood-color="#063532" flood-opacity="0.24" result="color-ambient" />
+      <feComposite in="color-ambient" in2="offset-ambient" operator="in" result="shadow-ambient" />
+
+      <feGaussianBlur in="SourceAlpha" stdDeviation="4" result="blur-contact" />
+      <feOffset in="blur-contact" dx="0" dy="3" result="offset-contact" />
+      <feFlood flood-color="#052B28" flood-opacity="0.12" result="color-contact" />
+      <feComposite in="color-contact" in2="offset-contact" operator="in" result="shadow-contact" />
+
+      <feMerge>
+        <feMergeNode in="shadow-ambient" />
+        <feMergeNode in="shadow-contact" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+
+    <!-- Continuous Apple superellipse squircle clip (824x824 at x=100..924, y=100..924) -->
+    <clipPath id="squircle-clip">
+      <path d="M 512.00 100.00 C 704.82 100.00, 770.39 100.07, 827.29 126.24 C 840.02 132.09, 855.15 140.88, 869.13 154.87 C 883.12 168.85, 891.91 183.98, 897.76 196.71 C 923.93 253.61, 924.00 319.18, 924.00 512.00 C 924.00 704.82, 923.93 770.39, 897.76 827.29 C 891.91 840.02, 883.12 855.15, 869.13 869.13 C 855.15 883.12, 840.02 891.91, 827.29 897.76 C 770.39 923.93, 704.82 924.00, 512.00 924.00 C 319.18 924.00, 253.61 923.93, 196.71 897.76 C 183.98 891.91, 168.85 883.12, 154.87 869.13 C 140.88 855.15, 132.09 840.02, 126.24 827.29 C 100.07 770.39, 100.00 704.82, 100.00 512.00 C 100.00 319.18, 100.07 253.61, 126.24 196.71 C 132.09 183.98, 140.88 168.85, 154.87 154.87 C 168.85 140.88, 183.98 132.09, 196.71 126.24 C 253.61 100.07, 319.18 100.00, 512.00 100.00 Z" />
+    </clipPath>
+
+    <!-- Bright, fresh diagonal clinical sea-teal gradient (top-right -> bottom-left) -->
+    <linearGradient id="plate-bg-grad" x1="924" y1="100" x2="100" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#54C2A7" />
+      <stop offset="50%" stop-color="#31A092" />
+      <stop offset="100%" stop-color="#1B827C" />
+    </linearGradient>
+
+    <!-- Subtle overhead soft radial sheen -->
+    <radialGradient id="plate-sheen-grad" cx="512" cy="190" r="520" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#A7F3D0" stop-opacity="0.18" />
+      <stop offset="48%" stop-color="#A7F3D0" stop-opacity="0.06" />
+      <stop offset="100%" stop-color="#A7F3D0" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Hairline top inner rim highlight fading smoothly -->
+    <linearGradient id="rim-grad" x1="512" y1="100" x2="512" y2="620" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.34" />
+      <stop offset="45%" stop-color="#FFFFFF" stop-opacity="0.10" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+    </linearGradient>
+
+    <!-- Frosted translucent back card -->
+    <linearGradient id="back-card-grad" x1="483" y1="266" x2="483" y2="688" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.48" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.34" />
+    </linearGradient>
+
+    <linearGradient id="back-card-rim" x1="483" y1="266" x2="483" y2="688" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.62" />
+      <stop offset="45%" stop-color="#FFFFFF" stop-opacity="0.24" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.08" />
+    </linearGradient>
+
+    <!-- Crisp white-to-cool-alabaster front card -->
+    <linearGradient id="front-card-grad" x1="519" y1="325" x2="519" y2="733" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="55%" stop-color="#FCFEFD" />
+      <stop offset="100%" stop-color="#F4FAF8" />
+    </linearGradient>
+
+    <!-- Header pill clinical teal gradient -->
+    <linearGradient id="header-pill-grad" x1="352" y1="378" x2="558" y2="420" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2AA394" />
+      <stop offset="100%" stop-color="#1B877B" />
+    </linearGradient>
+
+    <!-- Emerald checkmark circle gradient + subtle top inner highlight -->
+    <linearGradient id="badge-grad" x1="665" y1="581" x2="665" y2="755" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#41C46B" />
+      <stop offset="100%" stop-color="#269B4F" />
+    </linearGradient>
+
+    <linearGradient id="badge-rim-grad" x1="665" y1="581" x2="665" y2="695" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.38" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+    </linearGradient>
+  </defs>
+
+  <!-- 1. macOS Dock ambient drop shadow (removed when rendering tight-framed icon.png/.ico) -->
+  <g id="macos-dock-shadow">
+    <path filter="url(#dock-shadow-filter)" fill="#000000"
+      d="M 512.00 100.00 C 704.82 100.00, 770.39 100.07, 827.29 126.24 C 840.02 132.09, 855.15 140.88, 869.13 154.87 C 883.12 168.85, 891.91 183.98, 897.76 196.71 C 923.93 253.61, 924.00 319.18, 924.00 512.00 C 924.00 704.82, 923.93 770.39, 897.76 827.29 C 891.91 840.02, 883.12 855.15, 869.13 869.13 C 855.15 883.12, 840.02 891.91, 827.29 897.76 C 770.39 923.93, 704.82 924.00, 512.00 924.00 C 319.18 924.00, 253.61 923.93, 196.71 897.76 C 183.98 891.91, 168.85 883.12, 154.87 869.13 C 140.88 855.15, 132.09 840.02, 126.24 827.29 C 100.07 770.39, 100.00 704.82, 100.00 512.00 C 100.00 319.18, 100.07 253.61, 126.24 196.71 C 132.09 183.98, 140.88 168.85, 154.87 154.87 C 168.85 140.88, 183.98 132.09, 196.71 126.24 C 253.61 100.07, 319.18 100.00, 512.00 100.00 Z" />
+  </g>
+
+  <!-- 2. Superellipse squircle plate -->
+  <g id="squircle-plate">
+    <path fill="url(#plate-bg-grad)"
+      d="M 512.00 100.00 C 704.82 100.00, 770.39 100.07, 827.29 126.24 C 840.02 132.09, 855.15 140.88, 869.13 154.87 C 883.12 168.85, 891.91 183.98, 897.76 196.71 C 923.93 253.61, 924.00 319.18, 924.00 512.00 C 924.00 704.82, 923.93 770.39, 897.76 827.29 C 891.91 840.02, 883.12 855.15, 869.13 869.13 C 855.15 883.12, 840.02 891.91, 827.29 897.76 C 770.39 923.93, 704.82 924.00, 512.00 924.00 C 319.18 924.00, 253.61 923.93, 196.71 897.76 C 183.98 891.91, 168.85 883.12, 154.87 869.13 C 140.88 855.15, 132.09 840.02, 126.24 827.29 C 100.07 770.39, 100.00 704.82, 100.00 512.00 C 100.00 319.18, 100.07 253.61, 126.24 196.71 C 132.09 183.98, 140.88 168.85, 154.87 154.87 C 168.85 140.88, 183.98 132.09, 196.71 126.24 C 253.61 100.07, 319.18 100.00, 512.00 100.00 Z" />
+
+    <g clip-path="url(#squircle-clip)">
+      <!-- Subtle overhead soft radial sheen -->
+      <rect x="100" y="100" width="824" height="824" fill="url(#plate-sheen-grad)" />
+
+      <!-- Crisp 1.5px hairline top inner rim highlight -->
+      <path fill="none" stroke="url(#rim-grad)" stroke-width="1.5"
+        d="M 512.00 100.75 C 704.47 100.75, 769.92 100.82, 826.72 126.94 C 839.42 132.78, 854.53 141.56, 868.48 155.52 C 882.44 169.47, 891.22 184.58, 897.06 197.28 C 923.18 254.08, 923.25 319.53, 923.25 512.00 C 923.25 704.47, 923.18 769.92, 897.06 826.72 C 891.22 839.42, 882.44 854.53, 868.48 868.48 C 854.53 882.44, 839.42 891.22, 826.72 897.06 C 769.92 923.18, 704.47 923.25, 512.00 923.25 C 319.53 923.25, 254.08 923.18, 197.28 897.06 C 184.58 891.22, 169.47 882.44, 155.52 868.48 C 141.56 854.53, 132.78 839.42, 126.94 826.72 C 100.82 769.92, 100.75 704.47, 100.75 512.00 C 100.75 319.53, 100.82 254.08, 126.94 197.28 C 132.78 184.58, 141.56 169.47, 155.52 155.52 C 169.47 141.56, 184.58 132.78, 197.28 126.94 C 254.08 100.82, 319.53 100.75, 512.00 100.75 Z" />
+    </g>
+  </g>
+
+  <!-- 3. Stacked clinical record cards (optically centered with badge) -->
+  <g id="record-stack">
+    <!-- Frosted translucent back card -->
+    <rect x="257" y="266" width="452" height="422" rx="46" fill="url(#back-card-grad)" />
+    <rect x="258" y="267" width="450" height="420" rx="45"
+      fill="none" stroke="url(#back-card-rim)" stroke-width="2" />
+
+    <!-- Crisp white-to-cool-alabaster front card with soft elevation shadow -->
+    <g filter="url(#card-shadow)">
+      <rect x="305" y="325" width="428" height="408" rx="44" fill="url(#front-card-grad)" />
+      <rect x="305.75" y="325.75" width="426.5" height="406.5" rx="43.25"
+        fill="none" stroke="#FFFFFF" stroke-opacity="0.90" stroke-width="1.5" />
+    </g>
+
+    <!-- 3 minimalist pill bars -->
+    <rect x="352" y="378" width="206" height="42" rx="21" fill="url(#header-pill-grad)" />
+    <rect x="352" y="450" width="334" height="28" rx="14" fill="#DCEAE6" />
+    <rect x="352" y="500" width="252" height="28" rx="14" fill="#DCEAE6" />
+  </g>
+
+  <!-- 4. Bottom-right emerald checkmark badge with pure-white halo ring -->
+  <g id="sync-badge" filter="url(#badge-shadow)">
+    <circle cx="665" cy="668" r="100" fill="#FFFFFF" />
+    <circle cx="665" cy="668" r="87" fill="url(#badge-grad)" />
+    <circle cx="665" cy="668" r="86.25" fill="none" stroke="url(#badge-rim-grad)" stroke-width="1.5" />
+    <path d="M 627 669 L 654 696 L 706 644"
+      fill="none" stroke="#FFFFFF" stroke-width="22" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+</svg>
