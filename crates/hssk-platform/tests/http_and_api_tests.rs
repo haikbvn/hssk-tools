@@ -10,6 +10,7 @@ use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 use hssk_platform::CancellationToken;
 use hssk_platform::api::client::ApiClient;
 use hssk_platform::api::transport::{ApiTransport, DynTransport};
+use hssk_platform::auth::ProfileData;
 use hssk_platform::config::Settings;
 use hssk_platform::errors::HsskError;
 use hssk_platform::events::{LogEvent, MessageCode};
@@ -629,4 +630,115 @@ async fn post_multipart_text_aborts_immediately_on_401() {
         .unwrap_err();
     assert!(matches!(err, HsskError::AuthExpired(_)));
     assert_eq!(client.consecutive_failures(), 0);
+}
+
+#[tokio::test]
+async fn api_client_with_profile_attaches_and_omits_context_headers() {
+    let server = MockServer::start().await;
+    let dir = tempdir().unwrap();
+
+    // 1. Full profile attaches HEALTH_FACILITY_ID, ROLE_TYPE, DOCTOR_ID, PER_DATA
+    Mock::given(method("GET"))
+        .and(path("/with-full-profile"))
+        .and(header("HEALTH_FACILITY_ID", "27084"))
+        .and(header("ROLE_TYPE", "3"))
+        .and(header("DOCTOR_ID", "9182"))
+        .and(header("PER_DATA", "27-259-0-0"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok": 1})))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let full_profile = ProfileData {
+        display_name: "Trạm Y tế".to_string(),
+        username: "tyt_27084_u".to_string(),
+        healthfacilities_id: Some("27084".to_string()),
+        role_type: Some("3".to_string()),
+        doctor_id: Some("9182".to_string()),
+        province_id: Some("27".to_string()),
+        district_id: Some("259".to_string()),
+        ..Default::default()
+    };
+
+    let mut client = ApiClient::new(
+        "tok",
+        make_settings(&server.uri(), dir.path()),
+        CancellationToken::new(),
+        None,
+    )
+    .unwrap()
+    .with_profile(Some(&full_profile));
+    assert_eq!(
+        client.get("/with-full-profile", None).await.unwrap(),
+        json!({"ok": 1})
+    );
+
+    // 2. Minimal profile falls back to "0" for missing fields and omits PER_DATA
+    Mock::given(method("GET"))
+        .and(path("/with-minimal-profile"))
+        .and(header("HEALTH_FACILITY_ID", "0"))
+        .and(header("ROLE_TYPE", "0"))
+        .and(header("DOCTOR_ID", "0"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok": 2})))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let minimal_profile = ProfileData::default();
+    let mut client_min = ApiClient::new(
+        "tok",
+        make_settings(&server.uri(), dir.path()),
+        CancellationToken::new(),
+        None,
+    )
+    .unwrap()
+    .with_profile(Some(&minimal_profile));
+    assert_eq!(
+        client_min.get("/with-minimal-profile", None).await.unwrap(),
+        json!({"ok": 2})
+    );
+
+    // 3. No profile (default or with_profile(None)) omits all four context headers
+    Mock::given(method("GET"))
+        .and(path("/without-profile"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok": 3})))
+        .expect(2)
+        .mount(&server)
+        .await;
+
+    let mut client_default = ApiClient::new(
+        "tok",
+        make_settings(&server.uri(), dir.path()),
+        CancellationToken::new(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        client_default.get("/without-profile", None).await.unwrap(),
+        json!({"ok": 3})
+    );
+
+    let mut client_cleared = client.with_profile(None);
+    assert_eq!(
+        client_cleared.get("/without-profile", None).await.unwrap(),
+        json!({"ok": 3})
+    );
+
+    let received = server.received_requests().await.unwrap();
+    assert_eq!(received.len(), 4);
+
+    let min_req = &received[1];
+    assert!(
+        !min_req.headers.contains_key("per_data"),
+        "PER_DATA must be omitted when all admin unit IDs are absent"
+    );
+
+    for no_prof_req in &received[2..] {
+        for h in ["health_facility_id", "role_type", "doctor_id", "per_data"] {
+            assert!(
+                !no_prof_req.headers.contains_key(h),
+                "header {h} must be absent when no profile is configured"
+            );
+        }
+    }
 }

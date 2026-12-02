@@ -24,7 +24,7 @@ where
 }
 
 /// Non-secret authenticated facility profile cached alongside the token.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ProfileData {
     #[serde(default, deserialize_with = "deserialize_null_or_string")]
     pub display_name: String,
@@ -32,6 +32,19 @@ pub struct ProfileData {
     pub username: String,
     #[serde(default)]
     pub healthfacilities_id: Option<String>,
+    #[serde(default)]
+    pub role_type: Option<String>,
+    #[serde(default)]
+    pub doctor_id: Option<String>,
+    #[serde(default)]
+    pub province_id: Option<String>,
+    #[serde(default)]
+    pub district_id: Option<String>,
+    #[serde(default)]
+    pub ward_id: Option<String>,
+    #[serde(default)]
+    pub village_id: Option<String>,
+    #[serde(default)]
     pub captured_at: f64,
 }
 
@@ -46,6 +59,43 @@ impl ProfileData {
             (true, false) => format!("CSYT {fid}"),
             (true, true) => self.username.clone(),
         }
+    }
+
+    /// Format the `PER_DATA` header value (`"{p}-{d}-{w}-{v}"`) when at least one
+    /// administrative unit ID is present, substituting `"0"` for missing slots.
+    pub fn per_data_header(&self) -> Option<String> {
+        fn norm(opt: &Option<String>) -> Option<&str> {
+            opt.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        }
+        let p = norm(&self.province_id);
+        let d = norm(&self.district_id);
+        let w = norm(&self.ward_id);
+        let v = norm(&self.village_id);
+        if p.is_none() && d.is_none() && w.is_none() && v.is_none() {
+            return None;
+        }
+        Some(format!(
+            "{}-{}-{}-{}",
+            p.unwrap_or("0"),
+            d.unwrap_or("0"),
+            w.unwrap_or("0"),
+            v.unwrap_or("0"),
+        ))
+    }
+}
+
+fn json_non_empty_string(val: &Value) -> Option<String> {
+    match val {
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
     }
 }
 
@@ -82,7 +132,16 @@ pub fn parse_profile(payload: &Value) -> Option<ProfileData> {
         return None;
     }
 
-    let healthfacilities_id = extract_facility_id(&username);
+    let field = |key: &str| data.get(key).and_then(json_non_empty_string);
+    let healthfacilities_id = field("healthfacilitiesId")
+        .filter(|s| s != "0")
+        .or_else(|| extract_facility_id(&username));
+    let role_type = field("roleType");
+    let doctor_id = field("doctorId");
+    let province_id = field("provinceId");
+    let district_id = field("districtId");
+    let ward_id = field("wardId");
+    let village_id = field("villageId");
     let captured_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
@@ -92,6 +151,12 @@ pub fn parse_profile(payload: &Value) -> Option<ProfileData> {
         display_name,
         username,
         healthfacilities_id,
+        role_type,
+        doctor_id,
+        province_id,
+        district_id,
+        ward_id,
+        village_id,
         captured_at,
     })
 }

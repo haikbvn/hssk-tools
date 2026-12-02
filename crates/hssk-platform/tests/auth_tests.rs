@@ -10,7 +10,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use zeroize::Zeroize;
 
 use hssk_platform::auth::login::{
-    AuthClient, Credentials, OtpCode, ProfileOutcome, mask_phone_defensively,
+    AuthClient, Credentials, OtpCode, ProfileOutcome, SigninOutcome, mask_phone_defensively,
 };
 use hssk_platform::auth::profile::{
     ProfileData, extract_facility_id, load_profile, parse_profile, save_profile,
@@ -398,4 +398,267 @@ fn token_store_round_trip_fallback_and_profile_parsing() {
     save_profile(&s2, &p).unwrap();
     let loaded: ProfileData = load_profile(&s2).unwrap();
     assert_eq!(loaded.identity_label(), "CSYT 27084");
+}
+
+#[tokio::test]
+async fn initiate_signin_outcome_handles_200_otp_and_202_direct_token() {
+    let server = MockServer::start().await;
+    let dir = tempdir().unwrap();
+    let client = AuthClient::new(test_settings(&server.uri(), &dir)).unwrap();
+    let creds = Credentials::new("u_01", "pw");
+
+    // 1. code == 200 -> OtpRequired
+    Mock::given(method("POST"))
+        .and(path("/api/v1/resource/authentication/signin_v2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "code": 200,
+            "data": "0976xxxxxx",
+            "message": "OTP sent"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let outcome = client.initiate_signin_outcome(&creds).await.unwrap();
+    match outcome {
+        SigninOutcome::OtpRequired(ch) => {
+            assert_eq!(ch.masked_phone, "0976xxxxxx");
+            assert_eq!(ch.message, "OTP sent");
+        }
+        other => panic!("expected OtpRequired, got {other:?}"),
+    }
+
+    // 2. code == 202 -> Authenticated(token), respecting min(jwt_exp, ttl_exp) and case-insensitive Bearer
+    server.reset().await;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let jwt = make_jwt(Some(now + 7200));
+    Mock::given(method("POST"))
+        .and(path("/api/v1/resource/authentication/signin_v2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "code": 202,
+            "data": {
+                "access_token": jwt,
+                "expires_in": 600,
+                "token_type": "bearer"
+            },
+            "message": "Direct login"
+        })))
+        .expect(2)
+        .mount(&server)
+        .await;
+
+    let outcome = client.initiate_signin_outcome(&creds).await.unwrap();
+    match outcome {
+        SigninOutcome::Authenticated(tok) => {
+            assert_eq!(tok.token, jwt);
+            let exp = tok.exp.expect("effective exp");
+            assert!(exp <= now + 605 && exp >= now + 595);
+        }
+        other => panic!("expected Authenticated, got {other:?}"),
+    }
+
+    // Backwards-compatible initiate_signin returns MalformedResponse when 202 skips OTP
+    let compat_err = client.initiate_signin(&creds).await.unwrap_err();
+    assert!(matches!(compat_err, AuthError::MalformedResponse { .. }));
+}
+
+#[tokio::test]
+async fn resend_otp_handles_success_rate_limit_cooldown_credentials_and_redirect() {
+    let server = MockServer::start().await;
+    let dir = tempdir().unwrap();
+    let client = AuthClient::new(test_settings(&server.uri(), &dir)).unwrap();
+    let creds = Credentials::new("u_01", "P@ss+w0rd=123");
+    let expected_b64 = "UEBzcyt3MHJkPTEyMw==";
+
+    // Empty credentials rejected before network call
+    assert!(matches!(
+        client.resend_otp(&Credentials::new("  ", "pw")).await,
+        Err(AuthError::InvalidCredentials { .. })
+    ));
+
+    // 1. Happy path (code == 200)
+    Mock::given(method("POST"))
+        .and(path("/api/v1/resource/authentication/send-otp"))
+        .and(body_json(json!({
+            "username": "u_01",
+            "password": expected_b64,
+            "phoneNumber": null,
+            "otp": null,
+            "captcha": null
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "code": 200,
+            "data": null,
+            "message": "Thành công!"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    client.resend_otp(&creds).await.unwrap();
+
+    // 2. HTTP 429 + Retry-After
+    server.reset().await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/resource/authentication/send-otp"))
+        .respond_with(
+            ResponseTemplate::new(429)
+                .insert_header("Retry-After", "89.1")
+                .set_body_json(json!({"message": "Vui lòng đợi 90s"})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    assert_eq!(
+        client.resend_otp(&creds).await.unwrap_err(),
+        AuthError::RateLimited {
+            retry_after_secs: Some(90),
+            message: "Vui lòng đợi 90s".to_string(),
+        }
+    );
+
+    // 3. Envelope code == 429
+    server.reset().await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/resource/authentication/send-otp"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "code": 429,
+            "message": "Quá nhiều yêu cầu"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    assert_eq!(
+        client.resend_otp(&creds).await.unwrap_err(),
+        AuthError::RateLimited {
+            retry_after_secs: None,
+            message: "Quá nhiều yêu cầu".to_string(),
+        }
+    );
+
+    // 4. Non-200 envelope with cooldown/90s wait message -> RateLimited
+    server.reset().await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/resource/authentication/send-otp"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "code": 400,
+            "message": "Vui lòng đợi 90 giây trước khi gửi lại"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    assert!(matches!(
+        client.resend_otp(&creds).await.unwrap_err(),
+        AuthError::RateLimited { .. }
+    ));
+
+    // 5. Generic non-200 envelope -> ChallengeFailed
+    server.reset().await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/resource/authentication/send-otp"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "code": 500,
+            "message": "SMS gateway error"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    assert_eq!(
+        client.resend_otp(&creds).await.unwrap_err(),
+        AuthError::ChallengeFailed {
+            message: "SMS gateway error".to_string(),
+        }
+    );
+
+    // 6. HTTP 401 -> InvalidCredentials
+    server.reset().await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/resource/authentication/send-otp"))
+        .respond_with(ResponseTemplate::new(401).set_body_json(json!({"message": "Sai mật khẩu"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    assert_eq!(
+        client.resend_otp(&creds).await.unwrap_err(),
+        AuthError::InvalidCredentials {
+            message: "Sai mật khẩu".to_string(),
+        }
+    );
+
+    // 7. Redirect -> UnexpectedRedirect
+    server.reset().await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/resource/authentication/send-otp"))
+        .respond_with(ResponseTemplate::new(302).insert_header("Location", "https://evil.example"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    assert_eq!(
+        client.resend_otp(&creds).await.unwrap_err(),
+        AuthError::UnexpectedRedirect { status: 302 }
+    );
+}
+
+#[test]
+fn parse_profile_extended_fields_precedence_per_data_and_legacy_compat() {
+    // 1. data.healthfacilitiesId (string or integer, non-empty, not "0") takes precedence over username regex
+    let p1 = parse_profile(&json!({
+        "data": {
+            "fullname": "Bệnh viện B",
+            "username": "admin_1001_u",
+            "healthfacilitiesId": 99001,
+            "roleType": 2,
+            "doctorId": " 4567 ",
+            "provinceId": "27",
+            "districtId": 259,
+            "wardId": "",
+            "villageId": null
+        }
+    }))
+    .unwrap();
+    assert_eq!(p1.healthfacilities_id.as_deref(), Some("99001"));
+    assert_eq!(p1.role_type.as_deref(), Some("2"));
+    assert_eq!(p1.doctor_id.as_deref(), Some("4567"));
+    assert_eq!(p1.province_id.as_deref(), Some("27"));
+    assert_eq!(p1.district_id.as_deref(), Some("259"));
+    assert_eq!(p1.ward_id, None);
+    assert_eq!(p1.village_id, None);
+    assert_eq!(p1.per_data_header().as_deref(), Some("27-259-0-0"));
+
+    // 2. Fallback to username regex when healthfacilitiesId is "0", 0, blank, or missing
+    for ignored in [json!("0"), json!(0), json!("  "), json!(null)] {
+        let p = parse_profile(&json!({
+            "data": {
+                "fullname": "Trạm Y tế",
+                "username": "tyt_27084_admin",
+                "healthfacilitiesId": ignored
+            }
+        }))
+        .unwrap();
+        assert_eq!(p.healthfacilities_id.as_deref(), Some("27084"));
+        assert_eq!(p.per_data_header(), None);
+    }
+
+    // 3. per_data_header returns None when all 4 admin fields are None/empty
+    let empty_geo = ProfileData::default();
+    assert_eq!(empty_geo.per_data_header(), None);
+
+    // 4. Backwards compatibility with legacy profile.json lacking the new fields
+    let legacy_json = json!({
+        "display_name": "Bệnh viện A",
+        "username": "admin_1001_a",
+        "healthfacilities_id": "1001",
+        "captured_at": 1700000000.0
+    });
+    let deserialized: ProfileData = serde_json::from_value(legacy_json).unwrap();
+    assert_eq!(deserialized.display_name, "Bệnh viện A");
+    assert_eq!(deserialized.healthfacilities_id.as_deref(), Some("1001"));
+    assert_eq!(deserialized.role_type, None);
+    assert_eq!(deserialized.doctor_id, None);
+    assert_eq!(deserialized.province_id, None);
+    assert_eq!(deserialized.district_id, None);
+    assert_eq!(deserialized.ward_id, None);
+    assert_eq!(deserialized.village_id, None);
 }

@@ -3,7 +3,7 @@ pub mod profile;
 pub mod token_store;
 
 pub use login::{
-    AuthClient, AuthSession, Credentials, OtpCode, ProfileOutcome, SigninChallenge,
+    AuthClient, AuthSession, Credentials, OtpCode, ProfileOutcome, SigninChallenge, SigninOutcome,
     mask_phone_defensively,
 };
 pub use profile::{

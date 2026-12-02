@@ -80,6 +80,13 @@ pub struct SigninChallenge {
     pub message: String,
 }
 
+/// Outcome returned by `POST /api/v1/resource/authentication/signin_v2`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SigninOutcome {
+    OtpRequired(SigninChallenge),
+    Authenticated(TokenData),
+}
+
 /// Profile hydration outcome after OTP sign-in completes.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ProfileOutcome {
@@ -101,12 +108,12 @@ struct SigninV2Request<'a> {
 }
 
 #[derive(Serialize)]
-struct CheckOtpRequest<'a> {
+struct OtpPayloadRequest<'a> {
     username: &'a str,
     password: &'a str,
     #[serde(rename = "phoneNumber")]
     phone_number: Option<&'a str>,
-    otp: &'a str,
+    otp: Option<&'a str>,
     captcha: Option<&'a str>,
 }
 
@@ -162,28 +169,21 @@ impl AuthClient {
         build_auth_headers(&self.settings)
     }
 
-    /// Step 1: submit username + password to trigger OTP delivery via `signin_v2`.
-    pub async fn initiate_signin(&self, creds: &Credentials) -> Result<SigninChallenge, AuthError> {
-        let username = creds.username.trim();
-        if username.is_empty() || creds.password.is_empty() {
-            return Err(AuthError::InvalidCredentials {
-                message: "username and password must not be empty".to_string(),
-            });
-        }
-
-        let url = format!("{}/api/v1/resource/authentication/signin_v2", self.base_url);
+    async fn post_auth_envelope<B: Serialize>(
+        &self,
+        endpoint_path: &str,
+        endpoint_label: &str,
+        body: &B,
+        rate_limit_fallback: &str,
+    ) -> Result<(ApiEnvelope<Value>, Option<u64>), AuthError> {
+        let url = format!("{}{endpoint_path}", self.base_url);
         let headers = self.build_headers()?;
-        let encoded_password = encode_password(creds.password.as_str());
-        let body = SigninV2Request {
-            username,
-            password: encoded_password.as_str(),
-        };
 
         let resp = self
             .http
             .post(&url)
             .headers(headers)
-            .json(&body)
+            .json(body)
             .send()
             .await
             .map_err(map_reqwest_error)?;
@@ -201,7 +201,7 @@ impl AuthClient {
             return Err(AuthError::RateLimited {
                 retry_after_secs: retry_after,
                 message: extract_api_message(&text)
-                    .unwrap_or_else(|| "Too many sign-in attempts".to_string()),
+                    .unwrap_or_else(|| rate_limit_fallback.to_string()),
             });
         }
         if status.as_u16() == 401 || status.as_u16() == 403 {
@@ -212,7 +212,7 @@ impl AuthClient {
         }
         if !status.is_success() {
             let msg = extract_api_message(&text)
-                .unwrap_or_else(|| format!("HTTP {} from signin_v2", status.as_u16()));
+                .unwrap_or_else(|| format!("HTTP {} from {endpoint_label}", status.as_u16()));
             return Err(AuthError::ChallengeFailed { message: msg });
         }
 
@@ -220,7 +220,43 @@ impl AuthClient {
             serde_json::from_str(&text).map_err(|err| AuthError::MalformedResponse {
                 detail: err.to_string(),
             })?;
+        Ok((env, retry_after))
+    }
+
+    /// Step 1: submit username + password to `signin_v2`, returning either an OTP challenge
+    /// (`code == 200`) or an immediately issued token (`code == 202`).
+    pub async fn initiate_signin_outcome(
+        &self,
+        creds: &Credentials,
+    ) -> Result<SigninOutcome, AuthError> {
+        let username = validate_credentials(creds)?;
+        let encoded_password = encode_password(creds.password.as_str());
+        let body = SigninV2Request {
+            username,
+            password: encoded_password.as_str(),
+        };
+
+        let (env, retry_after) = self
+            .post_auth_envelope(
+                "/api/v1/resource/authentication/signin_v2",
+                "signin_v2",
+                &body,
+                "Too many sign-in attempts",
+            )
+            .await?;
         let api_msg = env.message.clone().unwrap_or_default();
+
+        if env.code == 202 {
+            let data = env.data.ok_or_else(|| AuthError::MalformedResponse {
+                detail: "signin_v2 code 202 response missing data payload".to_string(),
+            })?;
+            let payload: CheckOtpTokenPayload =
+                serde_json::from_value(data).map_err(|err| AuthError::MalformedResponse {
+                    detail: err.to_string(),
+                })?;
+            let token = parse_token_payload(payload)?;
+            return Ok(SigninOutcome::Authenticated(token));
+        }
 
         if env.code != 200 {
             if env.code == 429 {
@@ -250,9 +286,55 @@ impl AuthClient {
             })?;
         let masked_phone = mask_phone_defensively(raw_phone);
 
-        Ok(SigninChallenge {
+        Ok(SigninOutcome::OtpRequired(SigninChallenge {
             masked_phone,
             message: api_msg,
+        }))
+    }
+
+    /// Step 1: submit username + password to trigger OTP delivery via `signin_v2`.
+    pub async fn initiate_signin(&self, creds: &Credentials) -> Result<SigninChallenge, AuthError> {
+        match self.initiate_signin_outcome(creds).await? {
+            SigninOutcome::OtpRequired(challenge) => Ok(challenge),
+            SigninOutcome::Authenticated(_) => Err(AuthError::MalformedResponse {
+                detail: "signin_v2 returned direct token without OTP challenge".to_string(),
+            }),
+        }
+    }
+
+    /// Request OTP re-delivery via `POST /api/v1/resource/authentication/send-otp`.
+    pub async fn resend_otp(&self, creds: &Credentials) -> Result<(), AuthError> {
+        let username = validate_credentials(creds)?;
+        let encoded_password = encode_password(creds.password.as_str());
+        let body = OtpPayloadRequest {
+            username,
+            password: encoded_password.as_str(),
+            phone_number: None,
+            otp: None,
+            captcha: None,
+        };
+
+        let (env, retry_after) = self
+            .post_auth_envelope(
+                "/api/v1/resource/authentication/send-otp",
+                "send-otp",
+                &body,
+                "Too many OTP resend attempts",
+            )
+            .await?;
+        let api_msg = env.message.unwrap_or_default();
+
+        if env.code == 200 {
+            return Ok(());
+        }
+        if env.code == 429 || looks_like_otp_cooldown(&api_msg) {
+            return Err(AuthError::RateLimited {
+                retry_after_secs: retry_after,
+                message: non_empty_or(api_msg, "Rate limited"),
+            });
+        }
+        Err(AuthError::ChallengeFailed {
+            message: non_empty_or(api_msg, format!("send-otp returned code {}", env.code)),
         })
     }
 
@@ -262,13 +344,8 @@ impl AuthClient {
         creds: &Credentials,
         otp: &OtpCode,
     ) -> Result<TokenData, AuthError> {
-        let username = creds.username.trim();
+        let username = validate_credentials(creds)?;
         let otp_trimmed = otp.as_str().trim();
-        if username.is_empty() || creds.password.is_empty() {
-            return Err(AuthError::InvalidCredentials {
-                message: "username and password must not be empty".to_string(),
-            });
-        }
         if otp_trimmed.is_empty() {
             return Err(AuthError::OtpRejected {
                 message: "OTP must not be empty".to_string(),
@@ -278,11 +355,11 @@ impl AuthClient {
         let url = format!("{}/api/v1/resource/authentication/check-otp", self.base_url);
         let headers = self.build_headers()?;
         let encoded_password = encode_password(creds.password.as_str());
-        let body = CheckOtpRequest {
+        let body = OtpPayloadRequest {
             username,
             password: encoded_password.as_str(),
             phone_number: None,
-            otp: otp_trimmed,
+            otp: Some(otp_trimmed),
             captcha: None,
         };
 
@@ -343,40 +420,7 @@ impl AuthClient {
             detail: "check-otp response missing data payload".to_string(),
         })?;
 
-        let token_type = payload.token_type.unwrap_or_default();
-        if !token_type.trim().eq_ignore_ascii_case("Bearer") {
-            return Err(AuthError::UnsupportedTokenType { got: token_type });
-        }
-
-        let access_token = payload.access_token.trim().to_string();
-        if !is_valid_jwt_shape(&access_token) {
-            return Err(AuthError::MalformedResponse {
-                detail: "access_token is not a valid 3-segment JWT".to_string(),
-            });
-        }
-
-        let captured_at = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs_f64())
-            .unwrap_or(0.0);
-        let now_secs = captured_at.floor() as i64;
-        let jwt_exp = decode_exp(&access_token);
-        let ttl_exp = payload
-            .expires_in
-            .filter(|&secs| secs > 0)
-            .map(|secs| now_secs.saturating_add(secs));
-        let effective_exp = match (jwt_exp, ttl_exp) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        };
-
-        Ok(TokenData {
-            token: access_token,
-            captured_at,
-            exp: effective_exp,
-        })
+        parse_token_payload(payload)
     }
 
     /// Persist a verified token first, clear any prior account's `profile.json`,
@@ -437,6 +481,53 @@ impl AuthClient {
             }),
         }
     }
+}
+
+fn validate_credentials(creds: &Credentials) -> Result<&str, AuthError> {
+    let username = creds.username.trim();
+    if username.is_empty() || creds.password.is_empty() {
+        return Err(AuthError::InvalidCredentials {
+            message: "username and password must not be empty".to_string(),
+        });
+    }
+    Ok(username)
+}
+
+fn parse_token_payload(payload: CheckOtpTokenPayload) -> Result<TokenData, AuthError> {
+    let token_type = payload.token_type.unwrap_or_default();
+    if !token_type.trim().eq_ignore_ascii_case("Bearer") {
+        return Err(AuthError::UnsupportedTokenType { got: token_type });
+    }
+
+    let access_token = payload.access_token.trim().to_string();
+    if !is_valid_jwt_shape(&access_token) {
+        return Err(AuthError::MalformedResponse {
+            detail: "access_token is not a valid 3-segment JWT".to_string(),
+        });
+    }
+
+    let captured_at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+    let now_secs = captured_at.floor() as i64;
+    let jwt_exp = decode_exp(&access_token);
+    let ttl_exp = payload
+        .expires_in
+        .filter(|&secs| secs > 0)
+        .map(|secs| now_secs.saturating_add(secs));
+    let effective_exp = match (jwt_exp, ttl_exp) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+
+    Ok(TokenData {
+        token: access_token,
+        captured_at,
+        exp: effective_exp,
+    })
 }
 
 fn encode_password(raw: &str) -> Zeroizing<String> {
@@ -537,6 +628,20 @@ fn looks_like_bad_credentials(msg: &str) -> bool {
         || lower.contains("username")
         || lower.contains("incorrect")
         || lower.contains("không đúng")
+}
+
+fn looks_like_otp_cooldown(msg: &str) -> bool {
+    let lower = msg.to_lowercase();
+    lower.contains("90s")
+        || lower.contains("90 giây")
+        || lower.contains("cooldown")
+        || lower.contains("rate limit")
+        || lower.contains("too many")
+        || lower.contains("quá nhiều")
+        || lower.contains("thử lại sau")
+        || lower.contains("vui lòng đợi")
+        || lower.contains("vui lòng chờ")
+        || lower.contains("wait")
 }
 
 fn classify_otp_failure(msg: &str) -> AuthError {

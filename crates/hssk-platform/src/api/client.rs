@@ -9,13 +9,14 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE};
+use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE, HeaderName, HeaderValue};
 use reqwest::{Client, Method, Url};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 use crate::api::transport::ApiTransport;
+use crate::auth::ProfileData;
 use crate::config::Settings;
 use crate::errors::HsskError;
 use crate::events::{LogEvent, MessageCode};
@@ -78,6 +79,7 @@ pub struct ApiClient {
     base_url: String,
     settings: Settings,
     token: Zeroizing<String>,
+    context_headers: Vec<(HeaderName, HeaderValue)>,
     last_request: Option<Instant>,
     consecutive_failures: usize,
     cancel: CancellationToken,
@@ -92,6 +94,20 @@ impl fmt::Debug for ApiClient {
             .field("consecutive_failures", &self.consecutive_failures)
             .finish()
     }
+}
+
+fn push_context_header(
+    headers: &mut Vec<(HeaderName, HeaderValue)>,
+    name: HeaderName,
+    raw: Option<&str>,
+    fallback: &'static str,
+) {
+    let value = raw
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| HeaderValue::from_str(s).ok())
+        .unwrap_or_else(|| HeaderValue::from_static(fallback));
+    headers.push((name, value));
 }
 
 impl ApiClient {
@@ -120,11 +136,45 @@ impl ApiClient {
             base_url,
             settings,
             token,
+            context_headers: Vec::new(),
             last_request: None,
             consecutive_failures: 0,
             cancel,
             on_log: on_log.unwrap_or_else(|| Arc::new(|_| {})),
         })
+    }
+
+    /// Attach authenticated facility/doctor/admin-unit context headers (`HEALTH_FACILITY_ID`,
+    /// `ROLE_TYPE`, `DOCTOR_ID`, and `PER_DATA` when available) to every outbound request.
+    pub fn with_profile(mut self, profile: Option<&ProfileData>) -> Self {
+        self.context_headers.clear();
+        if let Some(profile) = profile {
+            push_context_header(
+                &mut self.context_headers,
+                HeaderName::from_static("health_facility_id"),
+                profile.healthfacilities_id.as_deref(),
+                "0",
+            );
+            push_context_header(
+                &mut self.context_headers,
+                HeaderName::from_static("role_type"),
+                profile.role_type.as_deref(),
+                "0",
+            );
+            push_context_header(
+                &mut self.context_headers,
+                HeaderName::from_static("doctor_id"),
+                profile.doctor_id.as_deref(),
+                "0",
+            );
+            if let Some(per_data) = profile.per_data_header()
+                && let Ok(hv) = HeaderValue::from_str(&per_data)
+            {
+                self.context_headers
+                    .push((HeaderName::from_static("per_data"), hv));
+            }
+        }
+        self
     }
 
     pub fn settings(&self) -> &Settings {
@@ -272,6 +322,9 @@ impl ApiClient {
 
             let mut req = self.http.request(method.clone(), target_url.clone());
             req = req.bearer_auth(self.token.as_str());
+            for (name, value) in &self.context_headers {
+                req = req.header(name, value);
+            }
             match body {
                 RequestBody::Json(json_body) => {
                     req = req.json(json_body);
