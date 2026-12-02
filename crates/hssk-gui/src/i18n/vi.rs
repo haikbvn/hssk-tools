@@ -116,9 +116,16 @@ pub fn tr_vi(key: TextKey) -> &'static str {
             "Đối chiếu ngoại tuyến với lịch sử các lần tạo hồ sơ trước đây để điền sẵn cột Mã hồ sơ vào bản sao mới."
         }
         TextKey::MsgAutofillSummary => "Đã đối chiếu Mã hồ sơ ngoại tuyến",
+        TextKey::MsgAutofillOnlineSummary => "Đã đối chiếu Mã hồ sơ (ngoại tuyến & HSSK)",
         TextKey::LblAutofillMatched => "Đã điền",
+        TextKey::LblAutofillOfflineTag => "ngoại tuyến",
+        TextKey::LblAutofillOnlineTag => "trực tuyến",
         TextKey::LblAutofillAlreadyFilled => "Đã có sẵn",
         TextKey::LblAutofillUnmatched => "Chưa khớp",
+        TextKey::BtnAutofillOnline => "Tra cứu trên HSSK",
+        TextKey::TipAutofillOnline => {
+            "Tra cứu Mã hồ sơ trực tuyến trên cổng HSSK cho các dòng chưa khớp cục bộ."
+        }
         TextKey::BtnOpenAutofilled => "Mở file đã điền",
         TextKey::DropInvalidFile => "Chỉ hỗ trợ file bảng tính Excel (.xlsx hoặc .xlsm).",
         TextKey::LblMode => "Chế độ:",

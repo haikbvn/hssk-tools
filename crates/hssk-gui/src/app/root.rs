@@ -31,6 +31,7 @@ pub enum LoginMode {
 }
 
 /// Session state passed into workspace views.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum WorkspaceSession {
     Authenticated {

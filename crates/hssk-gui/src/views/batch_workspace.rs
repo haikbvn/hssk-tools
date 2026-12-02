@@ -162,6 +162,23 @@ pub fn format_start_cta_label(
     }
 }
 
+/// Format the matched cell count in the autofill summary strip, appending an
+/// offline + online breakdown whenever online lookup matched one or more rows.
+pub fn format_autofill_matched_value(lang: Language, summary: &AutofillSummary) -> String {
+    if summary.matched_online > 0 {
+        format!(
+            "{} ({} {} · {} {})",
+            summary.matched,
+            summary.matched_offline,
+            tr(lang, TextKey::LblAutofillOfflineTag),
+            summary.matched_online,
+            tr(lang, TextKey::LblAutofillOnlineTag),
+        )
+    } else {
+        summary.matched.to_string()
+    }
+}
+
 /// Clinical batch workflow workspace rendered as Linear's flat edge-to-edge hairline bands:
 /// module header + file tools, mode/config pill tabs + safety stepper, inline workbook drop strip,
 /// safety switch + focal CTA, and edge-to-edge results panel with right row inspector (or per-module Config panel).
@@ -763,6 +780,31 @@ impl BatchWorkspaceView {
         self.notice = None;
         self.autofill_summary = None;
         self.batch.update(cx, |b, cx| b.run_autofill(None, cx));
+    }
+
+    fn run_autofill_online(&mut self, cx: &mut Context<Self>) {
+        if self.is_busy(cx) || !self.has_file(cx) {
+            return;
+        }
+        let (token, profile) = {
+            let sess = self.session.read(cx);
+            let Some(token_data) = sess
+                .token()
+                .filter(|t| t.is_valid(self.services.settings.token_exp_skew))
+            else {
+                return;
+            };
+            (
+                Zeroizing::new(token_data.token.clone()),
+                sess.profile().cloned(),
+            )
+        };
+        let delay = self.parsed_delay(cx);
+        self.notice = None;
+        self.batch.update(cx, |b, cx| {
+            b.set_delay_secs(delay, cx);
+            b.run_autofill_online(token, profile, None, cx);
+        });
     }
 
     fn handle_validation_finished(&mut self, report: &ValidationReport, cx: &mut Context<Self>) {
@@ -1627,7 +1669,7 @@ impl BatchWorkspaceView {
             )
     }
 
-    /// Conditional inline strip displaying offline `Mã hồ sơ` autofill summary & actions.
+    /// Conditional inline strip displaying offline/online `Mã hồ sơ` autofill summary & actions.
     fn render_autofill_strip(
         &self,
         summary: AutofillSummary,
@@ -1635,6 +1677,14 @@ impl BatchWorkspaceView {
     ) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let lang = self.lang;
+        let busy = self.batch.read(cx).is_busy();
+        let can_lookup_online = summary.unmatched > 0 && self.has_valid_token(cx) && !busy;
+        let heading_key = if summary.matched_online > 0 {
+            TextKey::MsgAutofillOnlineSummary
+        } else {
+            TextKey::MsgAutofillSummary
+        };
+        let matched_value = format_autofill_matched_value(lang, &summary);
         let open_path = summary.output_path.clone();
         let load_path = summary.output_path.clone();
 
@@ -1660,7 +1710,7 @@ impl BatchWorkspaceView {
                             .text_color(theme.primary)
                             .child(format!(
                                 "{}: {}",
-                                tr(lang, TextKey::MsgAutofillSummary),
+                                tr(lang, heading_key),
                                 elide_middle(&summary.output_path.display().to_string(), 54)
                             )),
                     )
@@ -1669,6 +1719,20 @@ impl BatchWorkspaceView {
                             .items_center()
                             .gap_1p5()
                             .flex_shrink_0()
+                            .when(can_lookup_online, |this| {
+                                this.child(
+                                    Button::new("ws-autofill-online")
+                                        .secondary()
+                                        .compact()
+                                        .xsmall()
+                                        .icon(IconName::Globe)
+                                        .label(tr(lang, TextKey::BtnAutofillOnline))
+                                        .tooltip(tr(lang, TextKey::TipAutofillOnline))
+                                        .on_click(cx.listener(|this, _, _window, cx| {
+                                            this.run_autofill_online(cx);
+                                        })),
+                                )
+                            })
                             .child(
                                 Button::new("ws-load-autofilled")
                                     .primary()
@@ -1676,6 +1740,7 @@ impl BatchWorkspaceView {
                                     .xsmall()
                                     .icon(IconName::FileSpreadsheet)
                                     .label(tr(lang, TextKey::BtnLoadAutofilled))
+                                    .disabled(busy)
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.set_excel_path(load_path.clone(), cx);
                                     })),
@@ -1687,6 +1752,7 @@ impl BatchWorkspaceView {
                                     .xsmall()
                                     .icon(IconName::ExternalLink)
                                     .label(tr(lang, TextKey::BtnOpenAutofilled))
+                                    .disabled(busy)
                                     .on_click(move |_, _, _| {
                                         let _ = open::that(&open_path);
                                     }),
@@ -1698,6 +1764,7 @@ impl BatchWorkspaceView {
                                     .xsmall()
                                     .icon(IconName::X)
                                     .accessibility_label("Dismiss autofill summary")
+                                    .disabled(busy)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.autofill_summary = None;
                                         cx.notify();
@@ -1707,10 +1774,7 @@ impl BatchWorkspaceView {
             )
             .child(
                 KeyValueGrid::new(vec![
-                    KeyValueItem::new(
-                        tr(lang, TextKey::LblAutofillMatched),
-                        summary.matched.to_string(),
-                    ),
+                    KeyValueItem::new(tr(lang, TextKey::LblAutofillMatched), matched_value),
                     KeyValueItem::new(
                         tr(lang, TextKey::LblAutofillAlreadyFilled),
                         summary.already_filled.to_string(),
@@ -2515,5 +2579,44 @@ mod tests {
         );
         assert!(msg.contains("3 invalid row(s)"));
         assert!(!msg.contains("not been validated"));
+    }
+
+    #[test]
+    fn format_autofill_matched_value_shows_breakdown_only_when_online_matched() {
+        let offline_only = AutofillSummary {
+            total_rows: 10,
+            matched: 6,
+            matched_offline: 6,
+            matched_online: 0,
+            already_filled: 2,
+            unmatched: 2,
+            output_path: PathBuf::from("/tmp/out_autofilled.xlsx"),
+        };
+        assert_eq!(
+            format_autofill_matched_value(Language::Vi, &offline_only),
+            "6"
+        );
+        assert_eq!(
+            format_autofill_matched_value(Language::En, &offline_only),
+            "6"
+        );
+
+        let mixed = AutofillSummary {
+            total_rows: 10,
+            matched: 8,
+            matched_offline: 6,
+            matched_online: 2,
+            already_filled: 1,
+            unmatched: 1,
+            output_path: PathBuf::from("/tmp/out_autofilled.xlsx"),
+        };
+        assert_eq!(
+            format_autofill_matched_value(Language::Vi, &mixed),
+            "8 (6 ngoại tuyến · 2 trực tuyến)"
+        );
+        assert_eq!(
+            format_autofill_matched_value(Language::En, &mixed),
+            "8 (6 offline · 2 online)"
+        );
     }
 }

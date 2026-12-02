@@ -122,9 +122,16 @@ pub fn tr_en(key: TextKey) -> &'static str {
             "Offline-match against past Create runs to fill blank medicalRecordId cells into a new workbook copy."
         }
         TextKey::MsgAutofillSummary => "Offline Record ID autofill complete",
+        TextKey::MsgAutofillOnlineSummary => "Record ID autofill complete (offline & online)",
         TextKey::LblAutofillMatched => "Matched",
+        TextKey::LblAutofillOfflineTag => "offline",
+        TextKey::LblAutofillOnlineTag => "online",
         TextKey::LblAutofillAlreadyFilled => "Already filled",
         TextKey::LblAutofillUnmatched => "Unmatched",
+        TextKey::BtnAutofillOnline => "Look up online",
+        TextKey::TipAutofillOnline => {
+            "Look up record IDs on the HSSK portal for rows not matched locally."
+        }
         TextKey::BtnOpenAutofilled => "Open autofilled file",
         TextKey::DropInvalidFile => "Only Excel workbooks (.xlsx or .xlsm) are supported.",
         TextKey::LblMode => "Mode:",

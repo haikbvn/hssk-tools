@@ -53,6 +53,7 @@ use crate::views::guide_view::{GuideEvent, GuideTab, GuideView};
 use crate::views::history_view::{HistoryView, HistoryViewEvent};
 use crate::views::settings_view::{SettingsEvent, SettingsView};
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum WorkspaceEvent {
     SwitchAccountRequested(WorkspaceSession),

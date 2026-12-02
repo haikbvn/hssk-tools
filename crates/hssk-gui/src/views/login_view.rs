@@ -64,6 +64,7 @@ pub fn normalize_otp_input(raw: &str) -> Result<String, LoginValidationError> {
     Ok(trimmed.to_string())
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum LoginEvent {
     Completed {
@@ -211,7 +212,9 @@ impl LoginView {
             window,
             |this, _ctrl, ev: &SessionEvent, window, cx| match ev {
                 SessionEvent::ChallengeSent { masked_phone } => {
-                    this.masked_phone = Some(masked_phone.clone());
+                    if !masked_phone.is_empty() || this.masked_phone.is_none() {
+                        this.masked_phone = Some(masked_phone.clone());
+                    }
                     this.error = None;
                     this.validation_error = None;
                     this.step = LoginStep::Otp;
@@ -228,6 +231,9 @@ impl LoginView {
                     this.error = None;
                     this.validation_error = None;
                     this.submitted_username = None;
+                    this.awaiting_challenge_advance = false;
+                    this.password_input.update(cx, |s, cx| s.clean(window, cx));
+                    this.otp_input.update(cx, |s, cx| s.clean(window, cx));
                     cx.emit(LoginEvent::Completed {
                         session: session.clone(),
                         username: username.clone(),
@@ -242,6 +248,10 @@ impl LoginView {
                         this.start_cooldown_timer(Some(*secs), None, cx);
                     }
                     if matches!(err, AuthError::InvalidCredentials { .. }) {
+                        if this.step == LoginStep::Otp {
+                            this.step = LoginStep::Credentials;
+                            this.masked_phone = None;
+                        }
                         this.password_input.update(cx, |s, cx| s.clean(window, cx));
                         this.password_input.focus_handle(cx).focus(window, cx);
                     }

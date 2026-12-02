@@ -135,7 +135,7 @@ fn clamp_batch_mode(mode: BatchMode, caps: ModuleCapabilities) -> BatchMode {
     if supported { mode } else { BatchMode::Create }
 }
 
-/// GPUI entity controller driving workbook validation, offline `Mã hồ sơ` autofill,
+/// GPUI entity controller driving workbook validation, offline/online `Mã hồ sơ` autofill,
 /// and throttled batch execution via `hssk-app`.
 pub struct BatchJobController {
     services: AppServices,
@@ -468,6 +468,67 @@ impl BatchJobController {
             },
             |this, res, cx| {
                 this.autofilling = false;
+                match res {
+                    Ok(summary) => {
+                        this.last_autofill = Some(summary.clone());
+                        cx.emit(BatchJobEvent::Autofilled(summary));
+                    }
+                    Err(err) => {
+                        cx.emit(BatchJobEvent::AutofillFailed(err.to_string()));
+                    }
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    /// Enrich blank `Mã hồ sơ` cells from local SQLite first, then query the HSSK portal
+    /// via a throttled [`ApiClient`](hssk_platform::api::client::ApiClient) for remaining
+    /// unmatched rows.
+    pub fn run_autofill_online(
+        &mut self,
+        token: Zeroizing<String>,
+        profile: Option<ProfileData>,
+        output_path: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_busy() {
+            return;
+        }
+        let Some(input_path) = self.input_path.clone() else {
+            return;
+        };
+
+        let cancel = CancellationToken::new();
+        self.active_cancel = Some(cancel.clone());
+        self.autofilling = true;
+        cx.notify();
+
+        let autofill_svc = self.services.autofill_service.clone();
+        let module = self.active_module();
+        let explicit = self.explicit_mapping.clone();
+        let delay_secs = self.delay_secs;
+
+        spawn_tokio_once(
+            self.services.tokio_rt.clone(),
+            cx,
+            async move {
+                autofill_svc
+                    .autofill_workbook_online(
+                        module.as_ref(),
+                        &input_path,
+                        output_path.as_deref(),
+                        explicit.as_deref(),
+                        Some(token.as_str()),
+                        profile.as_ref(),
+                        Some(delay_secs),
+                        cancel,
+                    )
+                    .await
+            },
+            |this, res, cx| {
+                this.autofilling = false;
+                this.active_cancel = None;
                 match res {
                     Ok(summary) => {
                         this.last_autofill = Some(summary.clone());

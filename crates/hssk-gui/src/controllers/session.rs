@@ -3,7 +3,8 @@ use std::sync::Arc;
 use gpui_kit::{Context, EventEmitter, Window};
 use hssk_app::SessionService;
 use hssk_platform::auth::{
-    AuthSession, Credentials, OtpCode, ProfileData, ProfileOutcome, TokenData,
+    AuthSession, Credentials, OtpCode, ProfileData, ProfileOutcome, SigninChallenge, SigninOutcome,
+    TokenData,
 };
 use hssk_platform::errors::AuthError;
 use zeroize::Zeroize;
@@ -12,6 +13,7 @@ use crate::app::async_bridge::{spawn_tokio_once, spawn_tokio_once_in};
 use crate::app::root::WorkspaceSession;
 
 /// Observable session state owned by [`SessionController`].
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum SessionState {
     Offline,
@@ -55,6 +57,14 @@ pub enum SessionEvent {
     AuthFailed(AuthError),
     ProfileRefreshed(ProfileOutcome),
     SignedOut,
+}
+
+enum InitiateSigninResult {
+    OtpRequired(SigninChallenge),
+    Authenticated {
+        session: Box<AuthSession>,
+        username: String,
+    },
 }
 
 /// GPUI entity controller managing authentication, token restoration, and facility profile hydration.
@@ -139,23 +149,51 @@ impl SessionController {
         cx.notify();
 
         let svc = self.service.clone();
+        let username = creds.username.clone();
         spawn_tokio_once_in(
             self.tokio_rt.clone(),
             window,
             cx,
-            async move { svc.initiate_signin(&creds).await },
+            async move {
+                match svc.initiate_signin_outcome(&creds).await? {
+                    SigninOutcome::OtpRequired(challenge) => {
+                        Ok(InitiateSigninResult::OtpRequired(challenge))
+                    }
+                    SigninOutcome::Authenticated(token) => {
+                        let session = svc.commit_authenticated_session(token).await?;
+                        Ok(InitiateSigninResult::Authenticated {
+                            session: Box::new(session),
+                            username,
+                        })
+                    }
+                }
+            },
             move |this, res, _window, cx| {
                 if this.attempt_id != req_attempt {
                     return;
                 }
                 this.busy = false;
                 match res {
-                    Ok(challenge) => {
+                    Ok(InitiateSigninResult::OtpRequired(challenge)) => {
                         this.masked_phone = Some(challenge.masked_phone.clone());
                         this.last_error = None;
                         cx.emit(SessionEvent::ChallengeSent {
                             masked_phone: challenge.masked_phone,
                         });
+                    }
+                    Ok(InitiateSigninResult::Authenticated { session, username }) => {
+                        let session = *session;
+                        this.clear_ephemeral_secrets();
+                        this.last_error = None;
+                        let profile = match &session.profile {
+                            ProfileOutcome::Loaded(p) => Some(p.clone()),
+                            ProfileOutcome::Unavailable { .. } => None,
+                        };
+                        this.state = SessionState::Authenticated {
+                            token: session.token.clone(),
+                            profile,
+                        };
+                        cx.emit(SessionEvent::Authenticated { session, username });
                     }
                     Err(err) => {
                         if matches!(err, AuthError::InvalidCredentials { .. }) {
@@ -170,13 +208,46 @@ impl SessionController {
         );
     }
 
-    /// Re-submit the pending credentials to trigger a fresh SMS OTP.
+    /// Request OTP re-delivery (`send-otp`) using the pending credentials.
     /// Returns `false` if no pending credentials exist.
     pub fn resend_signin(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
         let Some(creds) = self.pending_creds.clone() else {
             return false;
         };
-        self.initiate_signin(creds, window, cx);
+        self.attempt_id = self.attempt_id.wrapping_add(1);
+        let req_attempt = self.attempt_id;
+        self.busy = true;
+        self.last_error = None;
+        cx.notify();
+
+        let svc = self.service.clone();
+        spawn_tokio_once_in(
+            self.tokio_rt.clone(),
+            window,
+            cx,
+            async move { svc.resend_otp(&creds).await },
+            move |this, res, _window, cx| {
+                if this.attempt_id != req_attempt {
+                    return;
+                }
+                this.busy = false;
+                match res {
+                    Ok(()) => {
+                        this.last_error = None;
+                        let masked_phone = this.masked_phone.clone().unwrap_or_default();
+                        cx.emit(SessionEvent::ChallengeSent { masked_phone });
+                    }
+                    Err(err) => {
+                        if matches!(err, AuthError::InvalidCredentials { .. }) {
+                            this.clear_ephemeral_secrets();
+                        }
+                        this.last_error = Some(err.clone());
+                        cx.emit(SessionEvent::AuthFailed(err));
+                    }
+                }
+                cx.notify();
+            },
+        );
         true
     }
 
