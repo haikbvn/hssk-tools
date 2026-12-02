@@ -17,6 +17,9 @@ use zeroize::Zeroizing;
 use crate::app::async_bridge::spawn_tokio_once;
 use crate::app::root::AppServices;
 
+/// Delay before surfacing the validation spinner so fast offline checks stay flicker-free.
+pub const VALIDATION_SPINNER_DELAY_MS: u64 = 150;
+
 enum BatchStreamMsg {
     Progress(usize, usize),
     Row(RowResult),
@@ -29,11 +32,17 @@ enum BatchStreamMsg {
 #[derive(Debug, Clone)]
 pub enum BatchJobEvent {
     InputChanged,
-    Validated(ValidationReport),
+    Validated {
+        report: ValidationReport,
+        preserve_view_state: bool,
+    },
     ValidationFailed(String),
     Autofilled(AutofillSummary),
     AutofillFailed(String),
-    Progress { done: usize, total: usize },
+    Progress {
+        done: usize,
+        total: usize,
+    },
     RowsBatch(Vec<RowResult>),
     LogsBatch(Vec<LogEvent>),
     Finished(RunOutcome),
@@ -125,6 +134,42 @@ impl ContextSafetyState {
     }
 }
 
+/// Cached validation display snapshot held across rapid context switches while re-validation runs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ValidationDisplayCache {
+    snapshot: Option<(bool, Option<ValidationSummary>)>,
+}
+
+impl ValidationDisplayCache {
+    pub fn capture_if_empty(&mut self, validated: bool, summary: Option<ValidationSummary>) {
+        if self.snapshot.is_none() && (validated || summary.is_some()) {
+            self.snapshot = Some((validated, summary));
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.snapshot = None;
+    }
+
+    pub fn resolve_validated(&self, validating: bool, current: bool) -> bool {
+        if validating && let Some((validated, _)) = self.snapshot {
+            return validated;
+        }
+        current
+    }
+
+    pub fn resolve_summary(
+        &self,
+        validating: bool,
+        current: Option<ValidationSummary>,
+    ) -> Option<ValidationSummary> {
+        if validating && let Some((_, summary)) = self.snapshot {
+            return summary;
+        }
+        current
+    }
+}
+
 /// Clamp `mode` to the capabilities declared by a clinical module, falling back to `Create`.
 fn clamp_batch_mode(mode: BatchMode, caps: ModuleCapabilities) -> BatchMode {
     let supported = match mode {
@@ -147,7 +192,11 @@ pub struct BatchJobController {
     limit: usize,
     reset_ledger: bool,
     safety: ContextSafetyState,
-    validating: bool,
+    validating_epoch: Option<u64>,
+    validating_ctx: Option<(String, BatchMode, PathBuf)>,
+    validation_indicator_visible: bool,
+    stale_validation_display: ValidationDisplayCache,
+    last_applied_validation_ctx: Option<(String, BatchMode, PathBuf)>,
     autofilling: bool,
     running: bool,
     progress_done: usize,
@@ -217,7 +266,11 @@ impl BatchJobController {
             limit,
             reset_ledger: false,
             safety: ContextSafetyState::new(dry_run),
-            validating: false,
+            validating_epoch: None,
+            validating_ctx: None,
+            validation_indicator_visible: false,
+            stale_validation_display: ValidationDisplayCache::default(),
+            last_applied_validation_ctx: None,
             autofilling: false,
             running: false,
             progress_done: 0,
@@ -239,6 +292,88 @@ impl BatchJobController {
             .unwrap_or_else(|| self.services.registry.default_module())
     }
 
+    fn clear_in_flight_validation(&mut self) {
+        self.validating_epoch = None;
+        self.validating_ctx = None;
+        self.validation_indicator_visible = false;
+    }
+
+    fn apply_batch_mode_change(&mut self, mode: BatchMode) -> bool {
+        let mode = clamp_batch_mode(mode, self.active_module().capabilities());
+        if self.is_busy() || self.batch_mode == mode {
+            return false;
+        }
+        self.batch_mode = mode;
+        if self.input_path.is_some() {
+            self.stale_validation_display.capture_if_empty(
+                self.safety.validated_for_current_input,
+                self.safety.last_validation,
+            );
+        } else {
+            self.stale_validation_display.clear();
+        }
+        self.clear_in_flight_validation();
+        self.safety.reset_for_context_change();
+        self.last_outcome = None;
+        true
+    }
+
+    fn apply_input_path_change(&mut self, path: Option<PathBuf>) -> bool {
+        if self.is_busy() {
+            return false;
+        }
+        if path.is_some() {
+            self.stale_validation_display.capture_if_empty(
+                self.safety.validated_for_current_input,
+                self.safety.last_validation,
+            );
+            self.clear_in_flight_validation();
+        } else {
+            self.clear_in_flight_validation();
+            self.stale_validation_display.clear();
+            self.last_applied_validation_ctx = None;
+        }
+        if self.input_path != path {
+            self.input_path = path;
+            self.safety.reset_for_context_change();
+        } else {
+            self.safety.clear_check_and_run_state();
+        }
+        self.last_outcome = None;
+        self.last_autofill = None;
+        true
+    }
+
+    fn begin_validation(&mut self) -> Option<(u64, (String, BatchMode, PathBuf), PathBuf)> {
+        if self.is_busy() {
+            return None;
+        }
+        let input_path = self.input_path.clone()?;
+        let ctx_key = (self.module_id.clone(), self.batch_mode, input_path.clone());
+        if self.validating_ctx.as_ref() == Some(&ctx_key) {
+            return None;
+        }
+
+        self.safety.validation_epoch = self.safety.validation_epoch.wrapping_add(1);
+        let epoch = self.safety.validation_epoch;
+        self.validating_epoch = Some(epoch);
+        self.validating_ctx = Some(ctx_key.clone());
+        self.validation_indicator_visible = false;
+        Some((epoch, ctx_key, input_path))
+    }
+
+    fn try_begin_validation_finish(&mut self, epoch: u64) -> bool {
+        if self.safety.validation_epoch != epoch {
+            return false;
+        }
+        self.clear_in_flight_validation();
+        self.stale_validation_display.clear();
+        self.last_outcome = None;
+        self.safety.last_dry_run_passed = false;
+        self.safety.has_pending_verify = false;
+        true
+    }
+
     pub fn set_module_id(&mut self, module_id: String, cx: &mut Context<Self>) {
         if self.is_busy() || self.module_id == module_id {
             return;
@@ -248,6 +383,9 @@ impl BatchJobController {
             let clamped = clamp_batch_mode(self.batch_mode, module.capabilities());
             let was_clamped = clamped != self.batch_mode;
             self.batch_mode = clamped;
+            self.clear_in_flight_validation();
+            self.stale_validation_display.clear();
+            self.last_applied_validation_ctx = None;
             self.safety.reset_for_context_change();
             self.last_outcome = None;
             self.last_autofill = None;
@@ -267,14 +405,9 @@ impl BatchJobController {
     }
 
     pub fn set_batch_mode(&mut self, mode: BatchMode, cx: &mut Context<Self>) {
-        let mode = clamp_batch_mode(mode, self.active_module().capabilities());
-        if self.is_busy() || self.batch_mode == mode {
-            return;
+        if self.apply_batch_mode_change(mode) {
+            cx.notify();
         }
-        self.batch_mode = mode;
-        self.safety.reset_for_context_change();
-        self.last_outcome = None;
-        cx.notify();
     }
 
     pub fn input_path(&self) -> Option<&PathBuf> {
@@ -282,17 +415,9 @@ impl BatchJobController {
     }
 
     pub fn set_input_path(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
-        if self.is_busy() {
+        if !self.apply_input_path_change(path.clone()) {
             return;
         }
-        if self.input_path != path {
-            self.input_path = path.clone();
-            self.safety.reset_for_context_change();
-        } else {
-            self.safety.clear_check_and_run_state();
-        }
-        self.last_outcome = None;
-        self.last_autofill = None;
         if let Some(ref p) = path
             && let Ok(mut ui) = self.services.ui_settings.lock()
         {
@@ -352,6 +477,18 @@ impl BatchJobController {
         self.safety.last_validation
     }
 
+    pub fn display_validated(&self) -> bool {
+        self.stale_validation_display.resolve_validated(
+            self.is_validating(),
+            self.safety.validated_for_current_input,
+        )
+    }
+
+    pub fn display_validation(&self) -> Option<ValidationSummary> {
+        self.stale_validation_display
+            .resolve_summary(self.is_validating(), self.safety.last_validation)
+    }
+
     #[allow(dead_code)]
     pub fn last_dry_run_passed(&self) -> bool {
         self.safety.last_dry_run_passed
@@ -367,13 +504,20 @@ impl BatchJobController {
         self.last_outcome.as_ref()
     }
 
-    #[allow(dead_code)]
     pub fn is_validating(&self) -> bool {
-        self.validating
+        self.validating_epoch.is_some()
+    }
+
+    pub fn is_validation_indicator_visible(&self) -> bool {
+        self.validating_epoch.is_some() && self.validation_indicator_visible
     }
 
     pub fn is_busy(&self) -> bool {
-        self.validating || self.autofilling || self.running
+        self.autofilling || self.running
+    }
+
+    pub fn can_cancel(&self) -> bool {
+        self.active_cancel.is_some()
     }
 
     /// Cancel any active batch run.
@@ -385,16 +529,22 @@ impl BatchJobController {
 
     /// Run offline Excel + mapping validation via [`ValidationService`].
     pub fn validate_current(&mut self, cx: &mut Context<Self>) {
-        if self.is_busy() {
-            return;
-        }
-        let Some(input_path) = self.input_path.clone() else {
+        let Some((epoch, ctx_key, input_path)) = self.begin_validation() else {
             return;
         };
 
-        self.validating = true;
-        let epoch = self.safety.validation_epoch;
-        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(VALIDATION_SPINNER_DELAY_MS))
+                .await;
+            let _ = this.update(cx, |ctrl, cx| {
+                if ctrl.validating_epoch == Some(epoch) && !ctrl.validation_indicator_visible {
+                    ctrl.validation_indicator_visible = true;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
 
         let mapping_svc = self.services.mapping_service.clone();
         let module = self.active_module();
@@ -414,21 +564,23 @@ impl BatchJobController {
                 )
             },
             move |this, res, cx| {
-                this.validating = false;
-                if this.safety.validation_epoch != epoch {
-                    cx.notify();
+                if !this.try_begin_validation_finish(epoch) {
                     return;
                 }
-                this.last_outcome = None;
-                this.safety.last_dry_run_passed = false;
-                this.safety.has_pending_verify = false;
                 match res {
                     Ok(report) => {
+                        let preserve_view_state =
+                            this.last_applied_validation_ctx.as_ref() == Some(&ctx_key);
+                        this.last_applied_validation_ctx = Some(ctx_key);
                         this.safety.validated_for_current_input = report.is_ok();
                         this.safety.last_validation = Some(ValidationSummary::from_report(&report));
-                        cx.emit(BatchJobEvent::Validated(report));
+                        cx.emit(BatchJobEvent::Validated {
+                            report,
+                            preserve_view_state,
+                        });
                     }
                     Err(err) => {
+                        this.last_applied_validation_ctx = None;
                         this.safety.validated_for_current_input = false;
                         this.safety.last_validation = None;
                         cx.emit(BatchJobEvent::ValidationFailed(err.to_string()));
@@ -441,7 +593,7 @@ impl BatchJobController {
 
     /// Enrich blank `Mã hồ sơ` cells offline from SQLite `ledger_entries` via [`AutofillService`].
     pub fn run_autofill(&mut self, output_path: Option<PathBuf>, cx: &mut Context<Self>) {
-        if self.is_busy() {
+        if self.is_busy() || self.is_validating() {
             return;
         }
         let Some(input_path) = self.input_path.clone() else {
@@ -492,7 +644,7 @@ impl BatchJobController {
         output_path: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) {
-        if self.is_busy() {
+        if self.is_busy() || self.is_validating() {
             return;
         }
         let Some(input_path) = self.input_path.clone() else {
@@ -552,7 +704,7 @@ impl BatchJobController {
         profile: Option<ProfileData>,
         cx: &mut Context<Self>,
     ) {
-        if self.is_busy() {
+        if self.is_busy() || self.is_validating() {
             return;
         }
         let Some(input_path) = self.input_path.clone() else {
@@ -565,6 +717,8 @@ impl BatchJobController {
         self.progress_done = 0;
         self.progress_total = 0;
         self.last_outcome = None;
+        self.last_applied_validation_ctx = None;
+        self.stale_validation_display.clear();
         cx.notify();
 
         let req = BatchRunRequest {
@@ -846,5 +1000,170 @@ mod tests {
             clamp_batch_mode(BatchMode::Delete, full_crud),
             BatchMode::Delete
         );
+    }
+
+    #[test]
+    fn validation_display_cache_preserves_first_snapshot_and_resolves_by_validating_state() {
+        let mut cache = ValidationDisplayCache::default();
+        let first_summary = ValidationSummary {
+            total_rows: 10,
+            valid_rows: 9,
+            invalid_rows: 1,
+            warning_count: 2,
+            rows_with_warnings: 2,
+            blank_record_id_rows: 0,
+        };
+        let newer_summary = ValidationSummary {
+            total_rows: 5,
+            valid_rows: 5,
+            invalid_rows: 0,
+            warning_count: 0,
+            rows_with_warnings: 0,
+            blank_record_id_rows: 0,
+        };
+
+        // Empty cache ignores (false, None) and falls back to current values.
+        cache.capture_if_empty(false, None);
+        assert!(!cache.resolve_validated(true, false));
+        assert_eq!(cache.resolve_summary(true, None), None);
+
+        // First context switch captures the pre-reset snapshot.
+        cache.capture_if_empty(true, Some(first_summary));
+        // Rapid consecutive switch (after safety was reset to false/None, or with another summary)
+        // must not overwrite the first snapshot.
+        cache.capture_if_empty(false, None);
+        cache.capture_if_empty(false, Some(newer_summary));
+
+        // While validating, cached snapshot is returned instead of reset current values.
+        assert!(cache.resolve_validated(true, false));
+        assert_eq!(cache.resolve_summary(true, None), Some(first_summary));
+
+        // When not validating, live current values are returned directly.
+        assert!(!cache.resolve_validated(false, false));
+        assert_eq!(
+            cache.resolve_summary(false, Some(newer_summary)),
+            Some(newer_summary)
+        );
+
+        // Clearing on completion / error / file removal drops the snapshot and allows recapture.
+        cache.clear();
+        assert!(!cache.resolve_validated(true, false));
+        assert_eq!(cache.resolve_summary(true, None), None);
+
+        cache.capture_if_empty(false, Some(newer_summary));
+        assert!(!cache.resolve_validated(true, true));
+        assert_eq!(cache.resolve_summary(true, None), Some(newer_summary));
+    }
+
+    fn make_test_controller(dir: &tempfile::TempDir) -> BatchJobController {
+        let settings = hssk_platform::config::Settings::with_dirs(
+            dir.path().join("data"),
+            dir.path().join("cfg"),
+        );
+        let store = Arc::new(hssk_platform::storage::SqliteStore::open_in_memory().unwrap());
+        let tokio_rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+        let services = AppServices::with_store(
+            settings,
+            hssk_platform::ui_settings::UiSettings::default(),
+            tokio_rt,
+            store,
+        );
+        BatchJobController::new(services)
+    }
+
+    #[test]
+    fn reselecting_same_input_while_validating_invalidates_epoch_without_wedging_new_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctrl = make_test_controller(&dir);
+        let path = dir.path().join("input.xlsx");
+        let summary = ValidationSummary {
+            total_rows: 4,
+            valid_rows: 4,
+            invalid_rows: 0,
+            warning_count: 0,
+            rows_with_warnings: 0,
+            blank_record_id_rows: 0,
+        };
+
+        assert!(ctrl.apply_input_path_change(Some(path.clone())));
+        let (epoch1, _, _) = ctrl.begin_validation().expect("first validation starts");
+        assert!(ctrl.try_begin_validation_finish(epoch1));
+        ctrl.safety.validated_for_current_input = true;
+        ctrl.safety.last_validation = Some(summary);
+
+        // Start a new validation, then re-drop the exact same file while it is still in-flight.
+        let (epoch2, _, _) = ctrl.begin_validation().expect("second validation starts");
+        ctrl.validation_indicator_visible = true;
+        assert!(ctrl.apply_input_path_change(Some(path.clone())));
+
+        assert!(!ctrl.is_validating());
+        assert!(!ctrl.is_validation_indicator_visible());
+        assert!(ctrl.validating_ctx.is_none());
+
+        // Re-validating the same path must not be blocked by stale validating_ctx.
+        let (epoch3, _, _) = ctrl
+            .begin_validation()
+            .expect("re-validation after re-selecting same path must launch");
+        assert_ne!(epoch3, epoch2);
+        assert!(ctrl.is_validating());
+        assert!(ctrl.display_validated());
+        assert_eq!(ctrl.display_validation(), Some(summary));
+        assert!(!ctrl.is_validated());
+        assert_eq!(ctrl.last_validation(), None);
+
+        // Superseded epoch completion must not clear the newer epoch's in-flight state.
+        assert!(!ctrl.try_begin_validation_finish(epoch2));
+        assert!(ctrl.is_validating());
+        assert_eq!(ctrl.validating_epoch, Some(epoch3));
+
+        // Matching epoch completion clears in-flight state and stale display cache.
+        assert!(ctrl.try_begin_validation_finish(epoch3));
+        assert!(!ctrl.is_validating());
+        assert!(!ctrl.display_validated());
+        assert_eq!(ctrl.display_validation(), None);
+    }
+
+    #[test]
+    fn changing_batch_mode_while_validating_clears_in_flight_state_and_preserves_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctrl = make_test_controller(&dir);
+        let path = dir.path().join("input.xlsx");
+        let summary = ValidationSummary {
+            total_rows: 8,
+            valid_rows: 7,
+            invalid_rows: 1,
+            warning_count: 1,
+            rows_with_warnings: 1,
+            blank_record_id_rows: 2,
+        };
+
+        assert!(ctrl.apply_input_path_change(Some(path)));
+        ctrl.safety.validated_for_current_input = false;
+        ctrl.safety.last_validation = Some(summary);
+
+        let (epoch1, _, _) = ctrl.begin_validation().expect("initial validation starts");
+        ctrl.validation_indicator_visible = true;
+
+        // Switching mode without immediately launching validation must still clear in-flight state.
+        assert!(ctrl.apply_batch_mode_change(BatchMode::Update));
+        assert!(!ctrl.is_validating());
+        assert!(!ctrl.is_validation_indicator_visible());
+        assert!(!ctrl.try_begin_validation_finish(epoch1));
+
+        // Launching validation for Update surfaces the pre-switch display snapshot, not safety state.
+        let (epoch2, _, _) = ctrl.begin_validation().expect("update validation starts");
+        assert_eq!(ctrl.display_validation(), Some(summary));
+        assert_eq!(ctrl.last_validation(), None);
+
+        // Rapid consecutive switch to Delete preserves the first snapshot and supersedes epoch2.
+        assert!(ctrl.apply_batch_mode_change(BatchMode::Delete));
+        let (epoch3, _, _) = ctrl.begin_validation().expect("delete validation starts");
+        assert_eq!(ctrl.display_validation(), Some(summary));
+        assert!(!ctrl.try_begin_validation_finish(epoch2));
+        assert_eq!(ctrl.validating_epoch, Some(epoch3));
+
+        assert!(ctrl.try_begin_validation_finish(epoch3));
+        assert!(!ctrl.is_validating());
+        assert_eq!(ctrl.display_validation(), None);
     }
 }

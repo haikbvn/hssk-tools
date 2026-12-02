@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
+chrono.workspace = true
 gpui-kit.workspace = true
 hssk-app = { path = "../hssk-app" }
 hssk-platform = { path = "../hssk-platform" }

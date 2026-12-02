@@ -3491,6 +3491,7 @@ name = "hssk-gui"
 version = "2.0.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "gpui-kit",
  "hssk-app",
  "hssk-platform",

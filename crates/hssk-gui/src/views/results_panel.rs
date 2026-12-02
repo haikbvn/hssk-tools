@@ -500,6 +500,38 @@ impl ResultTableModel {
         self.sort_order = ColumnSort::Ascending;
     }
 
+    pub fn replace_validation_rows(
+        &mut self,
+        rows: Vec<ResultRow>,
+        preserve_view_state: bool,
+    ) -> bool {
+        let columns_changed = !self.for_validation;
+        let keep = preserve_view_state && self.for_validation;
+        self.all_rows = rows;
+        self.pending_rows.clear();
+        self.for_validation = true;
+        if keep {
+            if !matches!(
+                self.status_filter,
+                StatusFilterKey::All | StatusFilterKey::ValInvalid | StatusFilterKey::ValWarning
+            ) {
+                self.status_filter = StatusFilterKey::All;
+            }
+            if !self.visible_column_ids().contains(&self.sort_logical_col) {
+                self.sort_logical_col = 0;
+                self.sort_order = ColumnSort::Ascending;
+            }
+        } else {
+            self.filter_text.clear();
+            self.status_filter = StatusFilterKey::All;
+            self.problems_only = false;
+            self.sort_logical_col = 0;
+            self.sort_order = ColumnSort::Ascending;
+        }
+        self.rebuild_visible();
+        columns_changed
+    }
+
     pub fn set_language(&mut self, lang: Language) {
         if self.lang != lang {
             self.lang = lang;
@@ -513,6 +545,10 @@ impl ResultTableModel {
 
     pub fn for_validation(&self) -> bool {
         self.for_validation
+    }
+
+    pub fn filter_text(&self) -> &str {
+        &self.filter_text
     }
 
     pub fn status_filter(&self) -> StatusFilterKey {
@@ -1245,11 +1281,6 @@ impl ResultsPanel {
         cx.notify();
     }
 
-    pub fn set_counters(&mut self, badges: Vec<CounterBadge>, cx: &mut Context<Self>) {
-        self.counter_badges = badges;
-        cx.notify();
-    }
-
     pub fn append_log(&mut self, message: &str, cx: &mut Context<Self>) {
         self.logs.push(message);
         cx.notify();
@@ -1260,8 +1291,82 @@ impl ResultsPanel {
         cx.notify();
     }
 
-    pub fn set_validation_clean(&mut self, total_rows: usize, cx: &mut Context<Self>) {
-        self.validation_clean_total = Some(total_rows);
+    #[allow(clippy::too_many_arguments)]
+    pub fn replace_validation_results(
+        &mut self,
+        problems: Vec<ValidationProblem>,
+        total_rows: usize,
+        is_clean: bool,
+        status_text: String,
+        counters: Vec<CounterBadge>,
+        preserve_view_state: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.flush_epoch = self.flush_epoch.wrapping_add(1);
+        self.flush_scheduled = false;
+        self.counts.clear();
+        self.counter_dirty = false;
+        self.last_run_dir = None;
+        self.last_results_file = None;
+        self.last_failed_rows_file = None;
+        self.last_failed_count = 0;
+
+        self.progress_started = true;
+        self.progress_done = total_rows;
+        self.progress_total = total_rows;
+        self.status_text = status_text;
+        self.counter_badges = counters;
+        self.validation_clean_total = is_clean.then_some(total_rows);
+
+        let keep = preserve_view_state
+            && self.table_state.read(cx).delegate().model.for_validation()
+            && !is_clean;
+        if !keep {
+            self.logs.clear();
+            self.chrome.on_reset();
+            if !self.filter_input.read(cx).value().is_empty() {
+                self.filter_input
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+                self.filter_epoch = self.filter_epoch.wrapping_add(1);
+            }
+        }
+
+        let rows: Vec<ResultRow> = problems.iter().map(ResultRow::from_validation).collect();
+        self.syncing_table_selection = true;
+        self.table_state.update(cx, |table, cx| {
+            let columns_changed = table
+                .delegate_mut()
+                .model
+                .replace_validation_rows(rows, keep);
+            if !keep {
+                table.clear_selection(cx);
+            }
+            if columns_changed || !keep {
+                table.refresh(cx);
+            }
+            cx.notify();
+        });
+        self.syncing_table_selection = false;
+        self.sync_selection(cx);
+        cx.notify();
+    }
+
+    pub fn set_validation_failed(
+        &mut self,
+        status_text: impl Into<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.reset(true, cx);
+        self.table_state
+            .update(cx, |t, _| t.delegate_mut().model.set_filter_text(""));
+        if !self.filter_input.read(cx).value().is_empty() {
+            self.filter_input
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            self.filter_epoch = self.filter_epoch.wrapping_add(1);
+        }
+        self.status_text = status_text.into();
         cx.notify();
     }
 
@@ -1278,15 +1383,6 @@ impl ResultsPanel {
             }
         });
         self.counter_dirty = true;
-        self.schedule_flush(cx);
-    }
-
-    pub fn add_validation_row(&mut self, problem: ValidationProblem, cx: &mut Context<Self>) {
-        self.validation_clean_total = None;
-        let row = ResultRow::from_validation(&problem);
-        self.table_state.update(cx, |table, _| {
-            table.delegate_mut().model.enqueue(row);
-        });
         self.schedule_flush(cx);
     }
 
@@ -1398,6 +1494,10 @@ impl ResultsPanel {
     }
 
     fn schedule_filter_debounce(&mut self, query: String, cx: &mut Context<Self>) {
+        if self.table_state.read(cx).delegate().model.filter_text() == query {
+            self.filter_epoch = self.filter_epoch.wrapping_add(1);
+            return;
+        }
         self.filter_epoch = self.filter_epoch.wrapping_add(1);
         let epoch = self.filter_epoch;
         cx.spawn(async move |this, cx| {
@@ -2747,5 +2847,190 @@ mod tests {
         assert_eq!(model.visible_index_for_row(2), None);
         assert_eq!(chrome.reconcile_selection(&model), None);
         assert_eq!(chrome.selected_row_id, None);
+    }
+
+    fn make_validation_problem(
+        row: usize,
+        id: &str,
+        is_error: bool,
+        detail: &str,
+    ) -> ValidationProblem {
+        let msg = Msg::new(MessageCode::Passthrough).with_detail(detail);
+        ValidationProblem {
+            row_index: row,
+            identifier: id.to_string(),
+            errors: if is_error { vec![msg.clone()] } else { vec![] },
+            warnings: if is_error { vec![] } else { vec![msg] },
+        }
+    }
+
+    #[test]
+    fn replace_validation_rows_preserves_view_state_and_reconciles_selection() {
+        let mut model = ResultTableModel::new(Language::En);
+        assert!(model.replace_validation_rows(
+            vec![
+                ResultRow::from_validation(&make_validation_problem(2, "BN-02", false, "warn 2")),
+                ResultRow::from_validation(&make_validation_problem(5, "BN-05", true, "err 5")),
+                ResultRow::from_validation(&make_validation_problem(10, "BN-10", false, "warn 10")),
+            ],
+            false,
+        ));
+        assert!(model.for_validation());
+
+        model.set_filter_text("BN-");
+        model.set_status_filter(StatusFilterKey::ValWarning);
+        model.set_problems_only(true);
+        // Visible column index 1 corresponds to logical column 1 (Identifier), sorted descending: BN-10 (row 10), BN-02 (row 2)
+        model.set_sort(1, ColumnSort::Descending);
+        assert_eq!(model.visible_count(), 2);
+        assert_eq!(model.row_index_at_visible(0), Some(10));
+        assert_eq!(model.row_index_at_visible(1), Some(2));
+
+        let mut chrome = ResultsChromeState::new(false);
+        chrome.on_select_row(2);
+
+        // Re-validate in validation mode with preserve_view_state = true:
+        // row 2 remains (and moves to index 2 with new row 20), row 10 remains, view state is kept.
+        let columns_changed = model.replace_validation_rows(
+            vec![
+                ResultRow::from_validation(&make_validation_problem(
+                    2,
+                    "BN-02",
+                    false,
+                    "warn 2 fixed?",
+                )),
+                ResultRow::from_validation(&make_validation_problem(10, "BN-10", false, "warn 10")),
+                ResultRow::from_validation(&make_validation_problem(20, "BN-20", false, "warn 20")),
+                ResultRow::from_validation(&make_validation_problem(
+                    25,
+                    "OTHER",
+                    false,
+                    "filtered out",
+                )),
+                ResultRow::from_validation(&make_validation_problem(30, "BN-30", true, "err 30")),
+            ],
+            true,
+        );
+        assert!(!columns_changed);
+        assert_eq!(model.filter_text(), "BN-");
+        assert_eq!(model.status_filter(), StatusFilterKey::ValWarning);
+        assert!(model.problems_only());
+        assert_eq!(model.sort_logical_col, 1);
+        assert_eq!(model.sort_order, ColumnSort::Descending);
+        // Descending by Identifier among matching rows (BN-20, BN-10, BN-02):
+        let visible_rows: Vec<usize> = (0..model.visible_count())
+            .filter_map(|ix| model.row_index_at_visible(ix))
+            .collect();
+        assert_eq!(visible_rows, vec![20, 10, 2]);
+        assert_eq!(chrome.reconcile_selection(&model), Some(2));
+        assert_eq!(chrome.selected_row_id, Some(2));
+
+        // Next validation pass removes row 2 -> selection clears cleanly while view state stays
+        let columns_changed = model.replace_validation_rows(
+            vec![
+                ResultRow::from_validation(&make_validation_problem(10, "BN-10", false, "warn 10")),
+                ResultRow::from_validation(&make_validation_problem(20, "BN-20", false, "warn 20")),
+            ],
+            true,
+        );
+        assert!(!columns_changed);
+        assert_eq!(model.filter_text(), "BN-");
+        assert_eq!(model.status_filter(), StatusFilterKey::ValWarning);
+        assert!(model.problems_only());
+        assert_eq!(chrome.reconcile_selection(&model), None);
+        assert_eq!(chrome.selected_row_id, None);
+    }
+
+    #[test]
+    fn replace_validation_rows_clamps_invalid_filter_and_hidden_sort_when_preserving() {
+        let mut model = ResultTableModel::new(Language::Vi);
+        model.for_validation = true;
+        model.filter_text = "BN".to_string();
+        model.status_filter = StatusFilterKey::Run(RowStatus::Failed);
+        model.problems_only = true;
+        model.sort_logical_col = 3; // PatientId (hidden in validation mode)
+        model.sort_order = ColumnSort::Descending;
+
+        let columns_changed = model.replace_validation_rows(
+            vec![
+                ResultRow::from_validation(&make_validation_problem(8, "BN-08", true, "err 8")),
+                ResultRow::from_validation(&make_validation_problem(3, "BN-03", false, "warn 3")),
+            ],
+            true,
+        );
+        assert!(!columns_changed);
+        assert_eq!(model.filter_text(), "BN");
+        assert!(model.problems_only());
+        assert_eq!(model.status_filter(), StatusFilterKey::All);
+        assert_eq!(model.sort_logical_col, 0);
+        assert_eq!(model.sort_order, ColumnSort::Ascending);
+        assert_eq!(model.row_index_at_visible(0), Some(3));
+        assert_eq!(model.row_index_at_visible(1), Some(8));
+    }
+
+    #[test]
+    fn replace_validation_rows_resets_view_state_on_false_or_run_to_validation_transition() {
+        let mut model = ResultTableModel::new(Language::En);
+        assert!(model.replace_validation_rows(
+            vec![
+                ResultRow::from_validation(&make_validation_problem(4, "BN-04", true, "err 4")),
+                ResultRow::from_validation(&make_validation_problem(2, "BN-02", false, "warn 2")),
+            ],
+            false,
+        ));
+        model.set_filter_text("BN-04");
+        model.set_status_filter(StatusFilterKey::ValInvalid);
+        model.set_problems_only(true);
+        model.set_sort(1, ColumnSort::Descending);
+
+        // preserve_view_state = false resets filters/sort and returns columns_changed = false
+        let columns_changed = model.replace_validation_rows(
+            vec![
+                ResultRow::from_validation(&make_validation_problem(4, "BN-04", true, "err 4")),
+                ResultRow::from_validation(&make_validation_problem(2, "BN-02", false, "warn 2")),
+            ],
+            false,
+        );
+        assert!(!columns_changed);
+        assert_eq!(model.filter_text(), "");
+        assert_eq!(model.status_filter(), StatusFilterKey::All);
+        assert!(!model.problems_only());
+        assert!(model.is_default_sort());
+        assert_eq!(model.row_index_at_visible(0), Some(2));
+        assert_eq!(model.row_index_at_visible(1), Some(4));
+
+        // Run-to-validation transition resets filters/sort even when preserve_view_state = true
+        // and returns columns_changed = true.
+        model.reset(false);
+        assert!(!model.for_validation());
+        assert_eq!(model.visible_column_ids(), &[0, 1, 2, 3, 4, 5]);
+        model.enqueue(ResultRow::from_outcome(&make_outcome(
+            9,
+            "BN-09",
+            RowStatus::Failed,
+            "failed 9",
+        )));
+        model.flush_pending();
+        model.set_filter_text("BN-09");
+        model.set_status_filter(StatusFilterKey::Run(RowStatus::Failed));
+        model.set_problems_only(true);
+        model.set_sort(3, ColumnSort::Descending);
+
+        let columns_changed = model.replace_validation_rows(
+            vec![
+                ResultRow::from_validation(&make_validation_problem(5, "BN-05", true, "err 5")),
+                ResultRow::from_validation(&make_validation_problem(1, "BN-01", false, "warn 1")),
+            ],
+            true,
+        );
+        assert!(columns_changed);
+        assert!(model.for_validation());
+        assert_eq!(model.visible_column_ids(), &[0, 1, 2, 5]);
+        assert_eq!(model.filter_text(), "");
+        assert_eq!(model.status_filter(), StatusFilterKey::All);
+        assert!(!model.problems_only());
+        assert!(model.is_default_sort());
+        assert_eq!(model.row_index_at_visible(0), Some(1));
+        assert_eq!(model.row_index_at_visible(1), Some(5));
     }
 }

@@ -179,6 +179,26 @@ pub fn format_autofill_matched_value(lang: Language, summary: &AutofillSummary) 
     }
 }
 
+/// Format the results panel validation status line with a `HH:MM:SS` timestamp.
+pub fn format_validation_status(
+    lang: Language,
+    total_rows: usize,
+    is_clean: bool,
+    timestamp: &str,
+) -> String {
+    if is_clean {
+        format!(
+            "{} · {timestamp}",
+            tr(lang, TextKey::MsgNoIssues).trim_end_matches('.')
+        )
+    } else {
+        match lang {
+            Language::Vi => format!("Kiểm tra xong ({total_rows} hàng) · {timestamp}"),
+            Language::En => format!("Validation finished ({total_rows} rows) · {timestamp}"),
+        }
+    }
+}
+
 /// Clinical batch workflow workspace rendered as Linear's flat edge-to-edge hairline bands:
 /// module header + file tools, mode/config pill tabs + safety stepper, inline workbook drop strip,
 /// safety switch + focal CTA, and edge-to-edge results panel with right row inspector (or per-module Config panel).
@@ -193,6 +213,7 @@ pub struct BatchWorkspaceView {
     delay_input: Entity<InputState>,
     limit_input: Entity<InputState>,
     mapping_default_facility: Option<String>,
+    mapping_changed_in_config: bool,
     notice: Option<(ErrorBannerKind, String)>,
     autofill_summary: Option<AutofillSummary>,
     advanced_open: bool,
@@ -270,18 +291,12 @@ impl BatchWorkspaceView {
             window,
             |this, _, ev: &ModuleConfigEvent, window, cx| match ev {
                 ModuleConfigEvent::MappingUpdated => {
+                    this.mapping_changed_in_config = true;
                     this.refresh_facility_from_mapping(cx);
                 }
                 ModuleConfigEvent::DiscardConfirmed(pending) => match pending {
                     PendingConfigDiscard::Mode(target) => {
-                        this.active_tab = WorkspaceTab::Mode(*target);
-                        this.batch.update(cx, |b, cx| b.set_batch_mode(*target, cx));
-                        this.autofill_summary = None;
-                        this.workflow_banner_dismissed = false;
-                        if this.has_file(cx) {
-                            this.start_validate(cx);
-                        }
-                        cx.notify();
+                        this.switch_to_mode(*target, cx);
                     }
                     PendingConfigDiscard::Nav(target) => {
                         this.config_panel
@@ -299,98 +314,105 @@ impl BatchWorkspaceView {
             .mapping_service
             .extract_default_facility(active_module.as_ref(), None);
 
-        let sub_batch = cx.subscribe(&batch, |this, _, ev: &BatchJobEvent, cx| match ev {
-            BatchJobEvent::InputChanged => {
-                this.autofill_summary = None;
-                cx.notify();
-            }
-            BatchJobEvent::Validated(report) => {
-                this.workflow_banner_dismissed = false;
-                this.handle_validation_finished(report, cx);
-            }
-            BatchJobEvent::ValidationFailed(msg) => {
-                this.results_panel.update(cx, |p, cx| {
-                    p.flush_now(cx);
-                    p.set_status(tr(this.lang, TextKey::LblError), cx);
-                });
-                this.set_notice(
-                    ErrorBannerKind::Error,
-                    format!("{}: {msg}", tr(this.lang, TextKey::DlgValidation)),
-                    cx,
-                );
-            }
-            BatchJobEvent::Autofilled(summary) => {
-                this.autofill_summary = Some(summary.clone());
-                this.notice = None;
-                this.workflow_banner_dismissed = false;
-                cx.notify();
-            }
-            BatchJobEvent::AutofillFailed(msg) => {
-                this.set_notice(ErrorBannerKind::Error, msg.clone(), cx);
-            }
-            BatchJobEvent::Progress { done, total } => {
-                this.results_panel.update(cx, |p, cx| {
-                    p.set_progress(*done, *total, cx);
-                });
-            }
-            BatchJobEvent::RowsBatch(rows) => {
-                let cloned = rows.clone();
-                this.results_panel.update(cx, |p, cx| {
-                    p.add_rows(cloned, cx);
-                });
-            }
-            BatchJobEvent::LogsBatch(logs) => {
-                let lang = this.lang;
-                let mut warn_text = None;
-                let mut has_warning = false;
-                let rendered: Vec<String> = logs
-                    .iter()
-                    .map(|ev| {
-                        let line = render_log(ev, lang);
-                        if ev.level == LogLevel::Warning {
-                            has_warning = true;
-                        }
-                        if matches!(
-                            ev.code,
-                            Some(MessageCode::LogTokenShort | MessageCode::LogDrift)
-                        ) {
-                            has_warning = true;
-                            warn_text = Some(line.clone());
-                        }
-                        line
-                    })
-                    .collect();
-                this.results_panel.update(cx, |p, cx| {
-                    for line in &rendered {
-                        p.append_log(line, cx);
-                    }
-                    if has_warning {
-                        p.mark_log_warning(cx);
-                    }
-                });
-                if let Some(w) = warn_text {
-                    this.set_notice(ErrorBannerKind::Warning, w, cx);
+        let sub_batch = cx.subscribe_in(
+            &batch,
+            window,
+            |this, _, ev: &BatchJobEvent, window, cx| match ev {
+                BatchJobEvent::InputChanged => {
+                    this.autofill_summary = None;
+                    cx.notify();
                 }
-            }
-            BatchJobEvent::Finished(outcome) => {
-                this.workflow_banner_dismissed = false;
-                this.handle_run_finished(outcome, cx);
-                cx.emit(BatchWorkspaceEvent::RunCompleted);
-            }
-            BatchJobEvent::RunFailed(msg) => {
-                this.workflow_banner_dismissed = false;
-                this.results_panel.update(cx, |p, cx| {
-                    p.flush_now(cx);
-                    p.set_status(tr(this.lang, TextKey::LblError), cx);
-                    p.mark_log_warning(cx);
-                });
-                this.set_notice(
-                    ErrorBannerKind::Error,
-                    format!("{}: {msg}", tr(this.lang, TextKey::DlgRunFailed)),
-                    cx,
-                );
-            }
-        });
+                BatchJobEvent::Validated {
+                    report,
+                    preserve_view_state,
+                } => {
+                    this.notice = None;
+                    this.workflow_banner_dismissed = false;
+                    this.handle_validation_finished(report, *preserve_view_state, window, cx);
+                }
+                BatchJobEvent::ValidationFailed(msg) => {
+                    this.results_panel.update(cx, |p, cx| {
+                        p.set_validation_failed(tr(this.lang, TextKey::LblError), window, cx)
+                    });
+                    this.set_notice(
+                        ErrorBannerKind::Error,
+                        format!("{}: {msg}", tr(this.lang, TextKey::DlgValidation)),
+                        cx,
+                    );
+                }
+                BatchJobEvent::Autofilled(summary) => {
+                    this.autofill_summary = Some(summary.clone());
+                    this.notice = None;
+                    this.workflow_banner_dismissed = false;
+                    cx.notify();
+                }
+                BatchJobEvent::AutofillFailed(msg) => {
+                    this.set_notice(ErrorBannerKind::Error, msg.clone(), cx);
+                }
+                BatchJobEvent::Progress { done, total } => {
+                    this.results_panel.update(cx, |p, cx| {
+                        p.set_progress(*done, *total, cx);
+                    });
+                }
+                BatchJobEvent::RowsBatch(rows) => {
+                    let cloned = rows.clone();
+                    this.results_panel.update(cx, |p, cx| {
+                        p.add_rows(cloned, cx);
+                    });
+                }
+                BatchJobEvent::LogsBatch(logs) => {
+                    let lang = this.lang;
+                    let mut warn_text = None;
+                    let mut has_warning = false;
+                    let rendered: Vec<String> = logs
+                        .iter()
+                        .map(|ev| {
+                            let line = render_log(ev, lang);
+                            if ev.level == LogLevel::Warning {
+                                has_warning = true;
+                            }
+                            if matches!(
+                                ev.code,
+                                Some(MessageCode::LogTokenShort | MessageCode::LogDrift)
+                            ) {
+                                has_warning = true;
+                                warn_text = Some(line.clone());
+                            }
+                            line
+                        })
+                        .collect();
+                    this.results_panel.update(cx, |p, cx| {
+                        for line in &rendered {
+                            p.append_log(line, cx);
+                        }
+                        if has_warning {
+                            p.mark_log_warning(cx);
+                        }
+                    });
+                    if let Some(w) = warn_text {
+                        this.set_notice(ErrorBannerKind::Warning, w, cx);
+                    }
+                }
+                BatchJobEvent::Finished(outcome) => {
+                    this.workflow_banner_dismissed = false;
+                    this.handle_run_finished(outcome, cx);
+                    cx.emit(BatchWorkspaceEvent::RunCompleted);
+                }
+                BatchJobEvent::RunFailed(msg) => {
+                    this.workflow_banner_dismissed = false;
+                    this.results_panel.update(cx, |p, cx| {
+                        p.flush_now(cx);
+                        p.set_status(tr(this.lang, TextKey::LblError), cx);
+                        p.mark_log_warning(cx);
+                    });
+                    this.set_notice(
+                        ErrorBannerKind::Error,
+                        format!("{}: {msg}", tr(this.lang, TextKey::DlgRunFailed)),
+                        cx,
+                    );
+                }
+            },
+        );
 
         let obs_batch = cx.observe(&batch, |_, _, cx| cx.notify());
         let obs_session = cx.observe(&session, |_, _, cx| cx.notify());
@@ -423,6 +445,7 @@ impl BatchWorkspaceView {
             delay_input,
             limit_input,
             mapping_default_facility,
+            mapping_changed_in_config: false,
             notice: None,
             autofill_summary: None,
             advanced_open: false,
@@ -764,17 +787,34 @@ impl BatchWorkspaceView {
         .detach();
     }
 
+    fn switch_to_mode(&mut self, target: BatchMode, cx: &mut Context<Self>) {
+        if self.active_tab == WorkspaceTab::Mode(target) {
+            return;
+        }
+        let mode_changed = self.batch.read(cx).batch_mode() != target;
+        let should_validate = mode_changed || self.mapping_changed_in_config;
+        self.active_tab = WorkspaceTab::Mode(target);
+        if mode_changed {
+            self.batch.update(cx, |b, cx| b.set_batch_mode(target, cx));
+            self.autofill_summary = None;
+            self.workflow_banner_dismissed = false;
+        }
+        if should_validate && self.has_file(cx) {
+            self.start_validate(cx);
+        }
+        cx.notify();
+    }
+
     pub fn start_validate(&mut self, cx: &mut Context<Self>) {
         if self.is_busy(cx) || !self.has_file(cx) || self.active_tab == WorkspaceTab::Config {
             return;
         }
-        self.notice = None;
-        self.results_panel.update(cx, |p, cx| p.reset(true, cx));
+        self.mapping_changed_in_config = false;
         self.batch.update(cx, |b, cx| b.validate_current(cx));
     }
 
     fn run_autofill(&mut self, cx: &mut Context<Self>) {
-        if self.is_busy(cx) || !self.has_file(cx) {
+        if self.is_busy(cx) || self.batch.read(cx).is_validating() || !self.has_file(cx) {
             return;
         }
         self.notice = None;
@@ -783,7 +823,7 @@ impl BatchWorkspaceView {
     }
 
     fn run_autofill_online(&mut self, cx: &mut Context<Self>) {
-        if self.is_busy(cx) || !self.has_file(cx) {
+        if self.is_busy(cx) || self.batch.read(cx).is_validating() || !self.has_file(cx) {
             return;
         }
         let (token, profile) = {
@@ -807,66 +847,64 @@ impl BatchWorkspaceView {
         });
     }
 
-    fn handle_validation_finished(&mut self, report: &ValidationReport, cx: &mut Context<Self>) {
+    fn handle_validation_finished(
+        &mut self,
+        report: &ValidationReport,
+        preserve_view_state: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let lang = self.lang;
+        let mut problems = Vec::new();
+        for w in &report.header_warnings {
+            problems.push(ValidationProblem {
+                row_index: 1,
+                identifier: String::new(),
+                errors: vec![],
+                warnings: vec![w.clone()],
+            });
+        }
+        for row in &report.rows {
+            if !row.ok() || !row.warnings.is_empty() {
+                problems.push(ValidationProblem {
+                    row_index: row.row_index,
+                    identifier: row.identifier().unwrap_or_default(),
+                    errors: row.errors.clone(),
+                    warnings: row.warnings.clone(),
+                });
+            }
+        }
+        let is_clean = report.invalid_rows == 0
+            && report.warning_count == 0
+            && report.header_warnings.is_empty();
+        let timestamp = chrono::Local::now().format("%H:%M:%S").to_string();
+        let status_text = format_validation_status(lang, report.total_rows, is_clean, &timestamp);
+        let counters = vec![
+            CounterBadge {
+                label_key: TextKey::CounterValid,
+                count: report.valid_rows,
+                tone: SemanticTone::Success,
+            },
+            CounterBadge {
+                label_key: TextKey::CounterWarns,
+                count: report.warning_count,
+                tone: SemanticTone::Warning,
+            },
+            CounterBadge {
+                label_key: TextKey::CounterInvalid,
+                count: report.invalid_rows,
+                tone: SemanticTone::Danger,
+            },
+        ];
         self.results_panel.update(cx, |p, cx| {
-            p.set_progress(report.total_rows, report.total_rows, cx);
-            for w in &report.header_warnings {
-                p.add_validation_row(
-                    ValidationProblem {
-                        row_index: 1,
-                        identifier: String::new(),
-                        errors: vec![],
-                        warnings: vec![w.clone()],
-                    },
-                    cx,
-                );
-            }
-            for row in &report.rows {
-                if !row.ok() || !row.warnings.is_empty() {
-                    p.add_validation_row(
-                        ValidationProblem {
-                            row_index: row.row_index,
-                            identifier: row.identifier().unwrap_or_default(),
-                            errors: row.errors.clone(),
-                            warnings: row.warnings.clone(),
-                        },
-                        cx,
-                    );
-                }
-            }
-            p.flush_now(cx);
-            if report.invalid_rows == 0
-                && report.warning_count == 0
-                && report.header_warnings.is_empty()
-            {
-                p.set_status(tr(lang, TextKey::MsgNoIssues), cx);
-                p.set_validation_clean(report.total_rows, cx);
-            } else {
-                let st = match lang {
-                    Language::Vi => format!("Kiểm tra xong ({} hàng).", report.total_rows),
-                    Language::En => format!("Validation finished ({} rows).", report.total_rows),
-                };
-                p.set_status(st, cx);
-            }
-            p.set_counters(
-                vec![
-                    CounterBadge {
-                        label_key: TextKey::CounterValid,
-                        count: report.valid_rows,
-                        tone: SemanticTone::Success,
-                    },
-                    CounterBadge {
-                        label_key: TextKey::CounterWarns,
-                        count: report.warning_count,
-                        tone: SemanticTone::Warning,
-                    },
-                    CounterBadge {
-                        label_key: TextKey::CounterInvalid,
-                        count: report.invalid_rows,
-                        tone: SemanticTone::Danger,
-                    },
-                ],
+            p.replace_validation_results(
+                problems,
+                report.total_rows,
+                is_clean,
+                status_text,
+                counters,
+                preserve_view_state,
+                window,
                 cx,
             );
         });
@@ -875,7 +913,7 @@ impl BatchWorkspaceView {
 
     pub fn request_start_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.active_tab == WorkspaceTab::Config
-            || self.start_readiness(cx) != StartBlockReason::Ready
+            || self.actual_start_readiness(cx) != StartBlockReason::Ready
         {
             return;
         }
@@ -1118,10 +1156,10 @@ impl BatchWorkspaceView {
         )
     }
 
-    fn start_readiness(&self, cx: &App) -> StartBlockReason {
+    fn start_readiness_with_busy(&self, busy: bool, cx: &App) -> StartBlockReason {
         let b = self.batch.read(cx);
         evaluate_start_readiness(
-            b.is_busy(),
+            busy,
             self.has_valid_token(cx),
             b.input_path().is_some(),
             b.batch_mode(),
@@ -1129,14 +1167,24 @@ impl BatchWorkspaceView {
         )
     }
 
-    fn start_tooltip(&self, cx: &App) -> &'static str {
-        match self.start_readiness(cx) {
-            StartBlockReason::Ready => tr(self.lang, TextKey::TipStartReady),
-            StartBlockReason::Busy => tr(self.lang, TextKey::TipStartBusy),
-            StartBlockReason::NeedBoth => tr(self.lang, TextKey::TipStartNeedBoth),
-            StartBlockReason::NeedLogin => tr(self.lang, TextKey::TipStartNeedLogin),
-            StartBlockReason::NeedFile => tr(self.lang, TextKey::TipStartNeedFile),
-            StartBlockReason::NeedFacility => tr(self.lang, TextKey::TipStartNeedFacility),
+    fn actual_start_readiness(&self, cx: &App) -> StartBlockReason {
+        let b = self.batch.read(cx);
+        self.start_readiness_with_busy(b.is_busy() || b.is_validating(), cx)
+    }
+
+    fn visual_start_readiness(&self, cx: &App) -> StartBlockReason {
+        let b = self.batch.read(cx);
+        self.start_readiness_with_busy(b.is_busy() || b.is_validation_indicator_visible(), cx)
+    }
+
+    fn start_tooltip_for(lang: Language, reason: StartBlockReason) -> &'static str {
+        match reason {
+            StartBlockReason::Ready => tr(lang, TextKey::TipStartReady),
+            StartBlockReason::Busy => tr(lang, TextKey::TipStartBusy),
+            StartBlockReason::NeedBoth => tr(lang, TextKey::TipStartNeedBoth),
+            StartBlockReason::NeedLogin => tr(lang, TextKey::TipStartNeedLogin),
+            StartBlockReason::NeedFile => tr(lang, TextKey::TipStartNeedFile),
+            StartBlockReason::NeedFacility => tr(lang, TextKey::TipStartNeedFacility),
         }
     }
 
@@ -1235,7 +1283,7 @@ impl BatchWorkspaceView {
         let caps = b.active_module().capabilities();
         let logged_in = self.has_valid_token(cx);
         let has_file = b.input_path().is_some();
-        let validated = b.is_validated();
+        let validated = b.display_validated();
         let dry_run = b.dry_run();
         let show_stepper = matches!(active_tab, WorkspaceTab::Mode(_));
 
@@ -1245,19 +1293,15 @@ impl BatchWorkspaceView {
                 let is_active = matches!(active_tab, WorkspaceTab::Mode(m) if m == target);
                 PillTabItem::new(id, tr(lang, label_key), is_active, move |_, cx| {
                     let _ = ws.update(cx, |this, cx| {
+                        if this.active_tab == WorkspaceTab::Mode(target) {
+                            return;
+                        }
                         if this.active_tab == WorkspaceTab::Config && this.is_config_dirty(cx) {
                             this.config_panel.update(cx, |c, cx| {
                                 c.prompt_discard_for(PendingConfigDiscard::Mode(target), cx);
                             });
                         } else {
-                            this.active_tab = WorkspaceTab::Mode(target);
-                            this.batch.update(cx, |b, cx| b.set_batch_mode(target, cx));
-                            this.autofill_summary = None;
-                            this.workflow_banner_dismissed = false;
-                            if this.has_file(cx) {
-                                this.start_validate(cx);
-                            }
-                            cx.notify();
+                            this.switch_to_mode(target, cx);
                         }
                     });
                 })
@@ -1507,12 +1551,12 @@ impl BatchWorkspaceView {
         let lang = self.lang;
         let b = self.batch.read(cx);
         let busy = b.is_busy();
-        let validating = b.is_validating();
+        let show_validating = b.is_validation_indicator_visible();
         let mode = b.batch_mode();
         let caps = b.active_module().capabilities();
         let input_path = b.input_path().cloned();
         let has_file = input_path.is_some();
-        let validated = b.is_validated();
+        let validated = b.display_validated();
 
         let (file_label, parent_label) = match input_path.as_ref() {
             Some(path) => {
@@ -1586,7 +1630,7 @@ impl BatchWorkspaceView {
         let show_autofill =
             caps.supports_autofill && matches!(mode, BatchMode::Update | BatchMode::Delete);
 
-        let validate_disabled = !has_file || busy;
+        let validate_disabled = !has_file || busy || show_validating;
         let validate_icon = if validated {
             IconName::CircleCheck
         } else {
@@ -1599,7 +1643,7 @@ impl BatchWorkspaceView {
             .small()
             .icon(validate_icon)
             .label(tr(lang, TextKey::BtnRevalidate))
-            .loading(validating)
+            .loading(show_validating)
             .tooltip_with_action(
                 tr(lang, TextKey::TipValidate),
                 &ValidateFile,
@@ -1659,7 +1703,7 @@ impl BatchWorkspaceView {
                                 .icon(IconName::WandSparkles)
                                 .label(tr(lang, TextKey::BtnAutofillRecordId))
                                 .tooltip(tr(lang, TextKey::TipAutofillRecordId))
-                                .disabled(!has_file || busy)
+                                .disabled(!has_file || busy || show_validating)
                                 .on_click(cx.listener(|this, _, _window, cx| {
                                     this.run_autofill(cx);
                                 })),
@@ -1677,8 +1721,10 @@ impl BatchWorkspaceView {
     ) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let lang = self.lang;
-        let busy = self.batch.read(cx).is_busy();
-        let can_lookup_online = summary.unmatched > 0 && self.has_valid_token(cx) && !busy;
+        let b = self.batch.read(cx);
+        let busy = b.is_busy();
+        let show_validating = b.is_validation_indicator_visible();
+        let can_lookup_online = summary.unmatched > 0 && self.has_valid_token(cx);
         let heading_key = if summary.matched_online > 0 {
             TextKey::MsgAutofillOnlineSummary
         } else {
@@ -1728,6 +1774,7 @@ impl BatchWorkspaceView {
                                         .icon(IconName::Globe)
                                         .label(tr(lang, TextKey::BtnAutofillOnline))
                                         .tooltip(tr(lang, TextKey::TipAutofillOnline))
+                                        .disabled(busy || show_validating)
                                         .on_click(cx.listener(|this, _, _window, cx| {
                                             this.run_autofill_online(cx);
                                         })),
@@ -1796,6 +1843,7 @@ impl BatchWorkspaceView {
         let lang = self.lang;
         let b = self.batch.read(cx);
         let busy = b.is_busy();
+        let can_cancel = b.can_cancel();
         let mode = b.batch_mode();
         let dry_run = b.dry_run();
         let retry_pending = b.retry_pending();
@@ -1804,10 +1852,10 @@ impl BatchWorkspaceView {
         let limit = self.parsed_limit(cx) as usize;
         let delay_secs = self.parsed_delay(cx);
         let adv_label = format_advanced_options_label(lang, limit, delay_secs);
-        let start_label = format_start_cta_label(lang, dry_run, mode, b.last_validation(), limit);
-        let readiness = self.start_readiness(cx);
-        let start_enabled = readiness == StartBlockReason::Ready;
-        let start_tooltip = self.start_tooltip(cx);
+        let start_label =
+            format_start_cta_label(lang, dry_run, mode, b.display_validation(), limit);
+        let visual_readiness = self.visual_start_readiness(cx);
+        let start_tooltip = Self::start_tooltip_for(lang, visual_readiness);
 
         let ws_dry = cx.entity().downgrade();
         let ws_live = cx.entity().downgrade();
@@ -1904,7 +1952,7 @@ impl BatchWorkspaceView {
                             .when(!dry_run, |b| b.danger().icon(IconName::TriangleAlert))
                             .label(start_label)
                             .tooltip_with_action(start_tooltip, &StartRun, Some("HsskWorkspace"))
-                            .disabled(!start_enabled)
+                            .disabled(visual_readiness != StartBlockReason::Ready)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.request_start_run(window, cx);
                             })),
@@ -1921,7 +1969,7 @@ impl BatchWorkspaceView {
                                 &StopRun,
                                 Some("HsskWorkspace"),
                             )
-                            .disabled(!busy)
+                            .disabled(!can_cancel)
                             .on_click(cx.listener(|this, _, _window, cx| {
                                 this.stop_active_job(cx);
                             })),
@@ -2270,7 +2318,7 @@ impl BatchWorkspaceView {
         }
 
         // 6) Post-validation banner
-        if let Some(val) = b.last_validation() {
+        if let Some(val) = b.display_validation() {
             let ws_dismiss = ws.clone();
             if val.invalid_rows > 0 {
                 let msg = match lang {
@@ -2617,6 +2665,26 @@ mod tests {
         assert_eq!(
             format_autofill_matched_value(Language::En, &mixed),
             "8 (6 offline · 2 online)"
+        );
+    }
+
+    #[test]
+    fn format_validation_status_formats_clean_and_issues_with_timestamp() {
+        assert_eq!(
+            format_validation_status(Language::Vi, 42, true, "10:15:30"),
+            "Không có lỗi · 10:15:30"
+        );
+        assert_eq!(
+            format_validation_status(Language::En, 42, true, "10:15:30"),
+            "No issues found · 10:15:30"
+        );
+        assert_eq!(
+            format_validation_status(Language::Vi, 42, false, "10:15:30"),
+            "Kiểm tra xong (42 hàng) · 10:15:30"
+        );
+        assert_eq!(
+            format_validation_status(Language::En, 42, false, "10:15:30"),
+            "Validation finished (42 rows) · 10:15:30"
         );
     }
 }
