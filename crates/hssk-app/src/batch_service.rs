@@ -154,17 +154,20 @@ impl BatchService {
             None => SessionService::new(run_settings.clone()).load_valid_token()?,
         };
         let token_exp_unix = req.token_exp_unix.or_else(|| decode_exp(token.as_str()));
+        let profile = req.profile.clone().or_else(|| load_profile(&run_settings));
 
         let mut client = ApiClient::new(
             token.as_str(),
             run_settings.clone(),
             req.cancel.clone(),
             Some(callbacks.on_log.clone()),
-        )?;
+        )?
+        .with_profile(profile.as_ref());
 
         let prepared_req = BatchRunRequest {
             token: Some(token),
             token_exp_unix,
+            profile,
             ..req
         };
         self.run_batch_internal(prepared_req, run_settings, &mut client, callbacks)

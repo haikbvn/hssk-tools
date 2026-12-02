@@ -8,7 +8,8 @@ use zeroize::Zeroizing;
 use hssk_jobs::operation::BatchMode;
 use hssk_platform::auth::{
     AuthClient, AuthSession, Credentials, OsKeyringStore, OtpCode, ProfileData, ProfileOutcome,
-    SecretStore, SigninChallenge, TokenData, TokenStore, clear_profile, load_profile,
+    SecretStore, SigninChallenge, SigninOutcome, TokenData, TokenStore, clear_profile,
+    load_profile,
 };
 use hssk_platform::config::Settings;
 use hssk_platform::errors::{AuthError, HsskError};
@@ -184,6 +185,22 @@ impl SessionService {
     pub async fn initiate_signin(&self, creds: &Credentials) -> Result<SigninChallenge, AuthError> {
         let client = AuthClient::new(self.settings.clone())?;
         client.initiate_signin(creds).await
+    }
+
+    /// Step 1 of login: submit username + password via `signin_v2`, returning either an OTP
+    /// challenge (`code == 200`) or an immediately issued token (`code == 202`).
+    pub async fn initiate_signin_outcome(
+        &self,
+        creds: &Credentials,
+    ) -> Result<SigninOutcome, AuthError> {
+        let client = AuthClient::new(self.settings.clone())?;
+        client.initiate_signin_outcome(creds).await
+    }
+
+    /// Request OTP re-delivery via `POST /api/v1/resource/authentication/send-otp`.
+    pub async fn resend_otp(&self, creds: &Credentials) -> Result<(), AuthError> {
+        let client = AuthClient::new(self.settings.clone())?;
+        client.resend_otp(creds).await
     }
 
     /// Step 2a of login: verify OTP via `check-otp` without persisting yet.

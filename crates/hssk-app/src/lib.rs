@@ -13,7 +13,9 @@ pub mod session;
 pub mod validation_service;
 
 // ── Re-exported application services ─────────────────────────────────────────
-pub use autofill_service::{AutofillService, AutofillSummary, default_autofilled_output_path};
+pub use autofill_service::{
+    AutofillService, AutofillSummary, MEDICAL_RECORDS_GET_ALL_PATH, default_autofilled_output_path,
+};
 pub use batch_service::{BatchRunRequest, BatchService};
 pub use export_preset_service::ExportPresetService;
 pub use history_service::{HistoryService, RunArtifacts, RunHistoryEntry};
@@ -24,6 +26,9 @@ pub use session::{
     extract_mapping_default_facility_from_config, has_resolved_facility_id, resolve_facility_id,
 };
 pub use validation_service::{ValidationReport, ValidationService};
+
+// ── Re-exported auth contracts (`hssk-platform`) ─────────────────────────────
+pub use hssk_platform::auth::SigninOutcome;
 
 // ── Re-exported job contracts (`hssk-jobs`) ──────────────────────────────────
 pub use hssk_jobs::export_runner::{

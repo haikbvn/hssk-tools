@@ -1,9 +1,10 @@
-//! Offline `Mã hồ sơ` (`medicalRecordId`) autofill for Update/Delete Excel workbooks.
+//! `Mã hồ sơ` (`medicalRecordId`) autofill for Update/Delete Excel workbooks.
 //!
-//! Matches workbook rows against `StateStore::lookup_record_id(module_id, dedup_key)`
-//! without making any network requests, fills ONLY blank `Mã hồ sơ` cells, and writes
-//! a separate `<stem>_autofilled.xlsx` (or explicit output path) without ever mutating
-//! the input workbook in place.
+//! Offline mode matches workbook rows against `StateStore::lookup_record_id(module_id, dedup_key)`
+//! without making any network requests. Online mode (`autofill_workbook_online` /
+//! `autofill_with_mapping_online`) runs the exact same local SQLite pass first and only queries
+//! the HSSK portal for rows that remain unmatched, filling ONLY blank `Mã hồ sơ` cells and
+//! writing a separate `<stem>_autofilled.xlsx` without ever mutating the input workbook in place.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -11,12 +12,20 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use calamine::{Data, Range, Reader, open_workbook_auto};
-use chrono::{Datelike, NaiveTime, Timelike};
+use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, NaiveTime, Timelike};
 use indexmap::IndexMap;
 use rust_xlsxwriter::{ExcelDateTime, Format, FormatAlign, Workbook, Worksheet};
+use serde_json::{Map, Value, json};
+use tokio_util::sync::CancellationToken;
+use zeroize::Zeroizing;
 
 use hssk_jobs::operation::BatchMode;
+use hssk_modules::medical_history::api::resolve_patient;
 use hssk_modules::traits::ClinicalModule;
+use hssk_platform::api::adapters::find_patient_list;
+use hssk_platform::api::client::ApiClient;
+use hssk_platform::api::transport::DynTransport;
+use hssk_platform::auth::ProfileData;
 use hssk_platform::errors::HsskError;
 use hssk_platform::storage::StateStore;
 use hssk_schema::excel::coerce::coerce_row;
@@ -26,12 +35,18 @@ use hssk_schema::mapping::{ColumnSpec, MappingConfig, filter_update_mapping};
 use hssk_schema::schema::TemplateSection;
 
 use crate::mapping_service::MappingProfileService;
+use crate::session::SessionService;
 
-/// Summary returned by [`AutofillService::autofill_workbook`].
+/// Portal endpoint queried during online `Mã hồ sơ` autofill to list a patient's records.
+pub const MEDICAL_RECORDS_GET_ALL_PATH: &str = "/api/v1/medical-record/medical-record/get-all";
+
+/// Summary returned by [`AutofillService`] offline and online autofill operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AutofillSummary {
     pub total_rows: usize,
     pub matched: usize,
+    pub matched_offline: usize,
+    pub matched_online: usize,
     pub already_filled: usize,
     pub unmatched: usize,
     pub output_path: PathBuf,
@@ -48,7 +63,19 @@ pub fn default_autofilled_output_path(input_path: &Path) -> PathBuf {
     parent.join(format!("{stem}_autofilled.xlsx"))
 }
 
-/// Offline `Mã hồ sơ` autofill service backed by [`StateStore`].
+struct OfflinePassState {
+    resolved_out: PathBuf,
+    target_sheet: String,
+    header_info: SheetHeaderInfo,
+    slim_mapping: MappingConfig,
+    raw_rows: Vec<RawRow>,
+    matched_offline: usize,
+    already_filled: usize,
+    fills_by_row: HashMap<usize, String>,
+    unmatched_rows: HashSet<usize>,
+}
+
+/// Offline & optional online `Mã hồ sơ` autofill service backed by [`StateStore`].
 #[derive(Clone)]
 pub struct AutofillService {
     store: Arc<dyn StateStore>,
@@ -67,7 +94,7 @@ impl AutofillService {
         &self.store
     }
 
-    /// Resolve `module`'s Update mapping (base + overlay) and enrich `input_path`.
+    /// Resolve `module`'s Update mapping (base + overlay) and enrich `input_path` offline.
     pub fn autofill_workbook(
         &self,
         module: &dyn ClinicalModule,
@@ -81,8 +108,8 @@ impl AutofillService {
         self.autofill_with_mapping(module, input_path, output_path, &mapping)
     }
 
-    /// Enrich `input_path` using an explicit [`MappingConfig`] (must define `medicalRecordId`),
-    /// writing the result to `output_path` or `<stem>_autofilled.xlsx`.
+    /// Enrich `input_path` offline using an explicit [`MappingConfig`] (must define
+    /// `medicalRecordId`), writing the result to `output_path` or `<stem>_autofilled.xlsx`.
     pub fn autofill_with_mapping(
         &self,
         module: &dyn ClinicalModule,
@@ -90,6 +117,183 @@ impl AutofillService {
         output_path: Option<&Path>,
         mapping: &MappingConfig,
     ) -> Result<AutofillSummary, HsskError> {
+        let state = self.run_offline_pass(module, input_path, output_path, mapping)?;
+
+        write_enriched_copy(
+            input_path,
+            &state.resolved_out,
+            &state.target_sheet,
+            &state.header_info,
+            &state.fills_by_row,
+            &state.unmatched_rows,
+        )?;
+
+        Ok(AutofillSummary {
+            total_rows: state.raw_rows.len(),
+            matched: state.matched_offline,
+            matched_offline: state.matched_offline,
+            matched_online: 0,
+            already_filled: state.already_filled,
+            unmatched: state.unmatched_rows.len(),
+            output_path: state.resolved_out,
+        })
+    }
+
+    /// Resolve `module`'s Update mapping (base + overlay), run the offline `hssk.db` pass first,
+    /// and query the HSSK portal via a throttled [`ApiClient`] for remaining unmatched rows.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn autofill_workbook_online(
+        &self,
+        module: &dyn ClinicalModule,
+        input_path: &Path,
+        output_path: Option<&Path>,
+        explicit_mapping: Option<&Path>,
+        token: Option<&str>,
+        profile: Option<&ProfileData>,
+        delay_override: Option<f64>,
+        cancel: CancellationToken,
+    ) -> Result<AutofillSummary, HsskError> {
+        let mut run_settings = self.mapping_service.settings().clone();
+        if let Some(delay) = delay_override {
+            if !delay.is_finite() || delay < 0.0 {
+                return Err(HsskError::Config(
+                    "--delay must be a non-negative finite number".to_string(),
+                ));
+            }
+            run_settings.request_delay = delay;
+        }
+
+        let mapping =
+            self.mapping_service
+                .load_for_mode(module, BatchMode::Update, explicit_mapping)?;
+
+        let session_svc = SessionService::new(run_settings.clone());
+        let resolved_token = match token {
+            Some(t) => Zeroizing::new(t.to_string()),
+            None => session_svc.load_valid_token()?,
+        };
+        let loaded_profile;
+        let resolved_profile = match profile {
+            Some(p) => Some(p),
+            None => {
+                loaded_profile = session_svc.load_cached_profile();
+                loaded_profile.as_ref()
+            }
+        };
+
+        let mut client = ApiClient::new(resolved_token.as_str(), run_settings, cancel, None)?
+            .with_profile(resolved_profile);
+
+        self.autofill_with_mapping_online(module, input_path, output_path, &mapping, &mut client)
+            .await
+    }
+
+    /// Run the offline `hssk.db` pass first and then query `transport` for remaining unmatched
+    /// rows using exact patient + `examinationDate` (or single-record) matching.
+    pub async fn autofill_with_mapping_online(
+        &self,
+        module: &dyn ClinicalModule,
+        input_path: &Path,
+        output_path: Option<&Path>,
+        mapping: &MappingConfig,
+        transport: DynTransport<'_>,
+    ) -> Result<AutofillSummary, HsskError> {
+        let mut state = self.run_offline_pass(module, input_path, output_path, mapping)?;
+        let mut matched_online = 0usize;
+
+        let date_col = state
+            .slim_mapping
+            .columns
+            .iter()
+            .find_map(|(col, spec)| (spec.target == "examinationDate").then(|| col.clone()));
+
+        for row in &state.raw_rows {
+            if !state.unmatched_rows.contains(&row.row_index) {
+                continue;
+            }
+            if transport.is_cancelled() {
+                return Err(HsskError::BatchCancelled);
+            }
+
+            let coerced = coerce_row(row, &state.slim_mapping, module.schema());
+            let ident = coerced.identifier().or_else(|| {
+                row.cell_str(&state.slim_mapping.identifier.column)
+                    .map(str::to_string)
+            });
+            let Some(ident_str) = ident.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+
+            let has_non_blank_date = date_col
+                .as_deref()
+                .is_some_and(|col| row.cell_str(col).is_some());
+            let row_exam_date = if has_non_blank_date {
+                let Some(norm) = coerced
+                    .values
+                    .get("examinationDate")
+                    .and_then(normalize_exam_date_value)
+                else {
+                    continue;
+                };
+                Some(norm)
+            } else {
+                None
+            };
+
+            let resolved =
+                match resolve_patient(transport, ident_str, &mapping.search, None, None).await {
+                    Ok(r) => r,
+                    Err(err) if is_abort_error(&err) => return Err(err),
+                    Err(_) => continue,
+                };
+
+            let resp = match transport
+                .post_json(
+                    MEDICAL_RECORDS_GET_ALL_PATH,
+                    &json!({ "patientId": resolved.patient_id, "page": 0, "size": 50 }),
+                )
+                .await
+            {
+                Ok(v) => v,
+                Err(err) if is_abort_error(&err) => return Err(err),
+                Err(_) => continue,
+            };
+
+            let records = find_patient_list(&resp, None);
+            if let Some(record_id) = match_online_record_id(&records, row_exam_date.as_deref()) {
+                matched_online += 1;
+                state.unmatched_rows.remove(&row.row_index);
+                state.fills_by_row.insert(row.row_index, record_id);
+            }
+        }
+
+        write_enriched_copy(
+            input_path,
+            &state.resolved_out,
+            &state.target_sheet,
+            &state.header_info,
+            &state.fills_by_row,
+            &state.unmatched_rows,
+        )?;
+
+        Ok(AutofillSummary {
+            total_rows: state.raw_rows.len(),
+            matched: state.matched_offline + matched_online,
+            matched_offline: state.matched_offline,
+            matched_online,
+            already_filled: state.already_filled,
+            unmatched: state.unmatched_rows.len(),
+            output_path: state.resolved_out,
+        })
+    }
+
+    fn run_offline_pass(
+        &self,
+        module: &dyn ClinicalModule,
+        input_path: &Path,
+        output_path: Option<&Path>,
+        mapping: &MappingConfig,
+    ) -> Result<OfflinePassState, HsskError> {
         if !input_path.exists() {
             return Err(HsskError::Config(format!(
                 "Excel file not found: {}",
@@ -132,9 +336,8 @@ impl AutofillService {
             raw_rows.retain(|row| row.row_index != hint_row_1based);
         }
 
-        let mut matched = 0usize;
+        let mut matched_offline = 0usize;
         let mut already_filled = 0usize;
-        let mut unmatched = 0usize;
         let mut fills_by_row: HashMap<usize, String> = HashMap::new();
         let mut unmatched_rows: HashSet<usize> = HashSet::new();
 
@@ -156,30 +359,131 @@ impl AutofillService {
             }
 
             if let Some(record_id) = found {
-                matched += 1;
+                matched_offline += 1;
                 fills_by_row.insert(row.row_index, record_id);
             } else {
-                unmatched += 1;
                 unmatched_rows.insert(row.row_index);
             }
         }
 
-        write_enriched_copy(
-            input_path,
-            &resolved_out,
-            &target_sheet,
-            &header_info,
-            &fills_by_row,
-            &unmatched_rows,
-        )?;
-
-        Ok(AutofillSummary {
-            total_rows: raw_rows.len(),
-            matched,
+        Ok(OfflinePassState {
+            resolved_out,
+            target_sheet,
+            header_info,
+            slim_mapping,
+            raw_rows,
+            matched_offline,
             already_filled,
-            unmatched,
-            output_path: resolved_out,
+            fills_by_row,
+            unmatched_rows,
         })
+    }
+}
+
+fn is_abort_error(err: &HsskError) -> bool {
+    matches!(
+        err,
+        HsskError::BatchCancelled | HsskError::AuthExpired(_) | HsskError::RateLimited(_)
+    )
+}
+
+struct ParsedOnlineRecord {
+    medical_record_id: Option<String>,
+    exam_date_ymd: Option<String>,
+}
+
+fn extract_non_null_record_id(record: &Map<String, Value>) -> Option<String> {
+    match record.get("medicalRecordId") {
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        }
+        Some(Value::Number(n)) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+fn normalize_exam_date_value(val: &Value) -> Option<String> {
+    let tz = FixedOffset::east_opt(7 * 3600)?;
+    match val {
+        Value::Number(n) => {
+            let ms = n.as_i64().or_else(|| {
+                n.as_f64()
+                    .filter(|f| {
+                        f.is_finite()
+                            && f.fract() == 0.0
+                            && *f >= (i64::MIN as f64)
+                            && *f <= (i64::MAX as f64)
+                    })
+                    .map(|f| f as i64)
+            })?;
+            let dt = DateTime::from_timestamp_millis(ms)?;
+            Some(dt.with_timezone(&tz).format("%Y-%m-%d").to_string())
+        }
+        Value::String(s) => normalize_exam_date_str(s),
+        _ => None,
+    }
+}
+
+fn normalize_exam_date_str(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let tz = FixedOffset::east_opt(7 * 3600)?;
+
+    if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
+        return Some(dt.with_timezone(&tz).format("%Y-%m-%d").to_string());
+    }
+    for fmt in [
+        "%Y-%m-%dT%H:%M:%S%.f%z",
+        "%Y-%m-%dT%H:%M:%S%z",
+        "%Y-%m-%d %H:%M:%S%.f%z",
+        "%Y-%m-%d %H:%M:%S%z",
+    ] {
+        if let Ok(dt) = DateTime::parse_from_str(s, fmt) {
+            return Some(dt.with_timezone(&tz).format("%Y-%m-%d").to_string());
+        }
+    }
+
+    let date_token = s.split(['T', ' ']).next().unwrap_or(s);
+    if let Ok(d) = NaiveDate::parse_from_str(date_token, "%Y-%m-%d") {
+        return Some(d.format("%Y-%m-%d").to_string());
+    }
+    if let Ok(d) = NaiveDate::parse_from_str(date_token, "%d/%m/%Y") {
+        return Some(d.format("%Y-%m-%d").to_string());
+    }
+
+    None
+}
+
+fn match_online_record_id(
+    raw_records: &[Map<String, Value>],
+    row_exam_date: Option<&str>,
+) -> Option<String> {
+    let parsed: Vec<ParsedOnlineRecord> = raw_records
+        .iter()
+        .map(|rec| ParsedOnlineRecord {
+            medical_record_id: extract_non_null_record_id(rec),
+            exam_date_ymd: rec
+                .get("examinationDate")
+                .and_then(normalize_exam_date_value),
+        })
+        .collect();
+
+    if let Some(target_ymd) = row_exam_date {
+        let matches: Vec<&ParsedOnlineRecord> = parsed
+            .iter()
+            .filter(|rec| rec.exam_date_ymd.as_deref() == Some(target_ymd))
+            .collect();
+        if matches.len() == 1 {
+            return matches[0].medical_record_id.clone();
+        }
+        None
+    } else if parsed.len() == 1 {
+        parsed[0].medical_record_id.clone()
+    } else {
+        None
     }
 }
 

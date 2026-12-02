@@ -11,13 +11,14 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use hssk_app::{
     AutofillService, BatchMode, BatchOperation, BatchRunRequest, BatchService, Callbacks,
     ClinicalModule, DEFAULT_MODULE_ID, ExecutionMode, ExportPresetService, FacilityReadiness,
-    FacilitySource, HistoryService, MappingConfig, MappingProfileService, MappingSource,
-    MedicalHistoryModule, ModuleCapabilities, ModuleRegistry, NavGroup, RecordSchema,
-    SessionService, TemplateMode, ValidationService, default_autofilled_output_path, make_template,
-    read_rows,
+    FacilitySource, HistoryService, MEDICAL_RECORDS_GET_ALL_PATH, MappingConfig,
+    MappingProfileService, MappingSource, MedicalHistoryModule, ModuleCapabilities, ModuleRegistry,
+    NavGroup, RecordSchema, SessionService, SigninOutcome, TemplateMode, ValidationService,
+    default_autofilled_output_path, make_template, read_rows,
 };
+use hssk_modules::medical_history::api::SEARCH_PATH;
 use hssk_platform::api::client::ApiClient;
-use hssk_platform::auth::{Credentials, InMemorySecretStore, OtpCode, ProfileOutcome};
+use hssk_platform::auth::{Credentials, InMemorySecretStore, OtpCode, ProfileData, ProfileOutcome};
 use hssk_platform::config::Settings;
 use hssk_platform::errors::{HsskError, MappingResolveError, StorageError};
 use hssk_platform::events::{Language, MessageCode, Msg};
@@ -341,6 +342,8 @@ fn autofill_service_matches_sqlite_preserves_existing_and_never_mutates_input() 
     let expected_out = default_autofilled_output_path(&input_path);
     assert_eq!(summary.total_rows, 4);
     assert_eq!(summary.matched, 1);
+    assert_eq!(summary.matched_offline, 1);
+    assert_eq!(summary.matched_online, 0);
     assert_eq!(summary.already_filled, 1);
     assert_eq!(summary.unmatched, 2);
     assert_eq!(summary.output_path, expected_out);
@@ -889,7 +892,7 @@ async fn batch_service_rejects_unsupported_update_and_delete_for_create_only_mod
 }
 
 #[tokio::test]
-async fn builtin_health_checkup_module_is_registered_create_only_and_rejects_update_delete() {
+async fn builtin_health_checkup_module_supports_create_delete_autofill_and_rejects_update() {
     let dir = tempdir().unwrap();
     let settings = Settings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
     let store = Arc::new(SqliteStore::open_in_memory().unwrap());
@@ -906,9 +909,9 @@ async fn builtin_health_checkup_module_is_registered_create_only_and_rejects_upd
     let caps = hc.capabilities();
     assert!(caps.supports_create);
     assert!(!caps.supports_update);
-    assert!(!caps.supports_delete);
+    assert!(caps.supports_delete);
     assert!(!caps.supports_export);
-    assert!(!caps.supports_autofill);
+    assert!(caps.supports_autofill);
 
     let service = BatchService::with_store(settings.clone(), reg, store).with_mapping_service(
         MappingProfileService::new(settings.clone()).with_workspace_config_dir(None),
@@ -927,6 +930,19 @@ async fn builtin_health_checkup_module_is_registered_create_only_and_rejects_upd
         .unwrap();
     assert!(create_tpl.is_file());
 
+    let delete_tpl = dir.path().join("health_checkup_delete.xlsx");
+    service
+        .generate_template(
+            "health-checkup",
+            TemplateMode::Delete,
+            &delete_tpl,
+            None,
+            false,
+            false,
+        )
+        .unwrap();
+    assert!(delete_tpl.is_file());
+
     let report = ValidationService::validate_with_profile(
         service.mapping_service(),
         &*hc,
@@ -943,42 +959,399 @@ async fn builtin_health_checkup_module_is_registered_create_only_and_rejects_upd
     assert_eq!(report.total_rows, 2);
     assert_eq!(report.warning_count, 0);
 
-    for mode in [TemplateMode::Update, TemplateMode::Delete] {
-        let out = dir.path().join(format!("hc_unsupported_{mode:?}.xlsx"));
-        let err = service
-            .generate_template("health-checkup", mode, &out, None, false, false)
-            .unwrap_err();
-        assert!(
-            matches!(err, HsskError::Config(ref msg) if msg.contains("health-checkup")),
-            "expected HsskError::Config for {mode:?}, got {err:?}"
-        );
-    }
+    let upd_out = dir.path().join("hc_unsupported_Update.xlsx");
+    let err = service
+        .generate_template(
+            "health-checkup",
+            TemplateMode::Update,
+            &upd_out,
+            None,
+            false,
+            false,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, HsskError::Config(ref msg) if msg.contains("health-checkup")),
+        "expected HsskError::Config for Update, got {err:?}"
+    );
 
     let mut client =
         ApiClient::new("test-token", settings, CancellationToken::new(), None).unwrap();
-    for batch_mode in [BatchMode::Update, BatchMode::Delete] {
-        let req = BatchRunRequest {
-            module_id: "health-checkup".to_string(),
-            batch_mode,
-            input_path: create_tpl.clone(),
-            explicit_mapping: None,
-            execution_mode: ExecutionMode::DryRun,
-            limit: None,
-            delay_override: None,
-            retry_pending: false,
-            reset_ledger: false,
-            token: None,
-            token_exp_unix: None,
-            profile: None,
-            cancel: CancellationToken::new(),
-        };
-        let err = service
-            .run_batch_with_transport(req, &mut client, Callbacks::default())
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(err, HsskError::Config(ref msg) if msg.contains("health-checkup")),
-            "expected HsskError::Config for {batch_mode:?}, got {err:?}"
-        );
+    let req = BatchRunRequest {
+        module_id: "health-checkup".to_string(),
+        batch_mode: BatchMode::Update,
+        input_path: create_tpl.clone(),
+        explicit_mapping: None,
+        execution_mode: ExecutionMode::DryRun,
+        limit: None,
+        delay_override: None,
+        retry_pending: false,
+        reset_ledger: false,
+        token: None,
+        token_exp_unix: None,
+        profile: None,
+        cancel: CancellationToken::new(),
+    };
+    let err = service
+        .run_batch_with_transport(req, &mut client, Callbacks::default())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, HsskError::Config(ref msg) if msg.contains("health-checkup")),
+        "expected HsskError::Config for Update, got {err:?}"
+    );
+}
+
+#[test]
+fn autofill_service_offline_health_checkup_from_sqlite() {
+    let dir = tempdir().unwrap();
+    let settings = Settings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+    let mapping_svc = MappingProfileService::new(settings).with_workspace_config_dir(None);
+    let reg = ModuleRegistry::with_builtin_modules();
+    let hc = reg.get("health-checkup").unwrap();
+
+    let store = Arc::new(SqliteStore::open_in_memory().unwrap());
+    store
+        .mark_done(
+            "health-checkup",
+            "079090001234|17/06/2026",
+            Some("301"),
+            Some("88001"),
+            100.0,
+        )
+        .unwrap();
+
+    let input_path = dir.path().join("hc_delete_input.xlsx");
+    let mut wb = rust_xlsxwriter::Workbook::new();
+    let ws = wb.add_worksheet();
+    ws.set_name("Dữ liệu").unwrap();
+    ws.write_string(0, 0, "Số CCCD / Mã định danh").unwrap();
+    ws.write_string(0, 1, "Ngày khám").unwrap();
+    ws.write_string(0, 2, "Mã hồ sơ").unwrap();
+    // Row 2: blank Mã hồ sơ -> matched offline 88001
+    ws.write_string(1, 0, "079090001234").unwrap();
+    ws.write_string(1, 1, "17/06/2026").unwrap();
+    // Row 3: already filled -> preserved
+    ws.write_string(2, 0, "079090005678").unwrap();
+    ws.write_string(2, 1, "17/06/2026").unwrap();
+    ws.write_number(2, 2, 77777.0).unwrap();
+    // Row 4: unmatched
+    ws.write_string(3, 0, "079090009999").unwrap();
+    ws.write_string(3, 1, "18/06/2026").unwrap();
+    wb.save(&input_path).unwrap();
+
+    let autofill = AutofillService::new(store, mapping_svc);
+    let summary = autofill
+        .autofill_workbook(&*hc, &input_path, None, None)
+        .unwrap();
+
+    assert_eq!(summary.total_rows, 3);
+    assert_eq!(summary.matched, 1);
+    assert_eq!(summary.matched_offline, 1);
+    assert_eq!(summary.matched_online, 0);
+    assert_eq!(summary.already_filled, 1);
+    assert_eq!(summary.unmatched, 1);
+
+    let mut out_wb = open_workbook_auto(&summary.output_path).unwrap();
+    let range = out_wb.worksheet_range("Dữ liệu").unwrap();
+    let rows: Vec<Vec<Data>> = range.rows().map(|r| r.to_vec()).collect();
+    assert_eq!(rows[1][2], Data::Float(88001.0));
+    assert_eq!(rows[2][2], Data::Float(77777.0));
+    assert_eq!(rows[3][2], Data::Empty);
+}
+
+#[tokio::test]
+async fn autofill_with_mapping_online_resolves_dates_single_record_and_cancellation() {
+    use wiremock::matchers::body_string_contains;
+
+    let server = MockServer::start().await;
+    let dir = tempdir().unwrap();
+    let mut settings = Settings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+    settings.base_url = server.uri();
+    settings.request_delay = 0.0;
+    settings.jitter = 0.0;
+
+    let mapping_svc = MappingProfileService::new(settings.clone()).with_workspace_config_dir(None);
+    let reg = ModuleRegistry::with_builtin_modules();
+    let module = reg.default_module();
+    let upd_mapping = mapping_svc
+        .load_for_mode(&*module, BatchMode::Update, None)
+        .unwrap();
+
+    let store = Arc::new(SqliteStore::open_in_memory().unwrap());
+    store
+        .mark_done(
+            "medical-history",
+            "2700020596A|17/06/2026",
+            Some("101"),
+            Some("9001"),
+            100.0,
+        )
+        .unwrap();
+
+    // Local hit 2700020596A must NOT trigger any network request.
+    Mock::given(method("POST"))
+        .and(path(SEARCH_PATH))
+        .and(body_string_contains("2700020596A"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    // Row 3: 2700020597B -> patientId 202 -> epoch ms match (2026-06-16T17:00:00Z == 2026-06-17 +07:00)
+    Mock::given(method("POST"))
+        .and(path(SEARCH_PATH))
+        .and(body_string_contains("2700020597B"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {"content": [{"patientId": 202, "medicalIdentifierCode": "2700020597B"}]}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(MEDICAL_RECORDS_GET_ALL_PATH))
+        .and(body_string_contains("\"patientId\":202"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {"content": [
+                {"medicalRecordId": 5001, "examinationDate": 1781481600000_i64}, // 2026-06-15
+                {"medicalRecordId": 5002, "examinationDate": 1781629200000_i64}  // 2026-06-16T17:00:00Z -> 2026-06-17 +07:00
+            ]}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    // Row 4: 2700020598C -> patientId 203 -> dd/MM/yyyy match
+    Mock::given(method("POST"))
+        .and(path(SEARCH_PATH))
+        .and(body_string_contains("2700020598C"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {"content": [{"patientId": 203, "medicalIdentifierCode": "2700020598C"}]}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(MEDICAL_RECORDS_GET_ALL_PATH))
+        .and(body_string_contains("\"patientId\":203"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {"content": [
+                {"medicalRecordId": "5003", "examinationDate": "18/06/2026 09:15:00"}
+            ]}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    // Row 5: 2700020599D -> patientId 204 -> multiple records on same date -> refused
+    Mock::given(method("POST"))
+        .and(path(SEARCH_PATH))
+        .and(body_string_contains("2700020599D"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {"content": [{"patientId": 204, "medicalIdentifierCode": "2700020599D"}]}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(MEDICAL_RECORDS_GET_ALL_PATH))
+        .and(body_string_contains("\"patientId\":204"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {"content": [
+                {"medicalRecordId": 5004, "examinationDate": "2026-06-19T08:00:00"},
+                {"medicalRecordId": 5005, "examinationDate": "19/06/2026"}
+            ]}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let input_path = dir.path().join("online_with_date.xlsx");
+    write_autofill_xlsx(
+        &input_path,
+        &[
+            ("2700020596A", "17/06/2026", Some(78), None), // offline hit
+            ("2700020597B", "17/06/2026", Some(78), None), // online epoch-ms hit -> 5002
+            ("2700020598C", "18/06/2026", Some(78), None), // online dd/MM/yyyy hit -> 5003
+            ("2700020599D", "19/06/2026", Some(78), None), // 2 records same date -> refused
+        ],
+    );
+
+    let autofill = AutofillService::new(store.clone(), mapping_svc.clone());
+    let profile = ProfileData {
+        username: "yt_27084_u".into(),
+        healthfacilities_id: Some("27084".into()),
+        ..Default::default()
+    };
+    let summary = autofill
+        .autofill_workbook_online(
+            &*module,
+            &input_path,
+            Some(&dir.path().join("online_with_date_out.xlsx")),
+            None,
+            Some("test-token"),
+            Some(&profile),
+            Some(0.0),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(summary.total_rows, 4);
+    assert_eq!(summary.matched, 3);
+    assert_eq!(summary.matched_offline, 1);
+    assert_eq!(summary.matched_online, 2);
+    assert_eq!(summary.already_filled, 0);
+    assert_eq!(summary.unmatched, 1);
+
+    let mut out_wb = open_workbook_auto(&summary.output_path).unwrap();
+    let range = out_wb.worksheet_range("Dữ liệu").unwrap();
+    let rows: Vec<Vec<Data>> = range.rows().map(|r| r.to_vec()).collect();
+    assert_eq!(rows[1][3], Data::Float(9001.0));
+    assert_eq!(rows[2][3], Data::Float(5002.0));
+    assert_eq!(rows[3][3], Data::Float(5003.0));
+    assert_eq!(rows[4][3], Data::Empty);
+
+    // 2-column Delete sheet without examinationDate: fills ONLY if patient has exactly 1 record.
+    server.reset().await;
+    Mock::given(method("POST"))
+        .and(path(SEARCH_PATH))
+        .and(body_string_contains("2700020600E"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {"content": [{"patientId": 301, "medicalIdentifierCode": "2700020600E"}]}
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(MEDICAL_RECORDS_GET_ALL_PATH))
+        .and(body_string_contains("\"patientId\":301"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {"content": [{"medicalRecordId": 6001, "examinationDate": "2026-06-20"}]}
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(SEARCH_PATH))
+        .and(body_string_contains("2700020601F"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {"content": [{"patientId": 302, "medicalIdentifierCode": "2700020601F"}]}
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(MEDICAL_RECORDS_GET_ALL_PATH))
+        .and(body_string_contains("\"patientId\":302"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {"content": [
+                {"medicalRecordId": 6002, "examinationDate": "2026-06-20"},
+                {"medicalRecordId": 6003, "examinationDate": "2026-06-21"}
+            ]}
+        })))
+        .mount(&server)
+        .await;
+
+    let del_input = dir.path().join("delete_two_col.xlsx");
+    {
+        let mut wb = rust_xlsxwriter::Workbook::new();
+        let ws = wb.add_worksheet();
+        ws.set_name("Dữ liệu").unwrap();
+        ws.write_string(0, 0, "Mã định danh").unwrap();
+        ws.write_string(0, 1, "Mã hồ sơ").unwrap();
+        ws.write_string(1, 0, "2700020600E").unwrap();
+        ws.write_string(2, 0, "2700020601F").unwrap();
+        wb.save(&del_input).unwrap();
     }
+
+    let mut client = ApiClient::new(
+        "test-token",
+        settings.clone(),
+        CancellationToken::new(),
+        None,
+    )
+    .unwrap();
+    let del_summary = autofill
+        .autofill_with_mapping_online(&*module, &del_input, None, &upd_mapping, &mut client)
+        .await
+        .unwrap();
+    assert_eq!(del_summary.total_rows, 2);
+    assert_eq!(del_summary.matched, 1);
+    assert_eq!(del_summary.matched_offline, 0);
+    assert_eq!(del_summary.matched_online, 1);
+    assert_eq!(del_summary.unmatched, 1);
+
+    let mut del_out_wb = open_workbook_auto(&del_summary.output_path).unwrap();
+    let del_rows: Vec<Vec<Data>> = del_out_wb
+        .worksheet_range("Dữ liệu")
+        .unwrap()
+        .rows()
+        .map(|r| r.to_vec())
+        .collect();
+    assert_eq!(del_rows[1][1], Data::Float(6001.0));
+    assert_eq!(del_rows[2][1], Data::Empty);
+
+    // Cancelled token returns BatchCancelled without hitting the network.
+    server.reset().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+    let mut cancelled_client = ApiClient::new("test-token", settings, cancelled, None).unwrap();
+    let cancel_err = autofill
+        .autofill_with_mapping_online(
+            &*module,
+            &del_input,
+            Some(&dir.path().join("cancelled_out.xlsx")),
+            &upd_mapping,
+            &mut cancelled_client,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(cancel_err, HsskError::BatchCancelled));
+}
+
+#[tokio::test]
+async fn session_service_initiate_signin_outcome_and_resend_otp() {
+    let server = MockServer::start().await;
+    let dir = tempdir().unwrap();
+    let mut settings = Settings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+    settings.base_url = server.uri();
+
+    let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1IiwiZXhwIjo0MTAyNDQ0ODAwfQ.sig202";
+    Mock::given(method("POST"))
+        .and(path("/api/v1/resource/authentication/signin_v2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "code": 202,
+            "data": {
+                "access_token": jwt,
+                "token_type": "Bearer",
+                "expires_in": 3600
+            }
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/api/v1/resource/authentication/send-otp"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "code": 200,
+            "message": "OTP resent"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let session_svc =
+        SessionService::with_secret_store(settings, Arc::new(InMemorySecretStore::new()));
+    let creds = Credentials::new("yt_27084_admin", "pass123");
+
+    let outcome = session_svc.initiate_signin_outcome(&creds).await.unwrap();
+    match outcome {
+        SigninOutcome::Authenticated(tok) => assert_eq!(tok.token, jwt),
+        other => panic!("expected Authenticated, got {other:?}"),
+    }
+
+    session_svc.resend_otp(&creds).await.unwrap();
 }

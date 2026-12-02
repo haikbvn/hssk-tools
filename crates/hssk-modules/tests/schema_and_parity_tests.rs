@@ -306,6 +306,7 @@ fn create_payloads_match_parity_fixture_byte_for_byte() {
         username: "test_27084_u".to_string(),
         healthfacilities_id: Some("27084".to_string()),
         captured_at: 0.0,
+        ..Default::default()
     };
 
     let expected_text = fs::read_to_string(parity_dir().join("payloads_create.json")).unwrap();
@@ -364,6 +365,7 @@ fn update_payload_matches_parity_fixture_byte_for_byte() {
         username: "test_27084_u".to_string(),
         healthfacilities_id: Some("27084".to_string()),
         captured_at: 0.0,
+        ..Default::default()
     };
 
     let actual = update_builder::build_update(

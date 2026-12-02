@@ -163,6 +163,7 @@ fn test_profile() -> ProfileData {
         username: "tyt_27084_admin".to_string(),
         healthfacilities_id: Some("27084".to_string()),
         captured_at: 0.0,
+        ..Default::default()
     }
 }
 

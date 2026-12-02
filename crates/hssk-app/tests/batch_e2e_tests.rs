@@ -260,6 +260,7 @@ async fn batch_service_create_dry_run_pending_recovery_failed_rows_and_history()
             username: "yt_27084_u".into(),
             healthfacilities_id: Some("27084".into()),
             captured_at: 0.0,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -701,6 +702,7 @@ async fn batch_service_cancellation_during_backoff_writes_partial_report_and_rel
             username: "u_27084_x".into(),
             healthfacilities_id: Some("27084".into()),
             captured_at: 0.0,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -819,6 +821,7 @@ async fn batch_service_edge_cases_empty_search_no_record_id_update_missing_facil
             username: "u_27084_x".into(),
             healthfacilities_id: Some("27084".into()),
             captured_at: 0.0,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -1085,4 +1088,75 @@ fn batch_service_template_generation_for_create_update_delete() {
         .collect();
     assert_eq!(hints_del.len(), 2);
     assert!(hints_del.iter().all(|s| !s.trim().is_empty()));
+}
+
+#[tokio::test]
+async fn batch_service_run_batch_attaches_profile_context_headers() {
+    use wiremock::matchers::header;
+
+    let server = MockServer::start().await;
+    let dir = tempdir().unwrap();
+    let settings = make_settings(&server.uri(), dir.path());
+
+    let profile = ProfileData {
+        display_name: "Trạm Y tế".into(),
+        username: "yt_27084_u".into(),
+        healthfacilities_id: Some("27084".into()),
+        role_type: Some("2".into()),
+        doctor_id: Some("999".into()),
+        province_id: Some("27".into()),
+        district_id: Some("256".into()),
+        ward_id: Some("09190".into()),
+        village_id: Some("12".into()),
+        captured_at: 0.0,
+    };
+    let expected_per_data = profile.per_data_header().expect("per_data_header");
+    save_profile(&settings, &profile).unwrap();
+
+    let xlsx = dir.path().join("header_ctx.xlsx");
+    write_create_xlsx(&xlsx, &[("2700020596A", "17/06/2026")]);
+
+    Mock::given(method("POST"))
+        .and(path(SEARCH_PATH))
+        .and(header("health_facility_id", "27084"))
+        .and(header("role_type", "2"))
+        .and(header("doctor_id", "999"))
+        .and(header("per_data", expected_per_data.as_str()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {"content": [{"patientId": 777, "medicalIdentifierCode": "2700020596A"}]}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path(CREATE_PATH))
+        .and(header("health_facility_id", "27084"))
+        .and(header("role_type", "2"))
+        .and(header("doctor_id", "999"))
+        .and(header("per_data", expected_per_data.as_str()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "code": 200,
+            "data": {"medicalRecordId": 88801}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let store = Arc::new(SqliteStore::open_in_memory().unwrap());
+    let svc = make_batch_service(settings, store);
+    let outcome = svc
+        .run_batch(
+            base_req(
+                BatchMode::Create,
+                &xlsx,
+                ExecutionMode::Live(LiveConfirmation::from_cli_commit_confirmed()),
+            ),
+            Callbacks::default(),
+        )
+        .await
+        .unwrap();
+
+    assert!(!outcome.summary.aborted);
+    assert_eq!(outcome.summary.created(), 1);
 }

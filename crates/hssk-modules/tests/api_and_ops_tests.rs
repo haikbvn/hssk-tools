@@ -371,6 +371,7 @@ fn batch_runner_live_create_update_delete_with_sqlite_ledger_and_artifacts() {
         username: "test_27084_u".to_string(),
         healthfacilities_id: Some("27084".to_string()),
         captured_at: 0.0,
+        ..Default::default()
     };
 
     // 1. Live Create over parity create_sample.xlsx:
