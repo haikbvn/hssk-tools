@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 use tempfile::tempdir;
 
 use hssk_jobs::mode::{ExecutionMode, LiveConfirmation};
-use hssk_jobs::operation::{BatchMode, CoercedRow};
+use hssk_jobs::operation::{BatchMode, BatchOperation, CoercedRow};
 use hssk_jobs::runner::{BatchRunner, Callbacks, RunOptions};
 use hssk_platform::CancellationToken;
 use hssk_platform::api::transport::ApiTransport;
@@ -23,18 +23,19 @@ use hssk_schema::excel::coerce::coerce_row;
 use hssk_schema::excel::failed_rows::{FailedRowEntry, write_failed_rows};
 use hssk_schema::excel::reader::{CellValue, RawRow, read_rows};
 use hssk_schema::excel::template::{TemplateMode, make_template};
-use hssk_schema::mapping::{MappingConfig, parse_mapping_for_schema};
+use hssk_schema::mapping::{MappingConfig, filter_delete_mapping, parse_mapping_for_schema};
 use hssk_schema::schema::{RecordSchema, is_valid_target};
 
 use hssk_modules::health_checkup::HealthCheckupModule;
 use hssk_modules::health_checkup::api::{
-    CREATE_PATH, CatalogCache, EXAM_OBJECT_PATH, HEALTHCHECK_DETAILS_PATH, ICD10_PATH, JOBS_PATH,
-    PATIENT_DETAIL_PATH, PATIENT_INSURANCE_PATH, PROVINCES_NEW_PATH, SEARCH_PATH, TYPE_EXAM_PATH,
-    WARDS_NEW_PATH,
+    CREATE_PATH, CatalogCache, DELETE_4210_PATH, EXAM_OBJECT_PATH, HEALTHCHECK_DETAILS_PATH,
+    ICD10_PATH, JOBS_PATH, PATIENT_DETAIL_PATH, PATIENT_INSURANCE_PATH, PROVINCES_NEW_PATH,
+    SEARCH_PATH, TYPE_EXAM_PATH, WARDS_NEW_PATH,
 };
 use hssk_modules::health_checkup::builder::{
     self, parse_blood_abo, parse_blood_rh, parse_gender_id, parse_grade, vn_date_to_utc_iso,
 };
+use hssk_modules::health_checkup::ops::HealthCheckupDeleteOp;
 use hssk_modules::health_checkup::schema::HEALTH_CHECKUP_SCHEMA;
 use hssk_modules::traits::{ClinicalModule, NavGroup};
 
@@ -193,14 +194,19 @@ fn module_metadata_schema_completeness_and_default_yaml_validate() {
     assert_eq!(module.nav_group(), NavGroup::ClinicalWorkflow);
     assert_eq!(module.display_name(Language::Vi), "Kết quả khám sức khỏe");
     assert_eq!(module.display_name(Language::En), "Health Checkup Results");
-    assert_eq!(module.default_update_overlay_yaml(), "");
+    assert!(
+        module
+            .default_update_overlay_yaml()
+            .contains("medicalRecordId")
+    );
+    assert!(module.default_update_overlay_yaml().contains("Mã hồ sơ"));
 
     let caps = module.capabilities();
     assert!(caps.supports_create);
     assert!(!caps.supports_update);
-    assert!(!caps.supports_delete);
+    assert!(caps.supports_delete);
     assert!(!caps.supports_export);
-    assert!(!caps.supports_autofill);
+    assert!(caps.supports_autofill);
 
     for lang in [Language::Vi, Language::En] {
         let guide = module.user_guide(lang);
@@ -248,7 +254,16 @@ fn module_metadata_schema_completeness_and_default_yaml_validate() {
         );
     }
 
-    // Update & Delete rejected by make_batch_op
+    // medicalRecordId must be registered in schema for Delete/Autofill overlay
+    assert!(is_valid_target(&HEALTH_CHECKUP_SCHEMA, "medicalRecordId"));
+    assert_eq!(
+        HEALTH_CHECKUP_SCHEMA
+            .field_by_id("medicalRecordId")
+            .map(|f| f.api_path),
+        Some("medicalRecordId")
+    );
+
+    // Create supported; Update rejected; Delete requires overlay medicalRecordId
     assert!(
         module
             .make_batch_op(BatchMode::Create, mapping.clone())
@@ -262,6 +277,24 @@ fn module_metadata_schema_completeness_and_default_yaml_validate() {
         module.make_batch_op(BatchMode::Delete, mapping),
         Err(HsskError::Config(_))
     ));
+
+    let delete_merged = parse_mapping_for_schema(
+        module.default_mapping_yaml(),
+        Some(module.default_update_overlay_yaml()),
+        module.schema(),
+        "default-health-checkup-delete",
+    )
+    .expect("default health-checkup + delete overlay YAML must validate cleanly");
+    assert!(matches!(
+        module.make_batch_op(BatchMode::Update, delete_merged.clone()),
+        Err(HsskError::Config(_))
+    ));
+    let delete_op = module
+        .make_batch_op(BatchMode::Delete, delete_merged)
+        .expect("Delete mode must succeed with overlay mapping");
+    assert_eq!(delete_op.module_id(), "health-checkup");
+    assert_eq!(delete_op.mode(), BatchMode::Delete);
+    assert!(!delete_op.uses_ledger());
 }
 
 #[test]
@@ -869,4 +902,240 @@ fn batch_runner_dry_run_live_code_10000_failure_and_isolated_ledger() {
     let _ = SEARCH_PATH;
     let _ = PATIENT_DETAIL_PATH;
     let _ = PATIENT_INSURANCE_PATH;
+}
+
+#[test]
+fn delete_template_generates_valid_two_column_workbook() {
+    let dir = tempdir().unwrap();
+    let module = HealthCheckupModule;
+    let merged = parse_mapping_for_schema(
+        module.default_mapping_yaml(),
+        Some(module.default_update_overlay_yaml()),
+        module.schema(),
+        "hc-delete-template",
+    )
+    .unwrap();
+    let tpl_path = dir.path().join("hc_delete_template.xlsx");
+
+    make_template(
+        &HEALTH_CHECKUP_SCHEMA,
+        &merged,
+        TemplateMode::Delete,
+        &tpl_path,
+        true,
+        false,
+    )
+    .unwrap();
+
+    let delete_mapping = filter_delete_mapping(&merged).unwrap();
+    let mut warnings = Vec::new();
+    let rows = read_rows(&tpl_path, &delete_mapping, Some(|m| warnings.push(m))).unwrap();
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        rows[0].headers,
+        vec!["Số CCCD / Mã định danh".to_string(), "Mã hồ sơ".to_string()]
+    );
+    for raw in &rows {
+        let coerced = coerce_row(raw, &delete_mapping, &HEALTH_CHECKUP_SCHEMA);
+        assert!(
+            coerced.ok(),
+            "delete template example row {} errors: {:?}",
+            raw.row_index,
+            coerced.errors
+        );
+    }
+}
+
+#[test]
+fn delete_op_prepare_row_rejects_missing_null_and_blank_record_id() {
+    let module = HealthCheckupModule;
+    let merged = parse_mapping_for_schema(
+        module.default_mapping_yaml(),
+        Some(module.default_update_overlay_yaml()),
+        module.schema(),
+        "hc-delete-prepare",
+    )
+    .unwrap();
+    let delete_mapping = filter_delete_mapping(&merged).unwrap();
+    let mut op = HealthCheckupDeleteOp::new(delete_mapping);
+    let mut transport = MockTransport::with_json(vec![]);
+
+    for bad_val in [None, Some(Value::Null), Some(json!("   "))] {
+        let mut values = BTreeMap::new();
+        values.insert("citizenIdentification".to_string(), json!("001090012345"));
+        if let Some(v) = bad_val {
+            values.insert("medicalRecordId".to_string(), v);
+        }
+        let row = CoercedRow {
+            row_index: 4,
+            raw: IndexMap::new(),
+            values,
+            errors: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let prepared = block_on_ready(op.prepare_row(&row, &mut transport)).unwrap();
+        let early = prepared
+            .early_outcome
+            .expect("blank medicalRecordId must return early Invalid");
+        assert_eq!(early.status, RowStatus::Invalid);
+        assert!(
+            early
+                .msgs
+                .iter()
+                .any(|m| m.code == MessageCode::RowRecordIdBlank)
+        );
+    }
+    assert!(
+        transport.calls.is_empty(),
+        "prepare_row must not call fetch_record_detail or any network API"
+    );
+}
+
+#[test]
+fn delete_op_dry_run_and_live_record_only_with_code_10000_check() {
+    assert_eq!(
+        DELETE_4210_PATH,
+        "/api/v1/medical-record/medical-record/medical-record-4210/delete-medical-record"
+    );
+
+    let dir = tempdir().unwrap();
+    let settings = Settings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+    let store = SqliteStore::open_in_memory().unwrap();
+    let module = HealthCheckupModule;
+    let merged = parse_mapping_for_schema(
+        module.default_mapping_yaml(),
+        Some(module.default_update_overlay_yaml()),
+        module.schema(),
+        "hc-delete-e2e",
+    )
+    .unwrap();
+    let delete_mapping = filter_delete_mapping(&merged).unwrap();
+
+    // Build an input workbook with 3 rows:
+    //  Row 2: valid medicalRecordId 77701 -> Deleted in Live
+    //  Row 3: valid medicalRecordId 77702 -> HTTP 200 with code == 10000 -> Failed in Live
+    //  Row 4: blank medicalRecordId       -> Invalid (RowRecordIdBlank / required missing)
+    let make_raw = |row_index: usize, cccd: &str, record_id: &str| {
+        let mut cells = IndexMap::new();
+        cells.insert("Số CCCD / Mã định danh".to_string(), cccd.to_string());
+        cells.insert("Mã hồ sơ".to_string(), record_id.to_string());
+        RawRow::from_strings(row_index, cells)
+    };
+    let r2 = make_raw(2, "001090012345", "77701");
+    let r3 = make_raw(3, "001188054321", "77702");
+    let r4 = make_raw(4, "001095000003", "");
+    let input_path = dir.path().join("delete_input.xlsx");
+    write_failed_rows(
+        &input_path,
+        &[
+            FailedRowEntry {
+                raw_row: &r2,
+                diagnostic: String::new(),
+            },
+            FailedRowEntry {
+                raw_row: &r3,
+                diagnostic: String::new(),
+            },
+            FailedRowEntry {
+                raw_row: &r4,
+                diagnostic: String::new(),
+            },
+        ],
+    )
+    .unwrap()
+    .unwrap();
+
+    // 1. DryRun: writes payload JSON with zero delete POSTs (and zero network calls)
+    let mut dry_op = module
+        .make_batch_op(BatchMode::Delete, delete_mapping.clone())
+        .unwrap();
+    let mut dry_transport = MockTransport::with_json(vec![]);
+    let dry_opts = RunOptions {
+        input_path: input_path.clone(),
+        mapping: delete_mapping.clone(),
+        mode: ExecutionMode::DryRun,
+        limit: None,
+        settings: settings.clone(),
+        retry_pending: false,
+        cancel: CancellationToken::new(),
+        token_exp_unix: None,
+    };
+    let dry_out = block_on_ready(BatchRunner::run(
+        dry_op.as_mut(),
+        module.schema(),
+        &mut dry_transport,
+        &store,
+        &dry_opts,
+        &Callbacks::default(),
+    ))
+    .unwrap();
+    assert_eq!(dry_out.summary.count(RowStatus::DryRunOk), 2);
+    assert_eq!(dry_out.summary.count(RowStatus::Invalid), 1);
+    assert!(dry_transport.calls.is_empty());
+
+    let p2: Value = serde_json::from_str(
+        &std::fs::read_to_string(dry_out.run_dir.join("payloads/row_2.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        p2,
+        json!({
+            "action": "delete",
+            "medicalRecordId": 77701,
+        })
+    );
+
+    // 2. Live: Row 2 -> code 200 (Deleted), Row 3 -> HTTP 200 code 10000 (Failed), Row 4 -> Invalid
+    let mut live_op = module
+        .make_batch_op(BatchMode::Delete, delete_mapping.clone())
+        .unwrap();
+    let mut live_transport = MockTransport::with_json(vec![
+        json!({ "code": 200, "message": "Thành công" }),
+        json!({ "code": 10000, "message": "Không tìm thấy hồ sơ" }),
+    ]);
+    let live_opts = RunOptions {
+        input_path,
+        mapping: delete_mapping,
+        mode: ExecutionMode::Live(LiveConfirmation::from_cli_commit_confirmed()),
+        limit: None,
+        settings,
+        retry_pending: false,
+        cancel: CancellationToken::new(),
+        token_exp_unix: None,
+    };
+    let live_out = block_on_ready(BatchRunner::run(
+        live_op.as_mut(),
+        module.schema(),
+        &mut live_transport,
+        &store,
+        &live_opts,
+        &Callbacks::default(),
+    ))
+    .unwrap();
+
+    assert_eq!(live_out.summary.deleted(), 1);
+    assert_eq!(live_out.summary.count(RowStatus::Failed), 1);
+    assert_eq!(live_out.summary.count(RowStatus::Invalid), 1);
+    assert!(live_out.has_failed_rows_xlsx);
+
+    assert_eq!(
+        live_transport.calls,
+        vec![
+            RecordedCall::PostJson {
+                path: DELETE_4210_PATH.to_string(),
+                body: json!({ "medicalRecordId": 77701 }),
+            },
+            RecordedCall::PostJson {
+                path: DELETE_4210_PATH.to_string(),
+                body: json!({ "medicalRecordId": 77702 }),
+            },
+        ]
+    );
+
+    // Delete mode does not write ledger entries
+    assert_eq!(
+        store.get_state("health-checkup", "001090012345|").unwrap(),
+        None
+    );
 }

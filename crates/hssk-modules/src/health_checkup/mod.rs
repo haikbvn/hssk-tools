@@ -1,4 +1,4 @@
-//! `health-checkup` clinical module ("Kết quả khám sức khỏe"): Create-only periodic checkup import.
+//! `health-checkup` clinical module ("Kết quả khám sức khỏe"): periodic checkup import and record-only delete.
 
 pub mod api;
 pub mod builder;
@@ -9,15 +9,17 @@ use hssk_jobs::operation::{BatchMode, BatchOperation};
 use hssk_platform::auth::ProfileData;
 use hssk_platform::errors::HsskError;
 use hssk_platform::events::Language;
-use hssk_schema::mapping::MappingConfig;
+use hssk_schema::mapping::{MappingConfig, filter_delete_mapping};
 use hssk_schema::schema::RecordSchema;
 
-use crate::health_checkup::ops::HealthCheckupCreateOp;
+use crate::health_checkup::ops::{HealthCheckupCreateOp, HealthCheckupDeleteOp};
 use crate::health_checkup::schema::HEALTH_CHECKUP_SCHEMA;
 use crate::traits::{ClinicalModule, GuideSection, ModuleCapabilities, NavGroup};
 
 const DEFAULT_MAPPING_YAML: &str =
     include_str!("../../../../config/health-checkup/mapping.example.yaml");
+const DEFAULT_UPDATE_OVERLAY_YAML: &str =
+    include_str!("../../../../config/health-checkup/mapping.update.example.yaml");
 
 const USER_GUIDE_VI: &[GuideSection] = &[
     GuideSection {
@@ -33,8 +35,8 @@ const USER_GUIDE_VI: &[GuideSection] = &[
         body: "• Cân nặng hoặc chiều cao <= 0 chỉ hiện cảnh báo nhẹ và tự gửi null (BMI tự động đưa về null, không gửi BMI = 0).\n• Phân loại thể lực / sức khỏe / chuyên khoa chấp nhận 1–5, I–V, Loại 1–5; mã bệnh ICD-10 (VD: Z00.0) được tra cứu chính xác theo codeVi và cache suốt lượt chạy.",
     },
     GuideSection {
-        heading: "4 · An toàn Dry-run, Chạy thử 1 dòng & Sổ cái hssk.db",
-        body: "• Luôn kiểm tra bằng 'Validate' và 'Dry-run' trước khi gửi thật; khi tắt Dry-run nên đặt Limit = 1 để kiểm tra 1 hồ sơ trên cổng HSSK trước.\n• Sổ cái chống trùng trong hssk.db ghi trạng thái pending trước khi gọi API và chỉ đánh dấu done khi server không trả về mã lỗi (kể cả code = 10000).",
+        heading: "4 · Dry-run, Sổ cái hssk.db, Tự điền Mã hồ sơ & Xoá hồ sơ",
+        body: "• Luôn kiểm tra bằng 'Validate' và 'Dry-run' trước khi gửi thật; khi tắt Dry-run nên đặt Limit = 1 để kiểm tra 1 hồ sơ trên cổng HSSK trước.\n• Sổ cái chống trùng trong hssk.db ghi trạng thái pending trước khi gọi API và chỉ đánh dấu done khi server không trả về mã lỗi (kể cả code = 10000).\n• Chế độ Xoá (Delete) chỉ xoá hồ sơ khám ('Mã hồ sơ' / medicalRecordId, giữ nguyên công dân) và hỗ trợ 'Tự điền Mã hồ sơ' (Autofill) ngoại tuyến từ hssk.db.",
     },
 ];
 
@@ -52,8 +54,8 @@ const USER_GUIDE_EN: &[GuideSection] = &[
         body: "• Weight or height <= 0 emits a non-fatal warning and serializes as null (forcing BMI to null so 0 is never sent).\n• Classification grades accept 1–5, I–V, or Loại 1–5; ICD-10 codes (e.g. Z00.0) are resolved via codeVi and cached for the run.",
     },
     GuideSection {
-        heading: "4 · Dry-Run, 1-Row Canary & hssk.db Ledger Safety",
-        body: "• Always run Validate and Dry-run first, then test with Limit = 1 before committing a full batch.\n• The SQLite ledger in hssk.db writes pending before sending and marks done only on confirmed API success (rejecting code = 10000 even on HTTP 200).",
+        heading: "4 · Dry-Run, hssk.db Ledger, Autofill & Record-Only Delete",
+        body: "• Always run Validate and Dry-run first, then test with Limit = 1 before committing a full batch.\n• The SQLite ledger in hssk.db writes pending before sending and marks done only on confirmed API success (rejecting code = 10000 even on HTTP 200).\n• Delete mode deletes only the checkup record by 'Mã hồ sơ' (medicalRecordId, keeping the citizen intact) and supports offline 'Autofill Mã hồ sơ' from hssk.db.",
     },
 ];
 
@@ -88,9 +90,9 @@ impl ClinicalModule for HealthCheckupModule {
         ModuleCapabilities {
             supports_create: true,
             supports_update: false,
-            supports_delete: false,
+            supports_delete: true,
             supports_export: false,
-            supports_autofill: false,
+            supports_autofill: true,
         }
     }
 
@@ -103,7 +105,7 @@ impl ClinicalModule for HealthCheckupModule {
     }
 
     fn default_update_overlay_yaml(&self) -> &'static str {
-        ""
+        DEFAULT_UPDATE_OVERLAY_YAML
     }
 
     fn make_batch_op(
@@ -122,7 +124,11 @@ impl ClinicalModule for HealthCheckupModule {
     ) -> Result<Box<dyn BatchOperation>, HsskError> {
         match mode {
             BatchMode::Create => Ok(Box::new(HealthCheckupCreateOp::new(mapping, profile))),
-            BatchMode::Update | BatchMode::Delete => Err(HsskError::Config(format!(
+            BatchMode::Delete => {
+                let filtered = filter_delete_mapping(&mapping)?;
+                Ok(Box::new(HealthCheckupDeleteOp::new(filtered)))
+            }
+            BatchMode::Update => Err(HsskError::Config(format!(
                 "module '{}' does not support {} operations",
                 self.id(),
                 mode.as_kind_str()

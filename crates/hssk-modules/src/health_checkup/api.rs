@@ -12,6 +12,8 @@ use hssk_schema::schema::payload_invalid_error;
 pub use crate::medical_history::api::{ResolvedPatient, SEARCH_PATH, resolve_patient};
 
 pub const CREATE_PATH: &str = "/api/v1/medical-record/synchronized-create-medical-record-ex/create";
+pub const DELETE_4210_PATH: &str =
+    "/api/v1/medical-record/medical-record/medical-record-4210/delete-medical-record";
 pub const PATIENT_DETAIL_PATH: &str = "/api/v1/patient/patients/get-detail-new";
 pub const PATIENT_INSURANCE_PATH: &str = "/api/v1/patient/patient-healthinsurances/get-all";
 pub const TYPE_EXAM_PATH: &str = "/api/v1/resource/cats-type-examination/get-all";
@@ -291,6 +293,28 @@ pub async fn fetch_patient_insurance(
     Ok(find_patient_list(&resp, None))
 }
 
+fn check_code_10000(resp: &Value, default_msg: &str) -> Result<(), HsskError> {
+    let is_error_code = match resp.get("code") {
+        Some(Value::Number(n)) => n.as_i64() == Some(10000) || n.as_u64() == Some(10000),
+        Some(Value::String(s)) => s.trim() == "10000",
+        _ => false,
+    };
+    if is_error_code {
+        let msg = resp
+            .get("message")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(default_msg);
+        return Err(HsskError::ApiError {
+            message: format!("API error 10000: {msg}"),
+            status: Some(200),
+            body: Some(resp.to_string()),
+        });
+    }
+    Ok(())
+}
+
 /// POST multipart `dto` JSON string to `/api/v1/medical-record/synchronized-create-medical-record-ex/create`.
 ///
 /// Fails loudly when the portal returns `code == 10000` (even over HTTP 200) so failed sends
@@ -304,26 +328,24 @@ pub async fn sync_create_checkup(
         .post_multipart_text(CREATE_PATH, &[("dto", dto_json)])
         .await?;
 
-    let is_error_code = match resp.get("code") {
-        Some(Value::Number(n)) => n.as_i64() == Some(10000) || n.as_u64() == Some(10000),
-        Some(Value::String(s)) => s.trim() == "10000",
-        _ => false,
-    };
-    if is_error_code {
-        let msg = resp
-            .get("message")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("HSSK API returned error code 10000");
-        return Err(HsskError::ApiError {
-            message: format!("API error 10000: {msg}"),
-            status: Some(200),
-            body: Some(resp.to_string()),
-        });
-    }
+    check_code_10000(&resp, "HSSK API returned error code 10000")?;
 
     Ok((extract_record_id(&resp), resp))
+}
+
+/// POST JSON `{"medicalRecordId": <id>}` to
+/// `/api/v1/medical-record/medical-record/medical-record-4210/delete-medical-record`.
+///
+/// Record-only delete (never deletes the underlying patient). Fails loudly when the portal
+/// returns `code == 10000` (even over HTTP 200) so failed deletes never report `Deleted`.
+pub async fn delete_checkup_record(
+    transport: DynTransport<'_>,
+    medical_record_id: &Value,
+) -> Result<(Value, Value), HsskError> {
+    let body = serde_json::json!({ "medicalRecordId": medical_record_id });
+    let resp = transport.post_json(DELETE_4210_PATH, &body).await?;
+    check_code_10000(&resp, "HSSK delete API returned error code 10000")?;
+    Ok((medical_record_id.clone(), resp))
 }
 
 /// Run-scoped lazy catalog cache fetching each needed HSSK catalog at most once per run.

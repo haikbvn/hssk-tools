@@ -1,0 +1,6 @@
+# HSSK Tools — Kết quả khám sức khỏe (health-checkup) delete/autofill overlay
+#
+# Merged on top of mapping.yaml for Delete and Autofill modes so `Mã hồ sơ`
+# maps to `medicalRecordId` without cluttering Create templates.
+columns:
+  "Mã hồ sơ": { target: medicalRecordId, type: int, required: true }

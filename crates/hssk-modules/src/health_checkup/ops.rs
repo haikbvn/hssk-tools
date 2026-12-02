@@ -1,6 +1,6 @@
-//! [`BatchOperation`] implementation for `health-checkup` (`Create` only).
+//! [`BatchOperation`] implementations for `health-checkup` (`Create` and record-only `Delete`).
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use hssk_jobs::operation::{BatchMode, BatchOperation, CoercedRow, PreparedRow, SendOutcome};
 use hssk_platform::api::adapters::DriftTracker;
@@ -315,6 +315,94 @@ impl BatchOperation for HealthCheckupCreateOp {
         let (rid, resp) = api::sync_create_checkup(transport, &prepared.payload).await?;
         Ok(SendOutcome {
             record_id: rid,
+            detail: Some(resp),
+            ..Default::default()
+        })
+    }
+}
+
+fn non_blank_record_id(row: &CoercedRow) -> Option<Value> {
+    let val = row.values.get("medicalRecordId")?;
+    match val {
+        Value::Null => None,
+        Value::String(s) if s.trim().is_empty() => None,
+        other => Some(other.clone()),
+    }
+}
+
+/// [`BatchOperation`] for record-only deletion of periodic health-checkup records (`health-checkup`).
+pub struct HealthCheckupDeleteOp {
+    mapping: MappingConfig,
+}
+
+impl HealthCheckupDeleteOp {
+    pub fn new(mapping: MappingConfig) -> Self {
+        Self { mapping }
+    }
+}
+
+#[async_trait::async_trait]
+impl BatchOperation for HealthCheckupDeleteOp {
+    fn module_id(&self) -> &'static str {
+        "health-checkup"
+    }
+
+    fn mode(&self) -> BatchMode {
+        BatchMode::Delete
+    }
+
+    fn uses_ledger(&self) -> bool {
+        false
+    }
+
+    fn dedup_key(&self, row: &RawRow) -> String {
+        row.dedup_key(&self.mapping)
+    }
+
+    async fn prepare_row(
+        &mut self,
+        row: &CoercedRow,
+        _transport: DynTransport<'_>,
+    ) -> Result<PreparedRow, HsskError> {
+        let identifier = row.identifier();
+        let dedup_key = dedup_key_from_coerced(&self.mapping, row);
+
+        let Some(medical_record_id) = non_blank_record_id(row) else {
+            return Ok(PreparedRow::early(
+                row.row_index,
+                identifier,
+                dedup_key,
+                RowStatus::Invalid,
+                vec![Msg::new(MessageCode::RowRecordIdBlank)],
+            ));
+        };
+
+        let payload = json!({
+            "action": "delete",
+            "medicalRecordId": medical_record_id,
+        });
+
+        Ok(
+            PreparedRow::ready(row.row_index, identifier, dedup_key, payload)
+                .with_record_id(Some(medical_record_id)),
+        )
+    }
+
+    async fn execute_send(
+        &mut self,
+        prepared: &PreparedRow,
+        transport: DynTransport<'_>,
+    ) -> Result<SendOutcome, HsskError> {
+        let medical_record_id = prepared
+            .record_id
+            .as_ref()
+            .or_else(|| prepared.payload.get("medicalRecordId"))
+            .filter(|v| !v.is_null())
+            .ok_or_else(|| HsskError::Config("missing medicalRecordId for delete".to_string()))?;
+
+        let (rid, resp) = api::delete_checkup_record(transport, medical_record_id).await?;
+        Ok(SendOutcome {
+            record_id: Some(rid),
             detail: Some(resp),
             ..Default::default()
         })

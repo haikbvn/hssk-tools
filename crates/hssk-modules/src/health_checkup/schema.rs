@@ -225,10 +225,27 @@ const fn lab_field(
     }
 }
 
-/// Complete field schema metadata for `health-checkup` (including all 15 organ systems,
-/// all 15 per-specialty `*Doctor` fields, and all `labH01`..`labH39` targets).
-pub static HEALTH_CHECKUP_FIELDS: [FieldMeta; 148] = [
-    // ── AdminInfo (21) ───────────────────────────────────────────────────────
+/// Complete field schema metadata for `health-checkup` (including `medicalRecordId`, all 15
+/// organ systems, all 15 per-specialty `*Doctor` fields, and all `labH01`..`labH39` targets).
+pub static HEALTH_CHECKUP_FIELDS: [FieldMeta; 149] = [
+    // ── AdminInfo (22) ───────────────────────────────────────────────────────
+    FieldMeta {
+        id: "medicalRecordId",
+        api_path: "medicalRecordId",
+        section: FieldSection::RecordInfo,
+        group: FieldGroup::PatientId,
+        kind: FieldKind::Integer,
+        default_value: FieldDefault::None,
+        is_desc: false,
+        is_money: false,
+        soft_range: None,
+        export_source: ExportSource::ListSummary,
+        label_vi: "Mã hồ sơ",
+        label_en: "Medical Record ID",
+        hint_vi: "Mã hồ sơ khám sức khỏe trên hệ thống HSSK (hoặc dùng 'Tự điền Mã hồ sơ' từ hssk.db). Dùng cho chế độ Xoá.",
+        range_label_vi: "",
+        examples: [ExampleVal::int(388261169), ExampleVal::int(388261170)],
+    },
     str_field(
         "identifier.citizenIdentification",
         "citizenIdentification",
@@ -1359,7 +1376,8 @@ impl RecordSchema for HealthCheckupSchema {
 
     fn template_section_for(&self, target: &str) -> TemplateSection {
         match target {
-            "examinationDate"
+            "medicalRecordId"
+            | "examinationDate"
             | "examinationHour"
             | "typeOfExamination"
             | "reasonCode"
@@ -1391,6 +1409,7 @@ impl RecordSchema for HealthCheckupSchema {
 
     fn template_column_width(&self, target: &str) -> Option<f64> {
         match target {
+            "medicalRecordId" => Some(18.0),
             "citizenIdentification" | "healthInsuranceNumber" => Some(21.0),
             "fullname" | "citizenIdentificationPlace" | "currentAddress" | "residentAddress" => {
                 Some(24.0)
