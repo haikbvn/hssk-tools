@@ -8,10 +8,10 @@ use clap::{Parser, Subcommand};
 use zeroize::{Zeroize, Zeroizing};
 
 use hssk_app::{
-    AutofillService, BatchMode, BatchRunRequest, BatchService, Callbacks, ClinicalModule,
-    DEFAULT_MODULE_ID, ExecutionMode, HistoryService, LiveConfirmation, MappingProfileService,
-    ModuleCapabilities, ModuleRegistry, RowOutcome, RunHistoryEntry, SessionService, TemplateMode,
-    ValidationService, status_token,
+    AutofillService, AutofillSummary, BatchMode, BatchRunRequest, BatchService, Callbacks,
+    ClinicalModule, DEFAULT_MODULE_ID, ExecutionMode, HistoryService, LiveConfirmation,
+    MappingProfileService, ModuleCapabilities, ModuleRegistry, RowOutcome, RunHistoryEntry,
+    SessionService, SigninOutcome, TemplateMode, ValidationService, status_token,
 };
 use hssk_platform::CancellationToken;
 use hssk_platform::auth::{Credentials, OtpCode, ProfileOutcome, mask};
@@ -84,7 +84,7 @@ enum Commands {
         #[arg(long, value_name = "ID", default_value = DEFAULT_MODULE_ID)]
         module: String,
     },
-    /// Offline fill blank 'Mã hồ sơ' cells from local hssk.db ledger into a new workbook
+    /// Fill blank 'Mã hồ sơ' cells from local hssk.db (or HSSK API with --online) into a new workbook
     Autofill {
         /// Input Excel file path
         #[arg(short = 'i', long = "input")]
@@ -95,6 +95,12 @@ enum Commands {
         /// Mapping YAML path (defaults to per-module user config)
         #[arg(short = 'm', long = "mapping")]
         mapping: Option<PathBuf>,
+        /// Fall back to throttled HSSK API lookup for rows not found in local hssk.db
+        #[arg(long)]
+        online: bool,
+        /// Min seconds between requests for online lookup
+        #[arg(long)]
+        delay: Option<f64>,
         /// Clinical module identifier
         #[arg(long, value_name = "ID", default_value = DEFAULT_MODULE_ID)]
         module: String,
@@ -229,8 +235,23 @@ async fn main() -> ExitCode {
             input,
             output,
             mapping,
+            online,
+            delay,
             module,
-        } => cmd_autofill(&settings, &module, input, output, mapping),
+        } => {
+            cmd_autofill(
+                &settings,
+                AutofillArgs {
+                    module,
+                    input,
+                    output,
+                    mapping,
+                    online,
+                    delay,
+                },
+            )
+            .await
+        }
         Commands::History { module, limit } => cmd_history(&settings, module, limit),
         Commands::Run {
             input,
@@ -357,52 +378,59 @@ async fn cmd_login(settings: &Settings, username_arg: Option<String>) -> Result<
     let session_service = SessionService::new(settings.clone());
 
     println!("  Signing in...");
-    let challenge = match session_service.initiate_signin(&creds).await {
-        Ok(ch) => ch,
+    let outcome = match session_service.initiate_signin_outcome(&creds).await {
+        Ok(outcome) => outcome,
         Err(err) => {
             creds.zeroize();
             return Err(anyhow::anyhow!(format_auth_err(&err)));
         }
     };
 
-    println!("  OTP sent to {}.", challenge.masked_phone);
-    const MAX_OTP_ATTEMPTS: usize = 3;
-    let mut attempt = 1;
-    let token_data = loop {
-        let mut otp_raw = match prompt_otp("OTP code: ")? {
-            Some(code) => code,
-            None => {
-                creds.zeroize();
-                eprintln!("Cancelled.");
-                return Ok(ExitCode::from(130));
-            }
-        };
-        let mut otp = OtpCode::new(otp_raw.as_str());
-        otp_raw.zeroize();
+    let session = match outcome {
+        SigninOutcome::Authenticated(token_data) => {
+            creds.zeroize();
+            session_service
+                .commit_authenticated_session(token_data)
+                .await
+                .map_err(|err| anyhow::anyhow!(format_auth_err(&err)))?
+        }
+        SigninOutcome::OtpRequired(challenge) => {
+            println!("  OTP sent to {}.", challenge.masked_phone);
+            const MAX_OTP_ATTEMPTS: usize = 3;
+            let mut attempt = 1;
+            let session = loop {
+                let mut otp_raw = match prompt_otp("OTP code: ")? {
+                    Some(code) => code,
+                    None => {
+                        creds.zeroize();
+                        eprintln!("Cancelled.");
+                        return Ok(ExitCode::from(130));
+                    }
+                };
+                let mut otp = OtpCode::new(otp_raw.as_str());
+                otp_raw.zeroize();
 
-        println!("  Verifying OTP...");
-        let token_res = session_service.verify_otp(&creds, &otp).await;
-        otp.zeroize();
-        match token_res {
-            Ok(token_data) => break token_data,
-            Err(AuthError::OtpRejected { .. }) if attempt < MAX_OTP_ATTEMPTS => {
-                attempt += 1;
-                eprintln!(
-                    "  OTP incorrect — check SMS (keep leading zeros). Attempt {attempt}/{MAX_OTP_ATTEMPTS}"
-                );
-            }
-            Err(err) => {
-                creds.zeroize();
-                return Err(anyhow::anyhow!(format_auth_err(&err)));
-            }
+                println!("  Verifying OTP...");
+                let session_res = session_service.verify_otp_and_commit(&creds, &otp).await;
+                otp.zeroize();
+                match session_res {
+                    Ok(session) => break session,
+                    Err(AuthError::OtpRejected { .. }) if attempt < MAX_OTP_ATTEMPTS => {
+                        attempt += 1;
+                        eprintln!(
+                            "  OTP incorrect — check SMS (keep leading zeros). Attempt {attempt}/{MAX_OTP_ATTEMPTS}"
+                        );
+                    }
+                    Err(err) => {
+                        creds.zeroize();
+                        return Err(anyhow::anyhow!(format_auth_err(&err)));
+                    }
+                }
+            };
+            creds.zeroize();
+            session
         }
     };
-    creds.zeroize();
-
-    let session = session_service
-        .commit_authenticated_session(token_data)
-        .await
-        .map_err(|err| anyhow::anyhow!(format_auth_err(&err)))?;
 
     ui_settings.last_username = Some(username);
     if let Err(err) = ui_settings.save(settings) {
@@ -512,6 +540,25 @@ fn ensure_mode_supported(module: &dyn ClinicalModule, mode: BatchMode) -> Result
     Ok(())
 }
 
+fn ensure_autofill_supported(module: &dyn ClinicalModule) -> Result<()> {
+    if !module.capabilities().supports_autofill {
+        anyhow::bail!(
+            "Module '{}' does not support record-ID autofill.",
+            module.id()
+        );
+    }
+    Ok(())
+}
+
+fn validate_delay(delay: Option<f64>) -> Result<()> {
+    if let Some(delay) = delay
+        && (!delay.is_finite() || delay < 0.0)
+    {
+        anyhow::bail!("--delay must be a non-negative finite number");
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn cmd_template(
     settings: &Settings,
@@ -598,20 +645,35 @@ fn cmd_validate(
     })
 }
 
-fn cmd_autofill(
-    settings: &Settings,
-    module_id: &str,
+struct AutofillArgs {
+    module: String,
     input: PathBuf,
     output: Option<PathBuf>,
-    mapping_path: Option<PathBuf>,
-) -> Result<ExitCode> {
+    mapping: Option<PathBuf>,
+    online: bool,
+    delay: Option<f64>,
+}
+
+fn format_autofill_summary(summary: &AutofillSummary) -> String {
+    format!(
+        "✓ Autofilled workbook written to {}\n  total: {}, matched: {} (offline: {}, online: {}), already filled: {}, unmatched: {}",
+        summary.output_path.display(),
+        summary.total_rows,
+        summary.matched,
+        summary.matched_offline,
+        summary.matched_online,
+        summary.already_filled,
+        summary.unmatched
+    )
+}
+
+async fn cmd_autofill(settings: &Settings, args: AutofillArgs) -> Result<ExitCode> {
     let registry = ModuleRegistry::with_builtin_modules();
-    let module = registry.resolve(module_id)?;
-    if !module.capabilities().supports_autofill {
-        anyhow::bail!(
-            "Module '{}' does not support offline record-ID autofill.",
-            module.id()
-        );
+    let module = registry.resolve(&args.module)?;
+    ensure_autofill_supported(&*module)?;
+
+    if args.online {
+        validate_delay(args.delay)?;
     }
 
     let db_path = settings.db_file()?;
@@ -619,17 +681,40 @@ fn cmd_autofill(
     let mapping_service = MappingProfileService::new(settings.clone());
     let service = AutofillService::new(store, mapping_service);
 
-    let summary =
-        service.autofill_workbook(&*module, &input, output.as_deref(), mapping_path.as_deref())?;
+    let summary = if args.online {
+        let cancel = CancellationToken::new();
+        let cancel_sig = cancel.clone();
+        let sig_task = tokio::spawn(async move {
+            if tokio::signal::ctrl_c().await.is_ok() {
+                eprintln!("\nCancelling autofill cleanly...");
+                cancel_sig.cancel();
+            }
+        });
 
-    println!(
-        "✓ Autofilled workbook written to {}",
-        summary.output_path.display()
-    );
-    println!(
-        "  total: {}, matched: {}, already filled: {}, unmatched: {}",
-        summary.total_rows, summary.matched, summary.already_filled, summary.unmatched
-    );
+        let summary_res = service
+            .autofill_workbook_online(
+                &*module,
+                &args.input,
+                args.output.as_deref(),
+                args.mapping.as_deref(),
+                None,
+                None,
+                args.delay,
+                cancel,
+            )
+            .await;
+        sig_task.abort();
+        summary_res?
+    } else {
+        service.autofill_workbook(
+            &*module,
+            &args.input,
+            args.output.as_deref(),
+            args.mapping.as_deref(),
+        )?
+    };
+
+    println!("{}", format_autofill_summary(&summary));
     Ok(ExitCode::SUCCESS)
 }
 
@@ -790,11 +875,7 @@ async fn cmd_batch(
         BatchMode::Delete => "PERMANENTLY DELETE",
     };
 
-    if let Some(delay) = args.delay
-        && (!delay.is_finite() || delay < 0.0)
-    {
-        anyhow::bail!("--delay must be a non-negative finite number");
-    }
+    validate_delay(args.delay)?;
 
     let registry = ModuleRegistry::with_builtin_modules();
     let module = registry.resolve(&args.module)?;
@@ -1091,11 +1172,15 @@ mod tests {
                 input,
                 output,
                 mapping,
+                online,
+                delay,
                 module,
             } => {
                 assert_eq!(input, PathBuf::from("upd.xlsx"));
                 assert!(output.is_none());
                 assert!(mapping.is_none());
+                assert!(!online);
+                assert!(delay.is_none());
                 assert_eq!(module, DEFAULT_MODULE_ID);
             }
             _ => panic!("expected Autofill"),
@@ -1110,6 +1195,9 @@ mod tests {
             "out.xlsx",
             "-m",
             "custom.yaml",
+            "--online",
+            "--delay",
+            "1.5",
             "--module",
             "medical-history",
         ])
@@ -1119,15 +1207,21 @@ mod tests {
                 input,
                 output,
                 mapping,
+                online,
+                delay,
                 module,
             } => {
                 assert_eq!(input, PathBuf::from("upd.xlsx"));
                 assert_eq!(output, Some(PathBuf::from("out.xlsx")));
                 assert_eq!(mapping, Some(PathBuf::from("custom.yaml")));
+                assert!(online);
+                assert_eq!(delay, Some(1.5));
                 assert_eq!(module, "medical-history");
             }
             _ => panic!("expected Autofill"),
         }
+
+        assert!(Cli::try_parse_from(["hssk", "login", "--sso"]).is_err());
 
         let hist_def = Cli::try_parse_from(["hssk", "history"]).unwrap();
         assert!(matches!(
@@ -1278,8 +1372,8 @@ mod tests {
         assert!(table.contains("OK"));
     }
 
-    #[test]
-    fn template_validate_autofill_and_history_work_end_to_end_offline() {
+    #[tokio::test]
+    async fn template_validate_autofill_and_history_work_end_to_end_offline() {
         let dir = TempDir::new().unwrap();
         let settings = Settings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
 
@@ -1305,11 +1399,16 @@ mod tests {
         let af_out = dir.path().join("tpl_out.xlsx");
         let af_code = cmd_autofill(
             &settings,
-            DEFAULT_MODULE_ID,
-            tpl_path,
-            Some(af_out.clone()),
-            None,
+            AutofillArgs {
+                module: DEFAULT_MODULE_ID.to_string(),
+                input: tpl_path,
+                output: Some(af_out.clone()),
+                mapping: None,
+                online: false,
+                delay: None,
+            },
         )
+        .await
         .unwrap();
         assert_eq!(af_code, ExitCode::SUCCESS);
         assert!(af_out.is_file());
@@ -1317,5 +1416,52 @@ mod tests {
         let hist_code =
             cmd_history(&settings, Some(DEFAULT_MODULE_ID.to_string()), Some(5)).unwrap();
         assert_eq!(hist_code, ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn validate_delay_and_format_autofill_summary_work() {
+        assert!(validate_delay(None).is_ok());
+        assert!(validate_delay(Some(0.0)).is_ok());
+        assert!(validate_delay(Some(2.5)).is_ok());
+        assert!(validate_delay(Some(-0.1)).is_err());
+        assert!(validate_delay(Some(f64::NAN)).is_err());
+        assert!(validate_delay(Some(f64::INFINITY)).is_err());
+        assert!(validate_delay(Some(f64::NEG_INFINITY)).is_err());
+
+        let summary = AutofillSummary {
+            total_rows: 10,
+            matched: 7,
+            matched_offline: 4,
+            matched_online: 3,
+            already_filled: 2,
+            unmatched: 1,
+            output_path: PathBuf::from("out_autofilled.xlsx"),
+        };
+        let rendered = format_autofill_summary(&summary);
+        assert!(rendered.contains("out_autofilled.xlsx"));
+        assert!(rendered.contains("total: 10"));
+        assert!(rendered.contains("matched: 7 (offline: 4, online: 3)"));
+        assert!(rendered.contains("already filled: 2"));
+        assert!(rendered.contains("unmatched: 1"));
+    }
+
+    #[tokio::test]
+    async fn cmd_autofill_online_rejects_invalid_delay() {
+        let dir = TempDir::new().unwrap();
+        let settings = Settings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+        let err = cmd_autofill(
+            &settings,
+            AutofillArgs {
+                module: DEFAULT_MODULE_ID.to_string(),
+                input: dir.path().join("missing.xlsx"),
+                output: None,
+                mapping: None,
+                online: true,
+                delay: Some(-1.0),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("--delay"));
     }
 }
