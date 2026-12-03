@@ -17,9 +17,13 @@ use hssk_schema::excel::failed_rows::{
     ERROR_COLUMN_HEADER, FailedRowEntry, write_failed_rows_in_dir,
 };
 use hssk_schema::excel::reader::{
-    CellValue, RawRow, STANDARD_DISPLAY_COLUMNS, check_headers, make_dedup_key, read_rows,
+    CellValue, RawRow, STANDARD_DISPLAY_COLUMNS, check_headers, make_dedup_key,
+    normalize_header_key, read_rows, resolve_header_row,
 };
-use hssk_schema::excel::template::{TemplateMode, make_template};
+use hssk_schema::excel::template::{
+    ExamObjectCatalogRow, JobCatalogRow, ProvinceCatalogRow, TemplateCatalogData, TemplateMode,
+    TemplateOptions, WardCatalogRow, make_template, make_template_with_catalogs,
+};
 use hssk_schema::mapping::{
     SearchSpec, filter_delete_mapping, filter_update_mapping, load_mapping_for_schema,
     load_mapping_or_default, merge_overlay_yaml, parse_mapping_for_schema, parse_mapping_str,
@@ -27,8 +31,10 @@ use hssk_schema::mapping::{
 };
 use hssk_schema::schema::{
     ExampleVal, ExportSource, FieldDefault, FieldGroup, FieldKind, FieldMeta, FieldSection,
-    RecordSchema, field_by_id_from_fields, patient_detail_targets_from_fields,
-    record_info_targets_from_fields, validate_payload_against_schema,
+    Official4RowLayout, OfficialCellAlign, OfficialColumnDef, OfficialColumnDropdown,
+    OfficialSectionSpan, OfficialSubGroupSpan, RecordSchema, field_by_id_from_fields,
+    patient_detail_targets_from_fields, record_info_targets_from_fields,
+    validate_payload_against_schema,
 };
 
 const TEST_FIELDS: [FieldMeta; 13] = [
@@ -1673,4 +1679,902 @@ fn inflate_raw(input: &[u8]) -> Vec<u8> {
         }
     }
     out
+}
+
+#[test]
+fn normalize_header_key_handles_vietnamese_nfd_whitespace_and_case() {
+    // Specific NFD patterns seen in real Excel files (a + dot-below, ê + dot-below, e + circumflex + dot-below)
+    assert_eq!(
+        normalize_header_key("Ba\u{0323}ch cầu (G/L)"),
+        "bạch cầu (g/l)"
+    );
+    assert_eq!(
+        normalize_header_key("Protein ni\u{00EA}\u{0323}u (g/l)"),
+        "protein niệu (g/l)"
+    );
+    assert_eq!(
+        normalize_header_key("Protein nie\u{0302}\u{0323}u (g/l)"),
+        "protein niệu (g/l)"
+    );
+    assert_eq!(
+        normalize_header_key("Protein nie\u{0323}\u{0302}u (g/l)"),
+        "protein niệu (g/l)"
+    );
+
+    // All Vietnamese vowels + shapes + tones in NFD (both tone-before-shape and shape-before-tone)
+    assert_eq!(
+        normalize_header_key(
+            "A\u{0300} A\u{0301} A\u{0303} A\u{0309} A\u{0323} a\u{0302}\u{0323} a\u{0306}\u{0301} o\u{031B}\u{0309} u\u{031B}\u{0323} y\u{0303}"
+        ),
+        "à á ã ả ạ ậ ắ ở ự ỹ"
+    );
+    assert_eq!(
+        normalize_header_key("ĐO\u{0302}\u{0301}I TƯO\u{031B}\u{0323}NG"),
+        "đối tượng"
+    );
+
+    // Newlines, tabs, NBSP, repeated spaces, leading/trailing whitespace
+    assert_eq!(
+        normalize_header_key("  Mã bệnh\t\tICD-10*\n(Ghi\u{00A0}theo   mã)  "),
+        "mã bệnh icd-10* (ghi theo mã)"
+    );
+}
+
+#[test]
+fn check_headers_recognizes_new_standard_display_columns_with_nfd_and_spacing() {
+    let schema = TestRecordSchema;
+    let mapping = parse_mapping_for_schema(TEST_BASE_MAPPING_YAML, None, &schema, "disp").unwrap();
+
+    let mut headers: Vec<String> = mapping.columns.keys().cloned().collect();
+    headers.extend([
+        "TT".to_string(),
+        "Nơi\u{00A0}công   tác,\nhọc tập".to_string(),
+        "Nga\u{0300}y đo*".to_string(),
+        "Mã Cơ sở KCB  thực hiện khám*".to_string(),
+    ]);
+    assert!(
+        check_headers(&headers, &mapping).is_empty(),
+        "expected standard display columns to be ignored"
+    );
+}
+
+#[test]
+fn column_spec_options_and_strict_parse_with_backwards_compat() {
+    let yaml = r#"
+header_row: 1
+identifier:
+  column: "Mã định danh"
+columns:
+  "Mã định danh": { target: medicalIdentifierCode, type: str, required: true }
+  "Tim mạch":
+    target: heartDesc
+    type: str
+    options: ["Bình thường", "Bất thường"]
+    strict: true
+  "Mạch": { target: pulse, type: int }
+"#;
+    let schema = TestRecordSchema;
+    let cfg = parse_mapping_for_schema(yaml, None, &schema, "opts").unwrap();
+    let id_spec = &cfg.columns["Mã định danh"];
+    assert!(id_spec.options.is_empty());
+    assert_eq!(id_spec.strict, None);
+
+    let heart_spec = &cfg.columns["Tim mạch"];
+    assert_eq!(heart_spec.options, vec!["Bình thường", "Bất thường"]);
+    assert_eq!(heart_spec.strict, Some(true));
+
+    // Serialization skips empty options and None strict
+    let serialized = serde_saphyr::to_string(id_spec).unwrap();
+    assert!(!serialized.contains("options"));
+    assert!(!serialized.contains("strict"));
+}
+
+#[test]
+fn read_rows_handles_five_row_official_headers_subgroup_resets_and_failed_rows_roundtrip() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("five_row_official.xlsx");
+
+    let mut wb = rust_xlsxwriter::Workbook::new();
+    let ws = wb.add_worksheet();
+    ws.set_name("Ket qua KSKDK").unwrap();
+
+    // Row 1 (idx 0): Title banner
+    ws.merge_range(
+        0,
+        0,
+        0,
+        10,
+        "BẢNG KẾT QUẢ KHÁM SỨC KHỎE",
+        &Default::default(),
+    )
+    .unwrap();
+    // Row 2 (idx 1): Major sections
+    ws.merge_range(1, 0, 2, 1, "I. THÔNG TIN HÀNH CHÍNH", &Default::default())
+        .unwrap();
+    ws.merge_range(1, 2, 1, 8, "III. KHÁM LÂM SÀNG & CLS", &Default::default())
+        .unwrap();
+    ws.merge_range(1, 9, 2, 10, "V. KẾT LUẬN", &Default::default())
+        .unwrap();
+    // Row 3 (idx 2): Sub-groups
+    ws.merge_range(2, 2, 2, 3, "KHÁM NGOẠI KHOA", &Default::default())
+        .unwrap();
+    ws.merge_range(2, 4, 2, 5, "KHÁM MẮT", &Default::default())
+        .unwrap();
+    ws.merge_range(2, 6, 2, 7, "Công thức máu", &Default::default())
+        .unwrap();
+    ws.merge_range(2, 8, 3, 8, "Các xét nghiệm khác", &Default::default())
+        .unwrap();
+    // Row 4 (idx 3): Leaf headers (note NFD on Bạch cầu and repeated "Phân loại", col 8 covered by merge)
+    ws.write_string(3, 0, "TT").unwrap();
+    ws.write_string(3, 1, "Số CCCD/Mã định danh công dân*")
+        .unwrap();
+    ws.write_string(3, 2, "Khám ngoại khoa").unwrap();
+    ws.write_string(3, 3, "Phân loại").unwrap();
+    ws.write_string(3, 4, "Các bệnh về mắt").unwrap();
+    ws.write_string(3, 5, "Phân loại").unwrap();
+    ws.write_string(3, 6, "Ba\u{0323}ch cầu (G/L)").unwrap();
+    ws.write_string(3, 7, "Protein ni\u{00EA}\u{0323}u (g/l)")
+        .unwrap();
+    // col 8 skipped (vertically merged Row 3..4 "Các xét nghiệm khác")
+    ws.write_string(3, 9, "Phân loại sức khỏe*").unwrap();
+    ws.write_string(3, 10, "Mã bệnh theo ICD-10*\n(Ghi theo mã ICD-10)")
+        .unwrap();
+
+    // Row 5 (idx 4): Official hint row
+    ws.write_string(4, 0, "Nhập Số thứ tự tăng dần").unwrap();
+    ws.write_string(4, 1, "Nhập Số CCCD/Mã định danh công dân")
+        .unwrap();
+    ws.write_string(4, 3, "Nhập theo mã dưới:\n- Loại 1: 1")
+        .unwrap();
+    ws.write_string(4, 5, "Nhập theo mã dưới:\n- Loại 1: 1")
+        .unwrap();
+    ws.write_string(4, 9, "Nhập theo định dạng: 1-5").unwrap();
+
+    // Row 6 (idx 5): Real patient row
+    ws.write_number(5, 0, 1.0).unwrap();
+    ws.write_string(5, 1, "027148003240").unwrap();
+    ws.write_string(5, 2, "Bình thường").unwrap();
+    ws.write_string(5, 3, "1").unwrap();
+    ws.write_string(5, 4, "Không").unwrap();
+    ws.write_string(5, 5, "2").unwrap();
+    ws.write_string(5, 6, "6.5").unwrap();
+    ws.write_string(5, 7, "Âm tính").unwrap();
+    ws.write_string(5, 8, "CRP bình thường").unwrap();
+    ws.write_string(5, 9, "1").unwrap();
+    ws.write_string(5, 10, "Z00.0").unwrap();
+    wb.save(&path).unwrap();
+
+    let mapping_yaml = r#"
+header_row: 1
+identifier:
+  column: "Số CCCD/Mã định danh công dân*"
+columns:
+  "Số CCCD/Mã định danh công dân*": { target: medicalIdentifierCode, type: str, required: true }
+  "Khám ngoại khoa": { target: heartDesc, type: str }
+  "KHÁM NGOẠI KHOA > Phân loại": { target: pulse, type: int }
+  "KHÁM MẮT > Phân loại": { target: temperature, type: int }
+  "Bạch cầu (G/L)": { target: weight, type: str_num }
+  "Protein niệu (g/l)": { target: height, type: str }
+  "Các xét nghiệm khác": { target: treatmentDirection, type: str }
+  "Phân loại sức khỏe*": { target: examinalMoney, type: int, required: true }
+  "Mã bệnh theo ICD-10* (Ghi theo mã ICD-10)": { target: examinationDate, type: str }
+"#;
+    let mapping = parse_mapping_str(mapping_yaml, "five_row").unwrap();
+
+    let mut cal_wb = open_workbook_auto(&path).unwrap();
+    let range = cal_wb.worksheet_range("Ket qua KSKDK").unwrap();
+    assert_eq!(resolve_header_row(&range, &mapping), 4);
+
+    let mut warnings = Vec::new();
+    let rows = read_rows(&path, &mapping, Some(|m| warnings.push(m))).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].row_index, 6);
+    assert_eq!(
+        rows[0].cell_str("Số CCCD/Mã định danh công dân*"),
+        Some("027148003240")
+    );
+    assert_eq!(rows[0].cell_str("KHÁM NGOẠI KHOA > Phân loại"), Some("1"));
+    assert_eq!(rows[0].cell_str("KHÁM MẮT > Phân loại"), Some("2"));
+    assert_eq!(rows[0].cell_str("Bạch cầu (G/L)"), Some("6.5"));
+    assert_eq!(rows[0].cell_str("Protein niệu (g/l)"), Some("Âm tính"));
+    assert_eq!(
+        rows[0].cell_str("Các xét nghiệm khác"),
+        Some("CRP bình thường")
+    );
+    // Ensure Col CV sub-group did NOT bleed into Col CW ("Phân loại sức khỏe*")
+    assert_eq!(rows[0].cell_str("Phân loại sức khỏe*"), Some("1"));
+    assert_eq!(
+        rows[0].cell_str("Mã bệnh theo ICD-10* (Ghi theo mã ICD-10)"),
+        Some("Z00.0")
+    );
+    // TT is a standard display column; "Các bệnh về mắt" is unmapped so 1 warning for it
+    assert_eq!(warnings.len(), 1);
+    assert!(!render_en(&warnings[0]).contains("'TT'"));
+
+    // Round-trip through failed_rows.xlsx (1-row format): canonical headers remain distinct!
+    let failed_dir = dir.path().join("failed");
+    let failed_path = write_failed_rows_in_dir(
+        &failed_dir,
+        &[FailedRowEntry {
+            raw_row: &rows[0],
+            diagnostic: "Lỗi mẫu".to_string(),
+        }],
+    )
+    .unwrap()
+    .unwrap();
+    let mut failed_wb = open_workbook_auto(&failed_path).unwrap();
+    let failed_range = failed_wb.worksheet_range("Dữ liệu").unwrap();
+    assert_eq!(resolve_header_row(&failed_range, &mapping), 1);
+    let rt_rows = read_rows::<fn(Msg)>(&failed_path, &mapping, None).unwrap();
+    assert_eq!(rt_rows.len(), 1);
+    assert_eq!(rt_rows[0].row_index, 2);
+    assert_eq!(
+        rt_rows[0].cell_str("KHÁM NGOẠI KHOA > Phân loại"),
+        Some("1")
+    );
+    assert_eq!(rt_rows[0].cell_str("KHÁM MẮT > Phân loại"), Some("2"));
+}
+
+#[test]
+fn official_4row_template_generation_catalogs_validations_and_delete_fallback() {
+    static OFFICIAL_FIELDS: [FieldMeta; 10] = [
+        FieldMeta {
+            id: "fullname",
+            api_path: "fullname",
+            section: FieldSection::PatientDetail,
+            group: FieldGroup::PatientId,
+            kind: FieldKind::String,
+            default_value: FieldDefault::None,
+            is_desc: false,
+            is_money: false,
+            soft_range: None,
+            export_source: ExportSource::ListSummary,
+            label_vi: "Họ và tên*",
+            label_en: "Full name",
+            hint_vi: "",
+            range_label_vi: "",
+            examples: [
+                ExampleVal::str("Nguyễn Văn An"),
+                ExampleVal::str("Trần Thị Bình"),
+            ],
+        },
+        FieldMeta {
+            id: "province",
+            api_path: "newCurrentProvinceId",
+            section: FieldSection::PatientDetail,
+            group: FieldGroup::PatientId,
+            kind: FieldKind::String,
+            default_value: FieldDefault::None,
+            is_desc: false,
+            is_money: false,
+            soft_range: None,
+            export_source: ExportSource::RequiresDetailFetch,
+            label_vi: "Tỉnh/TP",
+            label_en: "Province",
+            hint_vi: "",
+            range_label_vi: "",
+            examples: [ExampleVal::str("Thành phố Hà Nội"), ExampleVal::EMPTY],
+        },
+        FieldMeta {
+            id: "ward",
+            api_path: "newCurrentWardId",
+            section: FieldSection::PatientDetail,
+            group: FieldGroup::PatientId,
+            kind: FieldKind::String,
+            default_value: FieldDefault::None,
+            is_desc: false,
+            is_money: false,
+            soft_range: None,
+            export_source: ExportSource::RequiresDetailFetch,
+            label_vi: "Xã/Phường",
+            label_en: "Ward",
+            hint_vi: "",
+            range_label_vi: "",
+            examples: [ExampleVal::str("Phường Ba Đình"), ExampleVal::EMPTY],
+        },
+        FieldMeta {
+            id: "citizenIdentification",
+            api_path: "citizenIdentification",
+            section: FieldSection::Identifier,
+            group: FieldGroup::PatientId,
+            kind: FieldKind::String,
+            default_value: FieldDefault::None,
+            is_desc: false,
+            is_money: false,
+            soft_range: None,
+            export_source: ExportSource::ListSummary,
+            label_vi: "Số CCCD",
+            label_en: "Citizen ID",
+            hint_vi: "",
+            range_label_vi: "",
+            examples: [
+                ExampleVal::str("027148003240"),
+                ExampleVal::str("001099000111"),
+            ],
+        },
+        FieldMeta {
+            id: "reasonCode",
+            api_path: "reasonCode",
+            section: FieldSection::RecordInfo,
+            group: FieldGroup::PatientId,
+            kind: FieldKind::String,
+            default_value: FieldDefault::None,
+            is_desc: false,
+            is_money: false,
+            soft_range: None,
+            export_source: ExportSource::RequiresDetailFetch,
+            label_vi: "Đối tượng",
+            label_en: "Object",
+            hint_vi: "",
+            range_label_vi: "",
+            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+        },
+        FieldMeta {
+            id: "jobId",
+            api_path: "jobId",
+            section: FieldSection::PatientDetail,
+            group: FieldGroup::PatientId,
+            kind: FieldKind::String,
+            default_value: FieldDefault::None,
+            is_desc: false,
+            is_money: false,
+            soft_range: None,
+            export_source: ExportSource::RequiresDetailFetch,
+            label_vi: "Nghề nghiệp",
+            label_en: "Job",
+            hint_vi: "",
+            range_label_vi: "",
+            examples: [ExampleVal::str("04 - Công nhân"), ExampleVal::EMPTY],
+        },
+        FieldMeta {
+            id: "genderId",
+            api_path: "genderId",
+            section: FieldSection::PatientDetail,
+            group: FieldGroup::PatientId,
+            kind: FieldKind::String,
+            default_value: FieldDefault::None,
+            is_desc: false,
+            is_money: false,
+            soft_range: None,
+            export_source: ExportSource::RequiresDetailFetch,
+            label_vi: "Giới tính",
+            label_en: "Gender",
+            hint_vi: "",
+            range_label_vi: "",
+            examples: [ExampleVal::str("1"), ExampleVal::str("2")],
+        },
+        FieldMeta {
+            id: "surgeryType",
+            api_path: "surgeryType",
+            section: FieldSection::RecordInfo,
+            group: FieldGroup::OrganSystems,
+            kind: FieldKind::String,
+            default_value: FieldDefault::None,
+            is_desc: false,
+            is_money: false,
+            soft_range: None,
+            export_source: ExportSource::RequiresDetailFetch,
+            label_vi: "Phân loại ngoại khoa",
+            label_en: "Surgery grade",
+            hint_vi: "",
+            range_label_vi: "",
+            examples: [ExampleVal::str("1"), ExampleVal::str("1")],
+        },
+        FieldMeta {
+            id: "eyeType",
+            api_path: "eyeType",
+            section: FieldSection::RecordInfo,
+            group: FieldGroup::OrganSystems,
+            kind: FieldKind::String,
+            default_value: FieldDefault::None,
+            is_desc: false,
+            is_money: false,
+            soft_range: None,
+            export_source: ExportSource::RequiresDetailFetch,
+            label_vi: "Phân loại mắt",
+            label_en: "Eye grade",
+            hint_vi: "",
+            range_label_vi: "",
+            examples: [ExampleVal::str("1"), ExampleVal::str("2")],
+        },
+        FieldMeta {
+            id: "medicalRecordId",
+            api_path: "medicalRecordId",
+            section: FieldSection::RecordInfo,
+            group: FieldGroup::PatientId,
+            kind: FieldKind::Integer,
+            default_value: FieldDefault::None,
+            is_desc: false,
+            is_money: false,
+            soft_range: None,
+            export_source: ExportSource::ListSummary,
+            label_vi: "Mã hồ sơ",
+            label_en: "Record ID",
+            hint_vi: "",
+            range_label_vi: "",
+            examples: [ExampleVal::int(388261169), ExampleVal::int(388261170)],
+        },
+    ];
+
+    static SECTIONS: [OfficialSectionSpan; 2] = [
+        OfficialSectionSpan {
+            title: "I. THÔNG TIN HÀNH CHÍNH",
+            description: "Thông tin định danh, địa chỉ, nghề nghiệp, đối tượng khám.",
+            start_col: 0,
+            end_col: 7,
+            merge_rows_1_2: true,
+            banner_bg: 0x1F4E79,
+            header_bg: 0xDEEBF7,
+            hint_bg: 0xF4F8FC,
+            border_color: 0x8FB4D9,
+        },
+        OfficialSectionSpan {
+            title: "III. KHÁM LÂM SÀNG & CẬN LÂM SÀNG",
+            description: "Phân loại chuyên khoa và xét nghiệm khác.",
+            start_col: 8,
+            end_col: 10,
+            merge_rows_1_2: false,
+            banner_bg: 0x0E7490,
+            header_bg: 0xD9F0F5,
+            hint_bg: 0xF2FAFC,
+            border_color: 0x6DB9CC,
+        },
+    ];
+
+    static SUB_GROUPS: [OfficialSubGroupSpan; 3] = [
+        OfficialSubGroupSpan {
+            title: "KHÁM NGOẠI KHOA",
+            start_col: 8,
+            end_col: 8,
+            merge_rows_2_3: false,
+            bg: 0xA8DCE8,
+            fg: 0x0B4F63,
+            border_color: 0x6DB9CC,
+            top_border_color: 0x0E7490,
+        },
+        OfficialSubGroupSpan {
+            title: "KHÁM MẮT",
+            start_col: 9,
+            end_col: 9,
+            merge_rows_2_3: false,
+            bg: 0xA8DCE8,
+            fg: 0x0B4F63,
+            border_color: 0x6DB9CC,
+            top_border_color: 0x0E7490,
+        },
+        OfficialSubGroupSpan {
+            title: "Các xét nghiệm khác",
+            start_col: 10,
+            end_col: 10,
+            merge_rows_2_3: true,
+            bg: 0xF6D2A8,
+            fg: 0x7A3E06,
+            border_color: 0xE0A368,
+            top_border_color: 0xB55A0A,
+        },
+    ];
+
+    static GENDER_OPTS: &[&str] = &["1", "2"];
+    static GRADE_OPTS: &[&str] = &["1", "2", "3", "4", "5"];
+
+    static COLUMNS: [OfficialColumnDef; 11] = [
+        OfficialColumnDef {
+            header: "TT",
+            hint: "Nhập Số thứ tự tăng dần",
+            canonical_key: None,
+            width: 7.0,
+            align: OfficialCellAlign::Center,
+            num_format: None,
+            is_auto_seq: true,
+            required: false,
+            dropdown: OfficialColumnDropdown::None,
+            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+        },
+        OfficialColumnDef {
+            header: "Họ và tên*",
+            hint: "Nhập đầy đủ, có dấu",
+            canonical_key: Some("Họ và tên*"),
+            width: 23.5,
+            align: OfficialCellAlign::LeftIndent,
+            num_format: None,
+            is_auto_seq: false,
+            required: true,
+            dropdown: OfficialColumnDropdown::None,
+            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+        },
+        OfficialColumnDef {
+            header: "Tỉnh/Thành phố nơi ở hiện tại*",
+            hint: "Tỉnh/Thành phố cư trú",
+            canonical_key: Some("Tỉnh/Thành phố nơi ở hiện tại*"),
+            width: 29.5,
+            align: OfficialCellAlign::LeftIndent,
+            num_format: None,
+            is_auto_seq: false,
+            required: true,
+            dropdown: OfficialColumnDropdown::ProvinceRef,
+            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+        },
+        OfficialColumnDef {
+            header: "Xã/Phường nơi ở hiện tại*",
+            hint: "Xã/Phường cư trú",
+            canonical_key: Some("Xã/Phường nơi ở hiện tại*"),
+            width: 30.33,
+            align: OfficialCellAlign::LeftIndent,
+            num_format: None,
+            is_auto_seq: false,
+            required: true,
+            dropdown: OfficialColumnDropdown::WardCascadeRef { province_col: 2 },
+            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+        },
+        OfficialColumnDef {
+            header: "Số CCCD/Mã định danh công dân*",
+            hint: "Nhập Số CCCD/Mã định danh công dân",
+            canonical_key: Some("Số CCCD/Mã định danh công dân*"),
+            width: 23.0,
+            align: OfficialCellAlign::Center,
+            num_format: Some("@"),
+            is_auto_seq: false,
+            required: true,
+            dropdown: OfficialColumnDropdown::None,
+            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+        },
+        OfficialColumnDef {
+            header: "Đối tượng Khám sức khỏe*",
+            hint: "Tham chiếu DM Mã đối tượng KSK",
+            canonical_key: Some("Đối tượng Khám sức khỏe*"),
+            width: 30.66,
+            align: OfficialCellAlign::LeftIndent,
+            num_format: None,
+            is_auto_seq: false,
+            required: true,
+            dropdown: OfficialColumnDropdown::ExamObjectRef,
+            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+        },
+        OfficialColumnDef {
+            header: "Nghề nghiệp",
+            hint: "Chọn nghề nghiệp",
+            canonical_key: Some("Nghề nghiệp"),
+            width: 28.5,
+            align: OfficialCellAlign::LeftIndent,
+            num_format: None,
+            is_auto_seq: false,
+            required: false,
+            dropdown: OfficialColumnDropdown::JobRef,
+            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+        },
+        OfficialColumnDef {
+            header: "Giới tính*",
+            hint: "Nhập theo mã dưới:\n- Nam: 1\n- Nữ: 2",
+            canonical_key: Some("Giới tính*"),
+            width: 17.0,
+            align: OfficialCellAlign::Center,
+            num_format: None,
+            is_auto_seq: false,
+            required: true,
+            dropdown: OfficialColumnDropdown::Inline {
+                options: GENDER_OPTS,
+                strict: true,
+            },
+            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+        },
+        OfficialColumnDef {
+            header: "Phân loại",
+            hint: "Nhập theo mã dưới:\n1-5",
+            canonical_key: Some("KHÁM NGOẠI KHOA > Phân loại"),
+            width: 18.0,
+            align: OfficialCellAlign::Center,
+            num_format: None,
+            is_auto_seq: false,
+            required: false,
+            dropdown: OfficialColumnDropdown::Inline {
+                options: GRADE_OPTS,
+                strict: false,
+            },
+            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+        },
+        OfficialColumnDef {
+            header: "Phân loại",
+            hint: "Nhập theo mã dưới:\n1-5",
+            canonical_key: Some("KHÁM MẮT > Phân loại"),
+            width: 18.0,
+            align: OfficialCellAlign::Center,
+            num_format: None,
+            is_auto_seq: false,
+            required: false,
+            dropdown: OfficialColumnDropdown::Inline {
+                options: GRADE_OPTS,
+                strict: false,
+            },
+            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+        },
+        OfficialColumnDef {
+            header: "",
+            hint: "Mô tả kết quả xét nghiệm khác",
+            canonical_key: None,
+            width: 24.0,
+            align: OfficialCellAlign::LeftIndent,
+            num_format: None,
+            is_auto_seq: false,
+            required: false,
+            dropdown: OfficialColumnDropdown::None,
+            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+        },
+    ];
+
+    static LAYOUT: Official4RowLayout = Official4RowLayout {
+        sheet_name: "Dữ liệu",
+        freeze_rows: 4,
+        freeze_cols: 2,
+        data_row_count: 1000,
+        sections: &SECTIONS,
+        sub_groups: &SUB_GROUPS,
+        columns: &COLUMNS,
+    };
+
+    struct OfficialTestSchema;
+    impl RecordSchema for OfficialTestSchema {
+        fn module_id(&self) -> &'static str {
+            "official-test"
+        }
+        fn fields(&self) -> &'static [FieldMeta] {
+            &OFFICIAL_FIELDS
+        }
+        fn record_info_targets(&self) -> HashSet<&'static str> {
+            record_info_targets_from_fields(&OFFICIAL_FIELDS)
+        }
+        fn patient_detail_targets(&self) -> HashSet<&'static str> {
+            patient_detail_targets_from_fields(&OFFICIAL_FIELDS)
+        }
+        fn field_by_id(&self, id: &str) -> Option<&'static FieldMeta> {
+            field_by_id_from_fields(&OFFICIAL_FIELDS, id)
+        }
+        fn validate_payload(&self, payload: &Value) -> Result<(), HsskError> {
+            validate_payload_against_schema(self, payload)
+        }
+        fn official_4row_layout(&self) -> Option<&'static Official4RowLayout> {
+            Some(&LAYOUT)
+        }
+    }
+
+    let yaml = r#"
+header_row: 1
+identifier:
+  column: "Số CCCD/Mã định danh công dân*"
+columns:
+  "Số CCCD/Mã định danh công dân*": { target: citizenIdentification, type: str, required: true }
+  "Họ và tên*": { target: fullname, type: str, required: true }
+  "Tỉnh/Thành phố nơi ở hiện tại*": { target: newCurrentProvinceId, type: str, required: true }
+  "Xã/Phường nơi ở hiện tại*": { target: newCurrentWardId, type: str, required: true }
+  "Đối tượng Khám sức khỏe*": { target: reasonCode, type: str, required: true }
+  "Nghề nghiệp": { target: jobId, type: str }
+  "Giới tính*": { target: genderId, type: str, required: true }
+  "KHÁM NGOẠI KHOA > Phân loại": { target: surgeryType, type: str, options: ["Loại 1", "Loại 2"], strict: true }
+  "KHÁM MẮT > Phân loại": { target: eyeType, type: str }
+"#;
+    let overlay_yaml = r#"
+columns:
+  "Mã hồ sơ": { target: medicalRecordId, type: int, required: true }
+"#;
+    let schema = OfficialTestSchema;
+    let mapping = parse_mapping_for_schema(yaml, None, &schema, "official").unwrap();
+    let update_mapping =
+        parse_mapping_for_schema(yaml, Some(overlay_yaml), &schema, "official_upd").unwrap();
+
+    let catalogs = TemplateCatalogData {
+        exam_objects: vec![
+            ExamObjectCatalogRow {
+                code: "58".into(),
+                description: "KSK: Khám sức khỏe cho đối tượng chính sách".into(),
+                note: "".into(),
+            },
+            ExamObjectCatalogRow {
+                code: "59".into(),
+                description: "KSK: Khám sức khỏe an toàn thực phẩm".into(),
+                note: "Ghi chú".into(),
+            },
+        ],
+        provinces: vec![
+            ProvinceCatalogRow {
+                name: "Thành phố Hà Nội".into(),
+                code: "01".into(),
+            },
+            ProvinceCatalogRow {
+                name: "Tỉnh Bắc Ninh".into(),
+                code: "24".into(),
+            },
+        ],
+        wards: vec![
+            WardCatalogRow {
+                province_name: "Thành phố Hà Nội".into(),
+                ward_name: "Phường Ba Đình".into(),
+                province_code: "01".into(),
+                ward_code: "00004".into(),
+            },
+            WardCatalogRow {
+                province_name: "Thành phố Hà Nội".into(),
+                ward_name: "Phường Hoàn Kiếm".into(),
+                province_code: "01".into(),
+                ward_code: "00070".into(),
+            },
+            WardCatalogRow {
+                province_name: "Tỉnh Bắc Ninh".into(),
+                ward_name: "Phường Bắc Giang".into(),
+                province_code: "24".into(),
+                ward_code: "07210".into(),
+            },
+        ],
+        jobs: vec![
+            JobCatalogRow {
+                name: "04 - Công nhân".into(),
+                code: "04".into(),
+            },
+            JobCatalogRow {
+                name: "08 - Hành chính, sự nghiệp".into(),
+                code: "08".into(),
+            },
+        ],
+        synced_at_display: Some("03/12/2026 12:00".into()),
+    };
+
+    let dir = tempdir().unwrap();
+    let out_path = dir.path().join("official_4row.xlsx");
+    make_template_with_catalogs(
+        &out_path,
+        &mapping,
+        &schema,
+        Some(&catalogs),
+        TemplateOptions {
+            mode: TemplateMode::Create,
+            examples: true,
+            protect: true,
+        },
+    )
+    .unwrap();
+
+    // 1. Verify all 5 sheets are present and visible
+    let mut wb = open_workbook_auto(&out_path).unwrap();
+    assert_eq!(
+        wb.sheet_names(),
+        &[
+            "Dữ liệu",
+            "Hướng dẫn",
+            "DM Mã đối tượng KSK",
+            "DM Địa chỉ",
+            "DM Nghề nghiệp",
+        ]
+    );
+
+    // 2. Verify reader auto-detects Row 3 (4-row layout), skips Row 4 hints, and reads Rows 5-6
+    let range = wb.worksheet_range("Dữ liệu").unwrap();
+    assert_eq!(resolve_header_row(&range, &mapping), 3);
+    let rows = read_rows::<fn(Msg)>(&out_path, &mapping, None).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].row_index, 5);
+    assert_eq!(rows[1].row_index, 6);
+    assert_eq!(
+        rows[0].cell_str("Số CCCD/Mã định danh công dân*"),
+        Some("027148003240")
+    );
+    assert_eq!(rows[0].cell_str("KHÁM NGOẠI KHOA > Phân loại"), Some("1"));
+    assert_eq!(rows[1].cell_str("KHÁM MẮT > Phân loại"), Some("2"));
+
+    // 3. Verify XML details (Task 6 rust_xlsxwriter checks + styling)
+    let entries = read_xlsx_entries(&out_path);
+    let wb_xml = String::from_utf8(entries["xl/workbook.xml"].clone()).unwrap();
+    assert!(
+        wb_xml.contains("name=\"refAddress\"") && wb_xml.contains("'DM Địa chỉ'!$A$2:$A$3"),
+        "expected refAddress definedName in workbook.xml: {wb_xml}"
+    );
+    assert!(
+        wb_xml.contains("name=\"refJobs\"") && wb_xml.contains("'DM Nghề nghiệp'!$A$2:$A$3"),
+        "expected refJobs definedName in workbook.xml: {wb_xml}"
+    );
+    assert!(
+        !wb_xml.contains("state=\"hidden\""),
+        "all 5 sheets must be visible: {wb_xml}"
+    );
+
+    let sheet1 = String::from_utf8(entries["xl/worksheets/sheet1.xml"].clone()).unwrap();
+    assert!(
+        sheet1.contains("xSplit=\"2\"") && sheet1.contains("ySplit=\"4\""),
+        "expected freeze panes (4,2): {sheet1}"
+    );
+    assert!(
+        sheet1.contains("autoFilter ref=\"A4:K1004\""),
+        "expected AutoFilter A4:K1004: {sheet1}"
+    );
+    assert!(
+        sheet1.contains("IF(AND($B5=\"\",$E5=\"\"),\"\",ROW()-4)"),
+        "expected Col A auto sequence formula anchored at Row 5: {sheet1}"
+    );
+    assert!(
+        sheet1.contains(
+            "OFFSET('DM Địa chỉ'!$D$2,MATCH($C5,'DM Địa chỉ'!$C$2:$C$4,0)-1,0,COUNTIF('DM Địa chỉ'!$C$2:$C$4,$C5),1)"
+        ),
+        "expected WardCascadeRef OFFSET/MATCH/COUNTIF formula: {sheet1}"
+    );
+    assert!(
+        sheet1.contains("sqref=\"D5:D1004\""),
+        "expected WardCascadeRef single range D5:D1004: {sheet1}"
+    );
+    assert!(
+        sheet1.contains("<formula1>refAddress</formula1>")
+            && sheet1.contains("<formula1>refJobs</formula1>")
+            && sheet1.contains("<formula1>'DM Mã đối tượng KSK'!$C$5:$C$6</formula1>"),
+        "expected catalog dataValidations in sheet1.xml: {sheet1}"
+    );
+    // Custom YAML override on Col I (index 8) with strict: true -> Stop (no errorStyle="warning")
+    assert!(
+        sheet1.contains("\"Loại 1,Loại 2\""),
+        "expected UTF-8 custom YAML allow_list_strings on Col I: {sheet1}"
+    );
+    // Non-strict inline on Col J (index 9) -> warning
+    assert!(
+        sheet1.contains("errorStyle=\"warning\""),
+        "expected warning errorStyle on non-strict dropdown: {sheet1}"
+    );
+    assert!(
+        sheet1.contains("sheetProtection"),
+        "expected sheetProtection on Dữ liệu"
+    );
+
+    let styles = String::from_utf8(entries["xl/styles.xml"].clone()).unwrap();
+    assert!(styles.contains("Arial"));
+    assert!(styles.to_ascii_uppercase().contains("F4F7FA"));
+    assert!(styles.to_ascii_uppercase().contains("1F4E79"));
+    assert!(styles.to_ascii_uppercase().contains("5A6B7B"));
+    assert!(styles.to_ascii_uppercase().contains("B4BEC9"));
+    assert!(styles.contains("locked=\"0\""));
+
+    // Sheet 3, 4, 5 protection
+    for s_key in [
+        "xl/worksheets/sheet3.xml",
+        "xl/worksheets/sheet4.xml",
+        "xl/worksheets/sheet5.xml",
+    ] {
+        let s_xml = String::from_utf8(entries[s_key].clone()).unwrap();
+        assert!(
+            s_xml.contains("sheetProtection"),
+            "catalog sheet {s_key} must be protected when protect=true"
+        );
+    }
+
+    // 4. Verify allow_list_strings > 255 UTF-16 chars fails cleanly (does not panic)
+    let long_opts: Vec<String> = (0..40).map(|i| format!("Giá trị số {i:02}")).collect();
+    let mut bad_mapping = mapping.clone();
+    bad_mapping
+        .columns
+        .get_mut("KHÁM MẮT > Phân loại")
+        .unwrap()
+        .options = long_opts;
+    let err_path = dir.path().join("too_long_opts.xlsx");
+    let err = make_template_with_catalogs(
+        &err_path,
+        &bad_mapping,
+        &schema,
+        Some(&catalogs),
+        TemplateOptions::default(),
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("255"),
+        "expected 255-char Excel DataValidation limit error, got: {err}"
+    );
+
+    // 5. Verify TemplateMode::Delete falls back to existing 3-row renderer even on Official4RowLayout schema
+    let del_path = dir.path().join("official_delete.xlsx");
+    make_template_with_catalogs(
+        &del_path,
+        &update_mapping,
+        &schema,
+        Some(&catalogs),
+        TemplateOptions {
+            mode: TemplateMode::Delete,
+            examples: true,
+            protect: true,
+        },
+    )
+    .unwrap();
+    let del_wb = open_workbook_auto(&del_path).unwrap();
+    assert_eq!(del_wb.sheet_names(), &["Dữ liệu", "Hướng dẫn"]);
 }

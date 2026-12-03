@@ -152,6 +152,8 @@ fn mock_mapping() -> MappingConfig {
             required: true,
             out_format: "%d/%m/%Y %H:%M:%S".to_string(),
             default_time: None,
+            options: Vec::new(),
+            strict: None,
         },
     );
     columns.insert(
@@ -162,6 +164,8 @@ fn mock_mapping() -> MappingConfig {
             required: true,
             out_format: "%d/%m/%Y %H:%M:%S".to_string(),
             default_time: Some("08:00:00".to_string()),
+            options: Vec::new(),
+            strict: None,
         },
     );
     columns.insert(
@@ -172,6 +176,8 @@ fn mock_mapping() -> MappingConfig {
             required: false,
             out_format: "%d/%m/%Y %H:%M:%S".to_string(),
             default_time: None,
+            options: Vec::new(),
+            strict: None,
         },
     );
 
@@ -401,6 +407,8 @@ fn read_mapping_for_headers(headers: &[&str], id_col: &str) -> MappingConfig {
                 required: *h == id_col,
                 out_format: "%d/%m/%Y %H:%M:%S".to_string(),
                 default_time: None,
+                options: Vec::new(),
+                strict: None,
             },
         );
     }
