@@ -65,13 +65,13 @@ pub struct SeedJob {
 pub const BUILTIN_EXAM_OBJECTS: &[(&str, &str, &str)] = &[
     ("58", "KSK: Khám sức khỏe cho đối tượng chính sách", ""),
     ("59", "KSK: Khám sức khỏe an toàn thực phẩm", ""),
-    ("60", "KSK:  Khám sức khỏe khi đi làm việc ở nước ngoài", ""),
+    ("60", "KSK: Khám sức khỏe khi đi làm việc ở nước ngoài", ""),
     (
         "61",
         "KSK: Khám giám định y khoa, khám giám định pháp y, khám giám định pháp y tâm thần",
         "",
     ),
-    ("62", "KSK:  Khám để cấp giấy chứng thương", ""),
+    ("62", "KSK: Khám để cấp giấy chứng thương", ""),
     (
         "63",
         "KSK: Khám sức khỏe cho người có công với cách mạng",
@@ -79,8 +79,8 @@ pub const BUILTIN_EXAM_OBJECTS: &[(&str, &str, &str)] = &[
     ),
     (
         "64",
-        "KSK:  Khám sức khỏe định kỳ nhân viên hàng không",
-        "Khám sức khỏe theo  Thông tư số 18/2012/TTLT-BYT-BGTVT",
+        "KSK: Khám sức khỏe định kỳ nhân viên hàng không",
+        "Khám sức khỏe theo Thông tư số 18/2012/TTLT-BYT-BGTVT",
     ),
     (
         "65",
@@ -90,7 +90,7 @@ pub const BUILTIN_EXAM_OBJECTS: &[(&str, &str, &str)] = &[
     (
         "66",
         "KSK: Khám sức khỏe định kỳ cho cán bộ",
-        "Khám sức khỏe cán bộ theo  Quyết định số 1266/QĐ-BYT",
+        "Khám sức khỏe cán bộ theo Quyết định số 1266/QĐ-BYT",
     ),
     ("91", "KSK: Khám sức khỏe tiền hôn nhân", ""),
     ("92", "KSK: Khám sức khỏe người cao tuổi (trên 60 tuổi)", ""),
@@ -104,7 +104,7 @@ pub const BUILTIN_EXAM_OBJECTS: &[(&str, &str, &str)] = &[
     (
         "96",
         "KSK: Khám sức khỏe định kỳ cho lái xe",
-        "Khám sức khỏe theo  Thông tư số 36/2024/TT-BYT",
+        "Khám sức khỏe theo Thông tư số 36/2024/TT-BYT",
     ),
     (
         "97",
@@ -300,7 +300,7 @@ pub async fn fetch_live_catalog_json(
 }
 
 fn clean_catalog_text(raw: &str) -> String {
-    raw.replace(['\r', '\n', '\t'], " ").trim().to_string()
+    raw.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn value_as_clean_string(val: &Value) -> Option<String> {
@@ -842,5 +842,92 @@ mod tests {
         assert_eq!(data.provinces.len(), 34);
         assert_eq!(data.wards.len(), 3321);
         assert_eq!(data.synced_at_display.as_deref(), Some("2026-12-03 12:00"));
+    }
+
+    #[test]
+    fn builtin_exam_objects_and_jobs_have_clean_whitespace() {
+        for &(code, desc, note) in BUILTIN_EXAM_OBJECTS {
+            assert_eq!(code, clean_catalog_text(code), "dirty exam code: {code:?}");
+            assert_eq!(desc, clean_catalog_text(desc), "dirty exam desc: {desc:?}");
+            assert_eq!(note, clean_catalog_text(note), "dirty exam note: {note:?}");
+        }
+        for &(name, code) in BUILTIN_JOBS {
+            assert_eq!(name, clean_catalog_text(name), "dirty job name: {name:?}");
+            assert_eq!(code, clean_catalog_text(code), "dirty job code: {code:?}");
+        }
+    }
+
+    #[test]
+    fn build_template_catalogs_collapses_tabs_newlines_nbsp_and_spaces() {
+        let cached = HashMap::from([
+            (
+                CATALOG_KEY_EXAM_OBJECTS.to_string(),
+                json!({
+                    "items": [
+                        {
+                            "codeVi": " \t60\u{00A0} ",
+                            "nameVi": "  KSK:\t\tKhám\r\nsức khỏe\u{00A0}\u{00A0}nước   ngoài  ",
+                            "note": "\tGhi\u{00A0}chú\r\n  nhiều   khoảng trắng\t"
+                        }
+                    ]
+                })
+                .to_string(),
+            ),
+            (
+                CATALOG_KEY_PROVINCES_NEW.to_string(),
+                json!([
+                    {
+                        "code": "\u{00A0}01\r\n",
+                        "nameVi": "\tThành\t\tphố\u{00A0}Hà\r\n   Nội  "
+                    }
+                ])
+                .to_string(),
+            ),
+            (
+                CATALOG_KEY_WARDS_NEW.to_string(),
+                json!([
+                    {
+                        "provinceCode": "01",
+                        "wardCode": " \t00001\u{00A0}",
+                        "wardName": "  Phường\t\tPhúc\r\nXá\u{00A0}\u{00A0}Mới   "
+                    }
+                ])
+                .to_string(),
+            ),
+            (
+                CATALOG_KEY_JOBS.to_string(),
+                json!([
+                    {
+                        "code": " 04\t",
+                        "nameVi": "\tCông\t\tnhân\r\nkỹ\u{00A0}\u{00A0}thuật   "
+                    }
+                ])
+                .to_string(),
+            ),
+        ]);
+
+        let data = build_template_catalogs(&cached, None);
+
+        assert_eq!(data.exam_objects.len(), 1);
+        assert_eq!(data.exam_objects[0].code, "60");
+        assert_eq!(
+            data.exam_objects[0].description,
+            "KSK: Khám sức khỏe nước ngoài"
+        );
+        assert_eq!(data.exam_objects[0].note, "Ghi chú nhiều khoảng trắng");
+
+        assert_eq!(data.provinces.len(), 1);
+        assert_eq!(data.provinces[0].code, "01");
+        assert_eq!(data.provinces[0].name, "Thành phố Hà Nội");
+
+        assert_eq!(data.wards.len(), 1);
+        assert_eq!(data.wards[0].province_code, "01");
+        assert_eq!(data.wards[0].province_name, "Thành phố Hà Nội");
+        assert_eq!(data.wards[0].ward_code, "00001");
+        assert_eq!(data.wards[0].ward_name, "Phường Phúc Xá Mới");
+
+        assert_eq!(data.jobs.len(), 1);
+        assert_eq!(data.jobs[0].code, "04");
+        assert_eq!(data.jobs[0].name, "04 - Công nhân kỹ thuật");
     }
 }
