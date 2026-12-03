@@ -75,6 +75,14 @@ pub struct ExportPreset {
     pub updated_at: String,
 }
 
+/// Cached reference catalog payload stored in the `catalog_cache` table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CachedCatalog {
+    pub catalog_key: String,
+    pub items_json: String,
+    pub fetched_at: String,
+}
+
 /// Abstract thread-safe state backend for ledger, run history, and export presets.
 ///
 /// Secrets (`token`, `profile`) must NEVER be stored through this trait.
@@ -115,4 +123,14 @@ pub trait StateStore: Send + Sync {
     fn list_presets(&self, module_id: &str) -> Result<Vec<ExportPreset>, StorageError>;
     fn save_preset(&self, preset: &ExportPreset) -> Result<(), StorageError>;
     fn delete_preset(&self, id: &str) -> Result<(), StorageError>;
+
+    // -- Catalog cache ops --
+    fn get_catalog(&self, catalog_key: &str) -> Result<Option<CachedCatalog>, StorageError>;
+    fn upsert_catalog(
+        &self,
+        catalog_key: &str,
+        items_json: &str,
+        fetched_at: &str,
+    ) -> Result<(), StorageError>;
+    fn list_catalogs(&self) -> Result<Vec<CachedCatalog>, StorageError>;
 }

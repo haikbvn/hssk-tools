@@ -75,7 +75,7 @@ fn ui_settings_json_round_trip_corrupt_backup_and_default_module_id() {
     let mut ui = UiSettings::load(&settings).unwrap();
     assert_eq!(ui.language, Language::Vi);
     assert_eq!(ui.last_module_id, DEFAULT_MODULE_ID);
-    assert_eq!(ui.last_module_id, "medical-history");
+    assert_eq!(ui.last_module_id, "health-checkup");
     assert_eq!(ui.mode, RunMode::Create);
     assert!(ui.dry_run);
     assert_eq!(ui.theme, ThemePreference::System);
@@ -85,7 +85,7 @@ fn ui_settings_json_round_trip_corrupt_backup_and_default_module_id() {
     ui.language = Language::En;
     ui.last_username = Some("admin_99_1".to_string());
     ui.terms_accepted = true;
-    ui.last_module_id = "health-checkup".to_string();
+    ui.last_module_id = "medical-history".to_string();
     ui.mode = RunMode::Update;
     ui.theme = ThemePreference::Dark;
     ui.sidebar_collapsed = true;
@@ -101,7 +101,7 @@ fn ui_settings_json_round_trip_corrupt_backup_and_default_module_id() {
     assert_eq!(reloaded.language, Language::En);
     assert_eq!(reloaded.last_username.as_deref(), Some("admin_99_1"));
     assert!(reloaded.terms_accepted);
-    assert_eq!(reloaded.last_module_id, "health-checkup");
+    assert_eq!(reloaded.last_module_id, "medical-history");
     assert_eq!(reloaded.mode, RunMode::Update);
     assert_eq!(reloaded.recent_files.len(), RECENT_FILES_LIMIT);
     assert_eq!(reloaded.theme, ThemePreference::Dark);
@@ -149,7 +149,7 @@ fn ui_settings_json_round_trip_corrupt_backup_and_default_module_id() {
     // Corrupt ui-settings.json is moved to ui-settings.corrupt.json and defaults are returned
     fs::write(&ui_path, "{corrupt json").unwrap();
     let recovered = UiSettings::load(&settings).unwrap();
-    assert_eq!(recovered.last_module_id, "medical-history");
+    assert_eq!(recovered.last_module_id, "health-checkup");
     assert!(!recovered.terms_accepted);
     assert_eq!(recovered.theme, ThemePreference::System);
     assert!(!recovered.sidebar_collapsed);

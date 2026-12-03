@@ -8,7 +8,7 @@ use crate::errors::HsskError;
 pub use crate::events::Language;
 
 pub const RECENT_FILES_LIMIT: usize = 5;
-pub const DEFAULT_MODULE_ID: &str = "medical-history";
+pub const DEFAULT_MODULE_ID: &str = "health-checkup";
 pub const DEFAULT_UI_ZOOM: f32 = 1.0;
 pub const MIN_UI_ZOOM: f32 = 0.85;
 pub const MAX_UI_ZOOM: f32 = 1.35;
