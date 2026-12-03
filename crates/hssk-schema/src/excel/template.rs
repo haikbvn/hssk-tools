@@ -24,8 +24,9 @@ use crate::mapping::{
     ColumnSpec, ColumnType, MappingConfig, filter_delete_mapping, filter_update_mapping,
 };
 use crate::schema::{
-    ExampleVal, ExampleValKind, ExtraColumnKind, FieldDefault, FieldKind, FieldMeta, RecordSchema,
-    TemplateExtraColumn, TemplateSection, find_field,
+    ExampleVal, ExampleValKind, ExtraColumnKind, FieldDefault, FieldKind, FieldMeta,
+    Official4RowLayout, OfficialCellAlign, OfficialColumnDef, OfficialColumnDropdown,
+    OfficialSectionSpan, RecordSchema, TemplateExtraColumn, TemplateSection, find_field,
 };
 
 const BANNER_ROW: u32 = 0; // Excel Row 1
@@ -51,6 +52,65 @@ pub enum TemplateMode {
     Create,
     Update,
     Delete,
+}
+
+/// One row for the `DM Mã đối tượng KSK` catalog sheet.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExamObjectCatalogRow {
+    pub code: String,
+    pub description: String,
+    pub note: String,
+}
+
+/// One province row for the `DM Địa chỉ` catalog sheet.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProvinceCatalogRow {
+    pub name: String,
+    pub code: String,
+}
+
+/// One ward row for the `DM Địa chỉ` catalog sheet (must be grouped contiguously by `province_name`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WardCatalogRow {
+    pub province_name: String,
+    pub ward_name: String,
+    pub province_code: String,
+    pub ward_code: String,
+}
+
+/// One occupation row for the `DM Nghề nghiệp` catalog sheet.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct JobCatalogRow {
+    pub name: String,
+    pub code: String,
+}
+
+/// Optional reference catalog datasets embedded into 4-row official templates.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TemplateCatalogData {
+    pub exam_objects: Vec<ExamObjectCatalogRow>,
+    pub provinces: Vec<ProvinceCatalogRow>,
+    pub wards: Vec<WardCatalogRow>,
+    pub jobs: Vec<JobCatalogRow>,
+    pub synced_at_display: Option<String>,
+}
+
+/// Options controlling Excel template generation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TemplateOptions {
+    pub mode: TemplateMode,
+    pub examples: bool,
+    pub protect: bool,
+}
+
+impl Default for TemplateOptions {
+    fn default() -> Self {
+        Self {
+            mode: TemplateMode::Create,
+            examples: true,
+            protect: true,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1391,16 +1451,1272 @@ fn build_workbook(
     Ok(wb)
 }
 
-/// Write an `.xlsx` template derived from `schema` + `mapping` for `mode`.
-pub fn make_template(
+// ── Official 4-Row Styled Workbook Renderer ──────────────────────────────────
+
+const OFFICIAL_FIRST_DATA_ROW: u32 = 4; // Excel Row 5 (1-based)
+const OFFICIAL_TEXT_DARK: u32 = 0x1F2937;
+const OFFICIAL_TEXT_HINT: u32 = 0x5A6B7B;
+const OFFICIAL_BORDER_DATA: u32 = 0xB4BEC9;
+const OFFICIAL_ZEBRA_BG: u32 = 0xF4F7FA;
+const OFFICIAL_CATALOG_HDR_BG: u32 = 0x1F4E79;
+const OFFICIAL_CATALOG_HDR_BORDER: u32 = 0x4F7AA6;
+const OFFICIAL_TAB_CATALOG: u32 = 0x8497B0;
+
+fn owning_section(sections: &[OfficialSectionSpan], col: u16) -> Option<&OfficialSectionSpan> {
+    sections
+        .iter()
+        .find(|s| col >= s.start_col && col <= s.end_col)
+}
+
+fn official_banner_format(sec: &OfficialSectionSpan) -> Format {
+    Format::new()
+        .set_font_name(FONT_NAME)
+        .set_bold()
+        .set_font_size(12.0)
+        .set_font_color(Color::RGB(FILL_WHITE))
+        .set_background_color(Color::RGB(sec.banner_bg))
+        .set_border(FormatBorder::Thin)
+        .set_border_color(Color::RGB(sec.banner_bg))
+        .set_align(FormatAlign::Left)
+        .set_align(FormatAlign::VerticalCenter)
+        .set_indent(1)
+}
+
+fn official_subgroup_format(sub: &crate::schema::OfficialSubGroupSpan) -> Format {
+    Format::new()
+        .set_font_name(FONT_NAME)
+        .set_bold()
+        .set_font_size(11.0)
+        .set_font_color(Color::RGB(sub.fg))
+        .set_background_color(Color::RGB(sub.bg))
+        .set_border_left(FormatBorder::Thin)
+        .set_border_left_color(Color::RGB(sub.border_color))
+        .set_border_right(FormatBorder::Thin)
+        .set_border_right_color(Color::RGB(sub.border_color))
+        .set_border_bottom(FormatBorder::Thin)
+        .set_border_bottom_color(Color::RGB(sub.border_color))
+        .set_border_top(FormatBorder::Thin)
+        .set_border_top_color(Color::RGB(sub.top_border_color))
+        .set_align(FormatAlign::Center)
+        .set_align(FormatAlign::VerticalCenter)
+        .set_text_wrap()
+}
+
+fn official_header_format(sec: &OfficialSectionSpan) -> Format {
+    Format::new()
+        .set_font_name(FONT_NAME)
+        .set_bold()
+        .set_font_size(11.0)
+        .set_font_color(Color::RGB(OFFICIAL_TEXT_DARK))
+        .set_background_color(Color::RGB(sec.header_bg))
+        .set_border(FormatBorder::Thin)
+        .set_border_color(Color::RGB(sec.border_color))
+        .set_align(FormatAlign::Center)
+        .set_align(FormatAlign::VerticalCenter)
+        .set_text_wrap()
+}
+
+fn official_hint_format(sec: &OfficialSectionSpan) -> Format {
+    Format::new()
+        .set_font_name(FONT_NAME)
+        .set_italic()
+        .set_font_size(10.0)
+        .set_font_color(Color::RGB(OFFICIAL_TEXT_HINT))
+        .set_background_color(Color::RGB(sec.hint_bg))
+        .set_border(FormatBorder::Thin)
+        .set_border_color(Color::RGB(sec.border_color))
+        .set_align(FormatAlign::Top)
+        .set_text_wrap()
+}
+
+fn official_data_cell_format(
+    col_def: &OfficialColumnDef,
+    is_zebra: bool,
+    unlocked: bool,
+) -> Format {
+    let mut fmt = Format::new()
+        .set_font_name(FONT_NAME)
+        .set_font_size(11.0)
+        .set_font_color(Color::RGB(OFFICIAL_TEXT_DARK))
+        .set_border(FormatBorder::Thin)
+        .set_border_color(Color::RGB(OFFICIAL_BORDER_DATA))
+        .set_align(FormatAlign::VerticalCenter)
+        .set_text_wrap();
+
+    if is_zebra {
+        fmt = fmt.set_background_color(Color::RGB(OFFICIAL_ZEBRA_BG));
+    } else {
+        fmt = fmt.set_background_color(Color::RGB(FILL_WHITE));
+    }
+
+    match col_def.align {
+        OfficialCellAlign::LeftIndent => {
+            fmt = fmt.set_align(FormatAlign::Left).set_indent(1);
+        }
+        OfficialCellAlign::Center => {
+            fmt = fmt.set_align(FormatAlign::Center);
+        }
+    }
+
+    if let Some(nf) = col_def.num_format {
+        fmt = fmt.set_num_format(nf);
+    }
+    if unlocked {
+        fmt = fmt.set_unlocked();
+    }
+    fmt
+}
+
+fn apply_readonly_protection(ws: &mut Worksheet) {
+    let options = ProtectionOptions {
+        select_locked_cells: true,
+        select_unlocked_cells: true,
+        ..ProtectionOptions::default()
+    };
+    ws.protect_with_options(&options);
+}
+
+fn write_official_example_cell(
+    ws: &mut Worksheet,
+    row: u32,
+    col: u16,
+    col_def: &OfficialColumnDef,
+    val: &ExampleVal,
+    normal_text: &str,
+    fmt: &Format,
+) -> Result<(), XlsxError> {
+    if let ExampleValKind::DateTime {
+        year, month, day, ..
+    } = val.kind()
+    {
+        let uses_text_or_general = col_def
+            .num_format
+            .is_none_or(|nf| nf == style::FMT_TEXT || nf == "@");
+        if uses_text_or_general {
+            let formatted = format!("{day:02}/{month:02}/{year:04}");
+            ws.write_string_with_format(row, col, &formatted, fmt)?;
+            return Ok(());
+        }
+    }
+    write_example_cell(ws, row, col, val, normal_text, fmt)
+}
+
+fn build_numeric_or_date_validation(
+    header: &str,
+    spec: &ColumnSpec,
+    field_meta: Option<&FieldMeta>,
+    exam_date_col: Option<&str>,
+    col_letter: &str,
+    anchor_row_1based: u32,
+) -> Result<Option<DataValidation>, XlsxError> {
+    const EYE_TARGETS: &[&str] = &[
+        "leftEyeGlasses",
+        "leftEyeNoGlasses",
+        "rightEyeGlasses",
+        "rightEyeNoGlasses",
+    ];
+    const CIRC_TARGETS: &[&str] = &["waistCircumference", "chestCircumference"];
+
+    let target = spec.target.as_str();
+    let dv = if is_code_int_field(field_meta, target, spec.col_type) || target == "medicalRecordId"
+    {
+        Some(
+            DataValidation::new()
+                .allow_whole_number(DataValidationRule::GreaterThanOrEqualTo(0))
+                .ignore_blank(true)
+                .show_error_message(true)
+                .set_error_style(DataValidationErrorStyle::Stop)
+                .set_error_title("Mã không hợp lệ")?
+                .set_error_message("Trường này yêu cầu số nguyên không âm (ví dụ: 100, 93, 3, 1).")?
+                .show_input_message(false),
+        )
+    } else if let Some((lo, hi)) = field_meta.and_then(|f| f.soft_range)
+        && spec.col_type == ColumnType::Int
+    {
+        Some(
+            DataValidation::new()
+                .allow_whole_number(DataValidationRule::Between(lo as i32, hi as i32))
+                .ignore_blank(true)
+                .show_error_message(true)
+                .set_error_style(DataValidationErrorStyle::Warning)
+                .set_error_title(truncate_title(header))?
+                .set_error_message(format!(
+                    "Giá trị nên trong khoảng {}–{}.",
+                    format_bound(lo),
+                    format_bound(hi)
+                ))?
+                .show_input_message(false),
+        )
+    } else if let Some((lo, hi)) = field_meta.and_then(|f| f.soft_range)
+        && matches!(
+            spec.col_type,
+            ColumnType::Float | ColumnType::StrNum | ColumnType::Money
+        )
+    {
+        Some(
+            DataValidation::new()
+                .allow_decimal_number(DataValidationRule::Between(lo, hi))
+                .ignore_blank(true)
+                .show_error_message(true)
+                .set_error_style(DataValidationErrorStyle::Warning)
+                .set_error_title(truncate_title(header))?
+                .set_error_message(format!(
+                    "Giá trị nên trong khoảng {}–{}.",
+                    format_bound(lo),
+                    format_bound(hi)
+                ))?
+                .show_input_message(false),
+        )
+    } else if EYE_TARGETS.contains(&target) {
+        Some(
+            DataValidation::new()
+                .allow_whole_number(DataValidationRule::Between(0, 10))
+                .ignore_blank(true)
+                .show_error_message(true)
+                .set_error_style(DataValidationErrorStyle::Warning)
+                .set_error_title(truncate_title(header))?
+                .set_error_message("Thị lực thường từ 0 đến 10.")?
+                .show_input_message(false),
+        )
+    } else if CIRC_TARGETS.contains(&target) {
+        Some(
+            DataValidation::new()
+                .allow_whole_number(DataValidationRule::Between(20, 250))
+                .ignore_blank(true)
+                .show_error_message(true)
+                .set_error_style(DataValidationErrorStyle::Warning)
+                .set_error_title(truncate_title(header))?
+                .set_error_message("Chu vi thường từ 20 đến 250 cm.")?
+                .show_input_message(false),
+        )
+    } else if target == "examinationDate" && spec.col_type == ColumnType::Datetime {
+        Some(
+            DataValidation::new()
+                .allow_date_formula(DataValidationRule::Between(
+                    Formula::new("=DATE(2000,1,1)"),
+                    Formula::new("=DATE(2100,12,31)"),
+                ))
+                .ignore_blank(true)
+                .show_error_message(true)
+                .set_error_style(DataValidationErrorStyle::Warning)
+                .set_error_title("Ngày khám")?
+                .set_error_message("Vui lòng nhập ngày hợp lệ (dd/mm/yyyy).")?
+                .show_input_message(false),
+        )
+    } else if target == "finishExaminationDate"
+        && spec.col_type == ColumnType::Datetime
+        && let Some(exam_col) = exam_date_col
+    {
+        let formula = format!(
+            "=OR(${col_letter}{anchor_row_1based}=\"\",${exam_col}{anchor_row_1based}=\"\",${col_letter}{anchor_row_1based}>=${exam_col}{anchor_row_1based})"
+        );
+        Some(
+            DataValidation::new()
+                .allow_custom(Formula::new(formula))
+                .ignore_blank(true)
+                .show_error_message(true)
+                .set_error_style(DataValidationErrorStyle::Warning)
+                .set_error_title("Giờ kết thúc")?
+                .set_error_message("Giờ kết thúc phải bằng hoặc sau Ngày khám.")?
+                .show_input_message(false),
+        )
+    } else {
+        None
+    };
+
+    Ok(dv)
+}
+
+struct OfficialValidationContext<'a> {
+    schema: &'a dyn RecordSchema,
+    mapping: &'a MappingConfig,
+    layout: &'a Official4RowLayout,
+    catalogs: Option<&'a TemplateCatalogData>,
+    last_data_row: u32,
+    id_col_letter: &'a str,
+    name_col_letter: Option<&'a str>,
+    exam_date_col: Option<&'a str>,
+}
+
+fn add_official_validations_and_cf(
+    ws: &mut Worksheet,
+    ctx: &OfficialValidationContext<'_>,
+) -> Result<(), XlsxError> {
+    let schema = ctx.schema;
+    let mapping = ctx.mapping;
+    let layout = ctx.layout;
+    let catalogs = ctx.catalogs;
+    let last_data_row = ctx.last_data_row;
+    let id_col_letter = ctx.id_col_letter;
+    let name_col_letter = ctx.name_col_letter;
+    let exam_date_col = ctx.exam_date_col;
+    let cf_missing_req_fmt = Format::new()
+        .set_background_color(Color::RGB(FILL_ERR_SOFT))
+        .set_border(FormatBorder::Thin)
+        .set_border_color(Color::RGB(BORDER_ROSE));
+    let cf_out_of_range_fmt = Format::new()
+        .set_bold()
+        .set_font_color(Color::RGB(COLOR_WARN))
+        .set_background_color(Color::RGB(FILL_WARN_SOFT));
+
+    let anchor_row_1based = OFFICIAL_FIRST_DATA_ROW + 1; // Row 5
+
+    for (c_idx, col_def) in layout.columns.iter().enumerate() {
+        let col = c_idx as u16;
+        let letter = col_to_excel_letter(col);
+        let spec_opt = col_def.canonical_key.and_then(|k| mapping.columns.get(k));
+        let field_meta = spec_opt.and_then(|s| find_field(schema, &s.target));
+
+        let custom_dv: Option<DataValidation> = if let Some(spec) = spec_opt
+            && !spec.options.is_empty()
+        {
+            let refs: Vec<&str> = spec.options.iter().map(String::as_str).collect();
+            let style = if spec.strict == Some(true) {
+                DataValidationErrorStyle::Stop
+            } else {
+                DataValidationErrorStyle::Warning
+            };
+            Some(
+                DataValidation::new()
+                    .allow_list_strings(&refs)?
+                    .ignore_blank(true)
+                    .show_error_message(true)
+                    .set_error_style(style)
+                    .set_error_title(truncate_title(col_def.header))?
+                    .set_error_message("Vui lòng chọn giá trị hợp lệ từ danh sách.")?
+                    .show_input_message(false),
+            )
+        } else {
+            None
+        };
+
+        let dv = if custom_dv.is_some() {
+            custom_dv
+        } else {
+            match col_def.dropdown {
+                OfficialColumnDropdown::Inline { options, strict } if !options.is_empty() => {
+                    let style = if strict {
+                        DataValidationErrorStyle::Stop
+                    } else {
+                        DataValidationErrorStyle::Warning
+                    };
+                    Some(
+                        DataValidation::new()
+                            .allow_list_strings(options)?
+                            .ignore_blank(true)
+                            .show_error_message(true)
+                            .set_error_style(style)
+                            .set_error_title(truncate_title(col_def.header))?
+                            .set_error_message("Vui lòng chọn giá trị hợp lệ từ danh sách.")?
+                            .show_input_message(false),
+                    )
+                }
+                OfficialColumnDropdown::ProvinceRef => {
+                    if catalogs.is_some_and(|c| !c.provinces.is_empty()) {
+                        Some(
+                            DataValidation::new()
+                                .allow_list_formula(Formula::new("=refAddress"))
+                                .ignore_blank(true)
+                                .show_error_message(true)
+                                .set_error_style(DataValidationErrorStyle::Stop)
+                                .set_error_title("Tỉnh / Thành phố")?
+                                .set_error_message(
+                                    "Vui lòng chọn Tỉnh/Thành phố từ danh mục 'DM Địa chỉ'.",
+                                )?
+                                .show_input_message(false),
+                        )
+                    } else {
+                        None
+                    }
+                }
+                OfficialColumnDropdown::WardCascadeRef { province_col } => {
+                    if let Some(cat) = catalogs
+                        && !cat.wards.is_empty()
+                    {
+                        let ward_end = 1 + cat.wards.len();
+                        let prov_letter = col_to_excel_letter(province_col);
+                        let formula = format!(
+                            "=OFFSET('DM Địa chỉ'!$D$2,MATCH(${prov_letter}5,'DM Địa chỉ'!$C$2:$C${ward_end},0)-1,0,COUNTIF('DM Địa chỉ'!$C$2:$C${ward_end},${prov_letter}5),1)"
+                        );
+                        Some(
+                            DataValidation::new()
+                                .allow_list_formula(Formula::new(formula))
+                                .ignore_blank(true)
+                                .show_error_message(true)
+                                .set_error_style(DataValidationErrorStyle::Stop)
+                                .set_error_title("Xã / Phường")?
+                                .set_error_message(
+                                    "Vui lòng chọn Xã/Phường thuộc Tỉnh/Thành phố đã chọn.",
+                                )?
+                                .show_input_message(false),
+                        )
+                    } else {
+                        None
+                    }
+                }
+                OfficialColumnDropdown::JobRef => {
+                    if catalogs.is_some_and(|c| !c.jobs.is_empty()) {
+                        Some(
+                            DataValidation::new()
+                                .allow_list_formula(Formula::new("=refJobs"))
+                                .ignore_blank(true)
+                                .show_error_message(true)
+                                .set_error_style(DataValidationErrorStyle::Stop)
+                                .set_error_title("Nghề nghiệp")?
+                                .set_error_message(
+                                    "Vui lòng chọn Nghề nghiệp từ danh mục 'DM Nghề nghiệp'.",
+                                )?
+                                .show_input_message(false),
+                        )
+                    } else {
+                        None
+                    }
+                }
+                OfficialColumnDropdown::ExamObjectRef => {
+                    if let Some(cat) = catalogs
+                        && !cat.exam_objects.is_empty()
+                    {
+                        let obj_end = 4 + cat.exam_objects.len();
+                        let formula = format!("='DM Mã đối tượng KSK'!$C$5:$C${obj_end}");
+                        Some(
+                            DataValidation::new()
+                                .allow_list_formula(Formula::new(formula))
+                                .ignore_blank(true)
+                                .show_error_message(true)
+                                .set_error_style(DataValidationErrorStyle::Stop)
+                                .set_error_title("Đối tượng khám")?
+                                .set_error_message(
+                                    "Vui lòng chọn đối tượng từ sheet 'DM Mã đối tượng KSK'.",
+                                )?
+                                .show_input_message(false),
+                        )
+                    } else {
+                        None
+                    }
+                }
+                OfficialColumnDropdown::None | OfficialColumnDropdown::Inline { .. } => {
+                    if let Some(spec) = spec_opt {
+                        build_numeric_or_date_validation(
+                            col_def.header,
+                            spec,
+                            field_meta,
+                            exam_date_col,
+                            &letter,
+                            anchor_row_1based,
+                        )?
+                    } else {
+                        None
+                    }
+                }
+            }
+        };
+
+        if let Some(rule) = dv {
+            ws.add_data_validation(OFFICIAL_FIRST_DATA_ROW, col, last_data_row, col, &rule)?;
+        }
+
+        let is_req = col_def.required
+            || spec_opt.is_some_and(|s| s.required)
+            || col_def.canonical_key == Some(mapping.identifier.column.as_str());
+        if is_req && !col_def.is_auto_seq {
+            let missing_formula = match name_col_letter {
+                Some(name_col) => format!(
+                    "=AND(OR(${name_col}{anchor_row_1based}<>\"\",${id_col_letter}{anchor_row_1based}<>\"\"),{letter}{anchor_row_1based}=\"\")"
+                ),
+                None => format!(
+                    "=AND(${id_col_letter}{anchor_row_1based}<>\"\",{letter}{anchor_row_1based}=\"\")"
+                ),
+            };
+            let cf = ConditionalFormatFormula::new()
+                .set_rule(Formula::new(missing_formula))
+                .set_format(&cf_missing_req_fmt);
+            ws.add_conditional_format(OFFICIAL_FIRST_DATA_ROW, col, last_data_row, col, &cf)?;
+        }
+
+        if let Some((lo, hi)) = field_meta.and_then(|f| f.soft_range) {
+            let cf = ConditionalFormatFormula::new()
+                .set_rule(Formula::new(format!(
+                    "=AND(ISNUMBER({letter}{anchor_row_1based}),OR({letter}{anchor_row_1based}<{lo},{letter}{anchor_row_1based}>{hi}))"
+                )))
+                .set_format(&cf_out_of_range_fmt);
+            ws.add_conditional_format(OFFICIAL_FIRST_DATA_ROW, col, last_data_row, col, &cf)?;
+        }
+    }
+
+    Ok(())
+}
+
+fn official_catalog_header_format() -> Format {
+    Format::new()
+        .set_font_name(FONT_NAME)
+        .set_bold()
+        .set_font_size(11.0)
+        .set_font_color(Color::RGB(FILL_WHITE))
+        .set_background_color(Color::RGB(OFFICIAL_CATALOG_HDR_BG))
+        .set_border(FormatBorder::Thin)
+        .set_border_color(Color::RGB(OFFICIAL_CATALOG_HDR_BORDER))
+        .set_align(FormatAlign::Center)
+        .set_align(FormatAlign::VerticalCenter)
+        .set_text_wrap()
+}
+
+fn official_catalog_cell_format(
+    is_zebra: bool,
+    center: bool,
+    text_fmt: bool,
+    wrap: bool,
+) -> Format {
+    let mut fmt = Format::new()
+        .set_font_name(FONT_NAME)
+        .set_font_size(11.0)
+        .set_font_color(Color::RGB(OFFICIAL_TEXT_DARK))
+        .set_background_color(Color::RGB(if is_zebra {
+            OFFICIAL_ZEBRA_BG
+        } else {
+            FILL_WHITE
+        }))
+        .set_border(FormatBorder::Thin)
+        .set_border_color(Color::RGB(OFFICIAL_BORDER_DATA))
+        .set_align(FormatAlign::VerticalCenter);
+
+    if center {
+        fmt = fmt.set_align(FormatAlign::Center);
+    } else {
+        fmt = fmt.set_align(FormatAlign::Left).set_indent(1);
+    }
+    if wrap {
+        fmt = fmt.set_text_wrap();
+    }
+    if text_fmt {
+        fmt = fmt.set_num_format(style::FMT_TEXT);
+    }
+    fmt
+}
+
+fn build_official_guide_sheet(
+    wb: &mut Workbook,
+    layout: &Official4RowLayout,
+    catalogs: Option<&TemplateCatalogData>,
+    id_col_letter: &str,
+    last_excel_row: u32,
+    examples: bool,
+) -> Result<(), XlsxError> {
+    let guide = wb.add_worksheet();
+    guide.set_name("Hướng dẫn")?;
+    configure_summary_sheet_page(guide, TAB_GUIDE);
+
+    guide.set_column_width(0, 3.0)?;
+    guide.set_column_width(1, 26.0)?;
+    guide.set_column_width(2, 24.0)?;
+    guide.set_column_width(3, 24.0)?;
+    guide.set_column_width(4, 22.0)?;
+    guide.set_column_width(5, 44.0)?;
+
+    let fmt_hero_title = style::hero_title_format(HERO_BG);
+    let fmt_hero_sub = style::hero_subtitle_format();
+    let fmt_sub_count_lbl = Format::new()
+        .set_font_name(FONT_NAME)
+        .set_font_size(10.0)
+        .set_font_color(Color::RGB(TEXT_SUBTITLE))
+        .set_background_color(Color::RGB(SUBTITLE_BG))
+        .set_border_bottom(FormatBorder::Thin)
+        .set_border_bottom_color(Color::RGB(BORDER_LIGHT))
+        .set_align(FormatAlign::Right)
+        .set_align(FormatAlign::VerticalCenter);
+    let fmt_sub_count_val = Format::new()
+        .set_font_name(FONT_NAME)
+        .set_bold()
+        .set_font_size(10.0)
+        .set_num_format("\"Đã nhập: \"#,##0\" dòng\"")
+        .set_font_color(Color::RGB(HERO_BG))
+        .set_background_color(Color::RGB(SUBTITLE_BG))
+        .set_border_bottom(FormatBorder::Thin)
+        .set_border_bottom_color(Color::RGB(BORDER_LIGHT))
+        .set_align(FormatAlign::Right)
+        .set_align(FormatAlign::VerticalCenter);
+
+    guide.set_row_height(1, 27.75)?;
+    guide.set_row_height(2, 21.75)?;
+    guide.merge_range(
+        1,
+        1,
+        1,
+        5,
+        "HƯỚNG DẪN SỬ DỤNG — MẪU NHẬP LIỆU CHUẨN 4 HÀNG HSSK",
+        &fmt_hero_title,
+    )?;
+
+    let sync_note = catalogs
+        .and_then(|c| c.synced_at_display.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|ts| format!("Đồng bộ danh mục: {ts}"))
+        .unwrap_or_else(|| "Danh mục chuẩn tích hợp sẵn".to_string());
+
+    guide.merge_range(
+        2,
+        1,
+        2,
+        3,
+        &format!(
+            "Bố cục 4 hàng chuẩn  ·  {} cột  ·  {sync_note}",
+            layout.columns.len()
+        ),
+        &fmt_hero_sub,
+    )?;
+    guide.write_string_with_format(2, 4, "Tổng dòng dữ liệu:", &fmt_sub_count_lbl)?;
+    let count_formula = format!(
+        "=COUNTA('{}'!{id_col_letter}5:{id_col_letter}{last_excel_row})",
+        layout.sheet_name
+    );
+    guide.write_formula_with_format(
+        2,
+        5,
+        Formula::new(count_formula).set_result(if examples { "2" } else { "0" }),
+        &fmt_sub_count_val,
+    )?;
+
+    let fmt_sec_heading = style::section_heading_format();
+    let fmt_tbl_hdr_left = style::guide_table_header_format(FormatAlign::Left);
+    let fmt_tbl_hdr_center = style::guide_table_header_format(FormatAlign::Center);
+    let fmt_key = style::guide_key_format();
+    let fmt_body = style::guide_body_format();
+    let fmt_link_center = style::link_format(FormatAlign::Center, false);
+
+    // ── 1. 4-row Layout & Dropdown Instructions ──────────────────────────────
+    let mut r: u32 = 4;
+    let instructions: [(&str, &str, f64); 7] = [
+        (
+            "Cấu trúc 4 hàng đầu",
+            "Hàng 1: 5 nhóm chính  ·  Hàng 2: phân nhóm chuyên khoa / xét nghiệm  ·  Hàng 3: tên cột (không sửa)  ·  Hàng 4: hướng dẫn nhập & nút lọc.",
+            28.0,
+        ),
+        (
+            "Vùng nhập dữ liệu",
+            "Nhập dữ liệu từ hàng 5 đến hàng 1004 (1.000 dòng). Cột A (TT) tự động đánh số theo Họ và tên / CCCD, không cần nhập tay.",
+            28.0,
+        ),
+        (
+            "Dòng ví dụ",
+            "Nếu có dòng ví dụ ở hàng 5–6, hãy XOÁ hoặc ghi đè trước khi đẩy dữ liệu thật lên hệ thống.",
+            24.0,
+        ),
+        (
+            "Dropdown Tỉnh & Xã",
+            "Cột Tỉnh/TP lấy từ vùng tên 'refAddress' (sheet DM Địa chỉ). Cột Xã/Phường tự lọc danh sách theo Tỉnh/TP đã chọn ở cùng dòng.",
+            28.0,
+        ),
+        (
+            "Dropdown Nghề & Đối tượng",
+            "Cột Nghề nghiệp lấy từ vùng tên 'refJobs' (sheet DM Nghề nghiệp). Cột Đối tượng KSK lấy từ sheet 'DM Mã đối tượng KSK'.",
+            28.0,
+        ),
+        (
+            "Dropdown phân loại",
+            "Các cột Giới tính, Phân loại thể lực / chuyên khoa / sức khỏe và xét nghiệm miễn dịch hỗ trợ chọn nhanh từ danh sách thả xuống.",
+            28.0,
+        ),
+        (
+            "Cố định & Lọc",
+            "Hàng 1–4 và cột A–B được cố định khi cuộn; nút lọc AutoFilter đặt sẵn ở hàng 4.",
+            24.0,
+        ),
+    ];
+    for (k, v, h) in instructions {
+        guide.set_row_height(r, h)?;
+        guide.write_string_with_format(r, 1, k, &fmt_key)?;
+        guide.merge_range(r, 2, r, 5, v, &fmt_body)?;
+        r += 1;
+    }
+
+    // ── 2. Jump Links to 5 Sections ──────────────────────────────────────────
+    r += 1;
+    guide.set_row_height(r, 24.0)?;
+    guide.merge_range(
+        r,
+        1,
+        r,
+        5,
+        &format!("Điều hướng nhanh — {} nhóm chính", layout.sections.len()),
+        &fmt_sec_heading,
+    )?;
+    r += 1;
+    guide.set_row_height(r, 21.75)?;
+    guide.write_string_with_format(r, 1, "Nhóm chính", &fmt_tbl_hdr_left)?;
+    guide.write_string_with_format(r, 2, "Phạm vi cột", &fmt_tbl_hdr_left)?;
+    guide.merge_range(r, 3, r, 4, "Nội dung chính", &fmt_tbl_hdr_left)?;
+    guide.write_string_with_format(r, 5, "Đi tới sheet 'Dữ liệu'", &fmt_tbl_hdr_center)?;
+    r += 1;
+
+    for sec in layout.sections {
+        let first_letter = col_to_excel_letter(sec.start_col);
+        let last_letter = col_to_excel_letter(sec.end_col);
+        let count = sec.end_col - sec.start_col + 1;
+        let range_label = if first_letter == last_letter {
+            format!("Cột {first_letter} (1 cột)")
+        } else {
+            format!("Cột {first_letter} – {last_letter} ({count} cột)")
+        };
+
+        let fmt_sec_name = Format::new()
+            .set_font_name(FONT_NAME)
+            .set_bold()
+            .set_font_size(10.0)
+            .set_font_color(Color::RGB(sec.banner_bg))
+            .set_background_color(Color::RGB(FILL_WHITE))
+            .set_border_bottom(FormatBorder::Thin)
+            .set_border_bottom_color(Color::RGB(BORDER_HAIRLINE))
+            .set_align(FormatAlign::Left)
+            .set_align(FormatAlign::VerticalCenter)
+            .set_indent(1);
+
+        guide.set_row_height(r, 22.0)?;
+        guide.write_string_with_format(r, 1, sec.title, &fmt_sec_name)?;
+        guide.write_string_with_format(r, 2, &range_label, &fmt_body)?;
+        guide.merge_range(r, 3, r, 4, sec.description, &fmt_body)?;
+        let url = internal_sheet_url(
+            layout.sheet_name,
+            &format!("{first_letter}3"),
+            &format!("Mở cột {first_letter} →"),
+            &format!(
+                "Nhảy tới nhóm '{}' ở sheet {}",
+                sec.title, layout.sheet_name
+            ),
+        );
+        guide.write_url_with_format(r, 5, &url, &fmt_link_center)?;
+        r += 1;
+    }
+
+    // ── 3. Jump Links to 3 Catalog Sheets ────────────────────────────────────
+    r += 1;
+    guide.set_row_height(r, 24.0)?;
+    guide.merge_range(
+        r,
+        1,
+        r,
+        5,
+        "Danh mục tra cứu (3 sheet đính kèm)",
+        &fmt_sec_heading,
+    )?;
+    r += 1;
+    guide.set_row_height(r, 21.75)?;
+    guide.write_string_with_format(r, 1, "Tên sheet danh mục", &fmt_tbl_hdr_left)?;
+    guide.write_string_with_format(r, 2, "Số dòng", &fmt_tbl_hdr_center)?;
+    guide.merge_range(r, 3, r, 4, "Phạm vi sử dụng", &fmt_tbl_hdr_left)?;
+    guide.write_string_with_format(r, 5, "Mở danh mục", &fmt_tbl_hdr_center)?;
+    r += 1;
+
+    let exam_count = catalogs.map_or(0, |c| c.exam_objects.len());
+    let prov_count = catalogs.map_or(0, |c| c.provinces.len());
+    let ward_count = catalogs.map_or(0, |c| c.wards.len());
+    let job_count = catalogs.map_or(0, |c| c.jobs.len());
+
+    let catalog_links = [
+        (
+            "DM Mã đối tượng KSK",
+            "A4",
+            format!("{exam_count} đối tượng"),
+            "Dropdown cho cột 'Đối tượng Khám sức khỏe*'",
+        ),
+        (
+            "DM Địa chỉ",
+            "A1",
+            format!("{prov_count} tỉnh/TP · {ward_count} xã/phường"),
+            "Nguồn refAddress cho Tỉnh/TP và lọc Xã/Phường phụ thuộc",
+        ),
+        (
+            "DM Nghề nghiệp",
+            "A1",
+            format!("{job_count} nghề nghiệp"),
+            "Nguồn refJobs cho cột 'Nghề nghiệp'",
+        ),
+    ];
+
+    for (sheet, cell, count_lbl, desc) in catalog_links {
+        guide.set_row_height(r, 22.0)?;
+        guide.write_string_with_format(r, 1, sheet, &fmt_key)?;
+        guide.write_string_with_format(r, 2, &count_lbl, &fmt_body)?;
+        guide.merge_range(r, 3, r, 4, desc, &fmt_body)?;
+        let url = internal_sheet_url(sheet, cell, &format!("Mở '{sheet}' →"), desc);
+        guide.write_url_with_format(r, 5, &url, &fmt_link_center)?;
+        r += 1;
+    }
+
+    Ok(())
+}
+
+fn build_exam_object_catalog_sheet(
+    wb: &mut Workbook,
+    rows: &[ExamObjectCatalogRow],
+    protect: bool,
+) -> Result<(), XlsxError> {
+    let ws = wb.add_worksheet();
+    ws.set_name("DM Mã đối tượng KSK")?;
+    ws.set_tab_color(Color::RGB(OFFICIAL_TAB_CATALOG));
+    ws.set_zoom(100);
+    ws.set_column_width(0, 7.0)?;
+    ws.set_column_width(1, 20.0)?;
+    ws.set_column_width(2, 56.0)?;
+    ws.set_column_width(3, 56.0)?;
+
+    let fmt_title = Format::new()
+        .set_font_name(FONT_NAME)
+        .set_bold()
+        .set_font_size(14.0)
+        .set_font_color(Color::RGB(OFFICIAL_CATALOG_HDR_BG))
+        .set_align(FormatAlign::Left)
+        .set_align(FormatAlign::VerticalCenter)
+        .set_indent(1);
+    ws.set_row_height(1, 30.0)?;
+    ws.merge_range(
+        1,
+        0,
+        1,
+        3,
+        "PHỤ LỤC: DANH MỤC MÃ ĐỐI TƯỢNG KHÁM SỨC KHỎE",
+        &fmt_title,
+    )?;
+    ws.set_row_height(2, 10.0)?;
+
+    let fmt_hdr = official_catalog_header_format();
+    ws.set_row_height(3, 30.0)?;
+    for (c, h) in ["TT", "MA_DOITUONG_KCB", "Diễn giải", "Ghi chú"]
+        .iter()
+        .enumerate()
+    {
+        ws.write_string_with_format(3, c as u16, *h, &fmt_hdr)?;
+    }
+
+    let fmt_center_w = official_catalog_cell_format(false, true, false, false);
+    let fmt_center_z = official_catalog_cell_format(true, true, false, false);
+    let fmt_code_w = official_catalog_cell_format(false, true, true, false);
+    let fmt_code_z = official_catalog_cell_format(true, true, true, false);
+    let fmt_left_w = official_catalog_cell_format(false, false, false, true);
+    let fmt_left_z = official_catalog_cell_format(true, false, false, true);
+
+    for (idx, item) in rows.iter().enumerate() {
+        let r = 4 + idx as u32;
+        let is_zebra = idx % 2 == 0;
+        ws.set_row_height(r, 26.0)?;
+        ws.write_number_with_format(
+            r,
+            0,
+            (idx + 1) as f64,
+            if is_zebra {
+                &fmt_center_z
+            } else {
+                &fmt_center_w
+            },
+        )?;
+        ws.write_string_with_format(
+            r,
+            1,
+            &item.code,
+            if is_zebra { &fmt_code_z } else { &fmt_code_w },
+        )?;
+        ws.write_string_with_format(
+            r,
+            2,
+            &item.description,
+            if is_zebra { &fmt_left_z } else { &fmt_left_w },
+        )?;
+        ws.write_string_with_format(
+            r,
+            3,
+            &item.note,
+            if is_zebra { &fmt_left_z } else { &fmt_left_w },
+        )?;
+    }
+
+    ws.set_freeze_panes(4, 0)?;
+    if protect {
+        apply_readonly_protection(ws);
+    }
+    Ok(())
+}
+
+fn build_address_catalog_sheet(
+    wb: &mut Workbook,
+    provinces: &[ProvinceCatalogRow],
+    wards: &[WardCatalogRow],
+    protect: bool,
+) -> Result<(), XlsxError> {
+    let ws = wb.add_worksheet();
+    ws.set_name("DM Địa chỉ")?;
+    ws.set_tab_color(Color::RGB(OFFICIAL_TAB_CATALOG));
+    ws.set_zoom(100);
+    ws.set_column_width(0, 26.0)?;
+    ws.set_column_width(1, 11.0)?;
+    ws.set_column_width(2, 26.0)?;
+    ws.set_column_width(3, 30.0)?;
+    ws.set_column_width(4, 11.0)?;
+    ws.set_column_width(5, 14.0)?;
+
+    let fmt_hdr = official_catalog_header_format();
+    ws.set_row_height(0, 26.0)?;
+    for (c, h) in [
+        "Tỉnh / Thành phố",
+        "Mã tỉnh",
+        "Tỉnh / Thành phố (Xã)",
+        "Xã / Phường",
+        "Mã tỉnh",
+        "Mã xã / phường",
+    ]
+    .iter()
+    .enumerate()
+    {
+        ws.write_string_with_format(0, c as u16, *h, &fmt_hdr)?;
+    }
+
+    let fmt_left_w = official_catalog_cell_format(false, false, false, true);
+    let fmt_left_z = official_catalog_cell_format(true, false, false, true);
+    let fmt_code_w = official_catalog_cell_format(false, true, true, false);
+    let fmt_code_z = official_catalog_cell_format(true, true, true, false);
+
+    let total_rows = provinces.len().max(wards.len());
+    for idx in 0..total_rows {
+        let r = 1 + idx as u32;
+        let is_zebra = idx % 2 == 1;
+        let left_fmt = if is_zebra { &fmt_left_z } else { &fmt_left_w };
+        let code_fmt = if is_zebra { &fmt_code_z } else { &fmt_code_w };
+
+        if let Some(prov) = provinces.get(idx) {
+            ws.write_string_with_format(r, 0, &prov.name, left_fmt)?;
+            ws.write_string_with_format(r, 1, &prov.code, code_fmt)?;
+        }
+        if let Some(ward) = wards.get(idx) {
+            ws.write_string_with_format(r, 2, &ward.province_name, left_fmt)?;
+            ws.write_string_with_format(r, 3, &ward.ward_name, left_fmt)?;
+            ws.write_string_with_format(r, 4, &ward.province_code, code_fmt)?;
+            ws.write_string_with_format(r, 5, &ward.ward_code, code_fmt)?;
+        }
+    }
+
+    ws.set_freeze_panes(1, 0)?;
+    if protect {
+        apply_readonly_protection(ws);
+    }
+    Ok(())
+}
+
+fn build_job_catalog_sheet(
+    wb: &mut Workbook,
+    jobs: &[JobCatalogRow],
+    protect: bool,
+) -> Result<(), XlsxError> {
+    let ws = wb.add_worksheet();
+    ws.set_name("DM Nghề nghiệp")?;
+    ws.set_tab_color(Color::RGB(OFFICIAL_TAB_CATALOG));
+    ws.set_zoom(100);
+    ws.set_column_width(0, 56.0)?;
+    ws.set_column_width(1, 18.0)?;
+
+    let fmt_hdr = official_catalog_header_format();
+    ws.set_row_height(0, 28.0)?;
+    ws.write_string_with_format(0, 0, "Tên nghề nghiệp", &fmt_hdr)?;
+    ws.write_string_with_format(0, 1, "Mã nghề nghiệp", &fmt_hdr)?;
+
+    let fmt_left_w = official_catalog_cell_format(false, false, false, true);
+    let fmt_left_z = official_catalog_cell_format(true, false, false, true);
+    let fmt_code_w = official_catalog_cell_format(false, true, true, false);
+    let fmt_code_z = official_catalog_cell_format(true, true, true, false);
+
+    for (idx, job) in jobs.iter().enumerate() {
+        let r = 1 + idx as u32;
+        let is_zebra = idx % 2 == 1;
+        ws.set_row_height(r, 24.0)?;
+        ws.write_string_with_format(
+            r,
+            0,
+            &job.name,
+            if is_zebra { &fmt_left_z } else { &fmt_left_w },
+        )?;
+        ws.write_string_with_format(
+            r,
+            1,
+            &job.code,
+            if is_zebra { &fmt_code_z } else { &fmt_code_w },
+        )?;
+    }
+
+    ws.set_freeze_panes(1, 0)?;
+    if protect {
+        apply_readonly_protection(ws);
+    }
+    Ok(())
+}
+
+fn build_official_4row_workbook(
     schema: &dyn RecordSchema,
     mapping: &MappingConfig,
-    mode: TemplateMode,
+    layout: &Official4RowLayout,
+    catalogs: Option<&TemplateCatalogData>,
+    options: TemplateOptions,
+) -> Result<Workbook, XlsxError> {
+    let mut wb = Workbook::new();
+    let default_fmt = Format::new().set_font_name(FONT_NAME).set_font_size(11.0);
+    wb.set_default_format(&default_fmt, 20, 64)?;
+
+    let ws = wb.add_worksheet();
+    ws.set_name(layout.sheet_name)?;
+    configure_data_sheet_page(ws, TAB_DATA, 0, 3)?;
+    ws.set_active(true);
+    ws.set_default_row_height(26.0);
+    ws.set_formula_result_default("");
+
+    ws.set_row_height(0, 24.0)?;
+    ws.set_row_height(1, 24.0)?;
+    ws.set_row_height(2, 57.0)?;
+    ws.set_row_height(3, 93.0)?;
+
+    for sec in layout.sections {
+        let banner_fmt = official_banner_format(sec);
+        if sec.merge_rows_1_2 {
+            ws.merge_range(0, sec.start_col, 1, sec.end_col, sec.title, &banner_fmt)?;
+        } else if sec.start_col < sec.end_col {
+            ws.merge_range(0, sec.start_col, 0, sec.end_col, sec.title, &banner_fmt)?;
+        } else {
+            ws.write_string_with_format(0, sec.start_col, sec.title, &banner_fmt)?;
+        }
+    }
+
+    let mut covered_row3 = vec![false; layout.columns.len()];
+    for sub in layout.sub_groups {
+        let sub_fmt = official_subgroup_format(sub);
+        if sub.merge_rows_2_3 {
+            ws.merge_range(1, sub.start_col, 2, sub.end_col, sub.title, &sub_fmt)?;
+            for col in sub.start_col..=sub.end_col {
+                if let Some(slot) = covered_row3.get_mut(col as usize) {
+                    *slot = true;
+                }
+            }
+        } else if sub.start_col < sub.end_col {
+            ws.merge_range(1, sub.start_col, 1, sub.end_col, sub.title, &sub_fmt)?;
+        } else {
+            ws.write_string_with_format(1, sub.start_col, sub.title, &sub_fmt)?;
+        }
+    }
+
+    let mut header_fmts: Vec<Format> = Vec::with_capacity(layout.sections.len());
+    let mut hint_fmts: Vec<Format> = Vec::with_capacity(layout.sections.len());
+    for sec in layout.sections {
+        header_fmts.push(official_header_format(sec));
+        hint_fmts.push(official_hint_format(sec));
+    }
+
+    for (c_idx, col_def) in layout.columns.iter().enumerate() {
+        let col = c_idx as u16;
+        let sec_idx = layout
+            .sections
+            .iter()
+            .position(|s| col >= s.start_col && col <= s.end_col);
+        let fallback_sec = owning_section(layout.sections, col);
+
+        if !covered_row3[c_idx] {
+            if let Some(si) = sec_idx {
+                ws.write_string_with_format(2, col, col_def.header, &header_fmts[si])?;
+            } else if let Some(sec) = fallback_sec {
+                ws.write_string_with_format(2, col, col_def.header, &official_header_format(sec))?;
+            }
+        }
+
+        if let Some(si) = sec_idx {
+            ws.write_string_with_format(3, col, col_def.hint, &hint_fmts[si])?;
+        } else if let Some(sec) = fallback_sec {
+            ws.write_string_with_format(3, col, col_def.hint, &official_hint_format(sec))?;
+        }
+
+        ws.set_column_width(col, col_def.width)?;
+    }
+
+    let data_count = layout.data_row_count.max(1);
+    let last_data_row = OFFICIAL_FIRST_DATA_ROW + data_count - 1;
+    ws.set_freeze_panes(layout.freeze_rows, layout.freeze_cols)?;
+    if !layout.columns.is_empty() {
+        ws.autofilter(3, 0, last_data_row, (layout.columns.len() - 1) as u16)?;
+    }
+
+    let id_col_letter = layout
+        .columns
+        .iter()
+        .position(|c| {
+            c.canonical_key == Some(mapping.identifier.column.as_str())
+                || c.canonical_key
+                    .and_then(|k| mapping.columns.get(k))
+                    .is_some_and(|s| {
+                        s.target == "citizenIdentification" || s.target == "medicalIdentifierCode"
+                    })
+        })
+        .map(|idx| col_to_excel_letter(idx as u16))
+        .unwrap_or_else(|| {
+            if layout.columns.len() > 4 {
+                "E".to_string()
+            } else {
+                "A".to_string()
+            }
+        });
+
+    let name_col_letter = layout
+        .columns
+        .iter()
+        .position(|c| {
+            c.canonical_key
+                .and_then(|k| mapping.columns.get(k))
+                .is_some_and(|s| s.target == "fullname")
+        })
+        .map(|idx| col_to_excel_letter(idx as u16))
+        .or_else(|| (layout.columns.len() > 1).then(|| "B".to_string()));
+
+    let exam_date_col = layout
+        .columns
+        .iter()
+        .position(|c| {
+            c.canonical_key
+                .and_then(|k| mapping.columns.get(k))
+                .is_some_and(|s| s.target == "examinationDate")
+        })
+        .map(|idx| col_to_excel_letter(idx as u16));
+
+    let cell_formats: Vec<[Format; 2]> = layout
+        .columns
+        .iter()
+        .map(|col_def| {
+            let unlocked = options.protect && !col_def.is_auto_seq;
+            [
+                official_data_cell_format(col_def, false, unlocked),
+                official_data_cell_format(col_def, true, unlocked),
+            ]
+        })
+        .collect();
+
+    let normal_text = mapping.defaults.normal_desc_value.as_str();
+
+    for row in OFFICIAL_FIRST_DATA_ROW..=last_data_row {
+        ws.set_row_height(row, 26.0)?;
+        let zebra = (row % 2 == 1) as usize;
+        let excel_row = row + 1;
+
+        for (c_idx, col_def) in layout.columns.iter().enumerate() {
+            let col = c_idx as u16;
+            let fmt = &cell_formats[c_idx][zebra];
+
+            if col_def.is_auto_seq {
+                let formula_str = match &name_col_letter {
+                    Some(name_col) => format!(
+                        "=IF(AND(${name_col}{excel_row}=\"\",${id_col_letter}{excel_row}=\"\"),\"\",ROW()-4)"
+                    ),
+                    None => format!("=IF(${id_col_letter}{excel_row}=\"\",\"\",ROW()-4)"),
+                };
+                let cached = if options.examples && row == OFFICIAL_FIRST_DATA_ROW {
+                    "1"
+                } else if options.examples && row == OFFICIAL_FIRST_DATA_ROW + 1 {
+                    "2"
+                } else {
+                    ""
+                };
+                let formula = Formula::new(formula_str).set_result(cached);
+                ws.write_formula_with_format(row, col, formula, fmt)?;
+            } else if options.examples && row < OFFICIAL_FIRST_DATA_ROW + 2 {
+                let ex_idx = (row - OFFICIAL_FIRST_DATA_ROW) as usize;
+                let ex_val = if !matches!(col_def.examples[ex_idx].kind(), ExampleValKind::Empty) {
+                    col_def.examples[ex_idx]
+                } else {
+                    col_def
+                        .canonical_key
+                        .and_then(|k| mapping.columns.get(k))
+                        .and_then(|spec| find_field(schema, &spec.target))
+                        .map(|f| f.examples[ex_idx])
+                        .unwrap_or(ExampleVal::EMPTY)
+                };
+                write_official_example_cell(ws, row, col, col_def, &ex_val, normal_text, fmt)?;
+            } else {
+                ws.write_blank(row, col, fmt)?;
+            }
+        }
+    }
+
+    let sel_row = if options.examples {
+        OFFICIAL_FIRST_DATA_ROW + 2
+    } else {
+        OFFICIAL_FIRST_DATA_ROW
+    };
+    let sel_col = layout
+        .freeze_cols
+        .min(layout.columns.len().saturating_sub(1) as u16);
+    ws.set_selection(sel_row, sel_col, sel_row, sel_col)?;
+
+    add_official_validations_and_cf(
+        ws,
+        &OfficialValidationContext {
+            schema,
+            mapping,
+            layout,
+            catalogs,
+            last_data_row,
+            id_col_letter: &id_col_letter,
+            name_col_letter: name_col_letter.as_deref(),
+            exam_date_col: exam_date_col.as_deref(),
+        },
+    )?;
+
+    if options.protect {
+        apply_protection(ws);
+    }
+
+    if let Some(cat) = catalogs {
+        if !cat.provinces.is_empty() {
+            let prov_end = 1 + cat.provinces.len();
+            wb.define_name("refAddress", &format!("='DM Địa chỉ'!$A$2:$A${prov_end}"))?;
+        }
+        if !cat.jobs.is_empty() {
+            let job_end = 1 + cat.jobs.len();
+            wb.define_name("refJobs", &format!("='DM Nghề nghiệp'!$A$2:$A${job_end}"))?;
+        }
+    }
+
+    build_official_guide_sheet(
+        &mut wb,
+        layout,
+        catalogs,
+        &id_col_letter,
+        last_data_row + 1,
+        options.examples,
+    )?;
+
+    let empty_exam: &[ExamObjectCatalogRow] = &[];
+    let empty_prov: &[ProvinceCatalogRow] = &[];
+    let empty_ward: &[WardCatalogRow] = &[];
+    let empty_job: &[JobCatalogRow] = &[];
+
+    build_exam_object_catalog_sheet(
+        &mut wb,
+        catalogs.map_or(empty_exam, |c| c.exam_objects.as_slice()),
+        options.protect,
+    )?;
+    build_address_catalog_sheet(
+        &mut wb,
+        catalogs.map_or(empty_prov, |c| c.provinces.as_slice()),
+        catalogs.map_or(empty_ward, |c| c.wards.as_slice()),
+        options.protect,
+    )?;
+    build_job_catalog_sheet(
+        &mut wb,
+        catalogs.map_or(empty_job, |c| c.jobs.as_slice()),
+        options.protect,
+    )?;
+
+    Ok(wb)
+}
+
+/// Write an `.xlsx` template derived from `schema` + `mapping` with optional embedded catalogs.
+pub fn make_template_with_catalogs(
     out_path: &Path,
-    examples: bool,
-    protect: bool,
+    mapping: &MappingConfig,
+    schema: &dyn RecordSchema,
+    catalogs: Option<&TemplateCatalogData>,
+    options: TemplateOptions,
 ) -> Result<PathBuf, HsskError> {
-    let effective_mapping = match mode {
+    let effective_mapping = match options.mode {
         TemplateMode::Create => mapping.clone(),
         TemplateMode::Update => filter_update_mapping(mapping)?,
         TemplateMode::Delete => filter_delete_mapping(mapping)?,
@@ -1412,8 +2728,21 @@ pub fn make_template(
         fs::create_dir_all(parent)?;
     }
 
-    let mut wb = build_workbook(schema, &effective_mapping, mode, examples, protect)
-        .map_err(|e| HsskError::Config(format!("Failed to build Excel template: {e}")))?;
+    let mut wb = if options.mode == TemplateMode::Create
+        && let Some(layout) = schema.official_4row_layout()
+    {
+        build_official_4row_workbook(schema, &effective_mapping, layout, catalogs, options)
+    } else {
+        build_workbook(
+            schema,
+            &effective_mapping,
+            options.mode,
+            options.examples,
+            options.protect,
+        )
+    }
+    .map_err(|e| HsskError::Config(format!("Failed to build Excel template: {e}")))?;
+
     wb.save(out_path).map_err(|e| {
         HsskError::Config(format!(
             "Failed to write Excel template {}: {e}",
@@ -1422,6 +2751,28 @@ pub fn make_template(
     })?;
 
     Ok(out_path.to_path_buf())
+}
+
+/// Write an `.xlsx` template derived from `schema` + `mapping` for `mode`.
+pub fn make_template(
+    schema: &dyn RecordSchema,
+    mapping: &MappingConfig,
+    mode: TemplateMode,
+    out_path: &Path,
+    examples: bool,
+    protect: bool,
+) -> Result<PathBuf, HsskError> {
+    make_template_with_catalogs(
+        out_path,
+        mapping,
+        schema,
+        None,
+        TemplateOptions {
+            mode,
+            examples,
+            protect,
+        },
+    )
 }
 
 #[cfg(test)]
@@ -1507,6 +2858,8 @@ mod tests {
             required: true,
             out_format: "%d/%m/%Y".to_string(),
             default_time: None,
+            options: Vec::new(),
+            strict: None,
         };
         let datetime_spec = ColumnSpec {
             target: "finishExaminationDate".to_string(),
@@ -1514,6 +2867,8 @@ mod tests {
             required: true,
             out_format: "%d/%m/%Y %H:%M:%S".to_string(),
             default_time: None,
+            options: Vec::new(),
+            strict: None,
         };
 
         let date_col = TemplateColumn {

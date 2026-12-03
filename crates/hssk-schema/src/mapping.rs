@@ -123,6 +123,10 @@ pub struct ColumnSpec {
     pub out_format: String,
     #[serde(default)]
     pub default_time: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strict: Option<bool>,
 }
 
 /// Specification identifying the column that holds the patient lookup key (`medicalIdentifierCode`).

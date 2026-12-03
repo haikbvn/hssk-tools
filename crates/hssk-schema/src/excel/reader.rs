@@ -3,7 +3,7 @@
 //! Preserves original worksheet column order and both typed [`CellValue`]s (for exact coercion
 //! parity) and raw string representations (`raw_strings: IndexMap<String, String>`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use calamine::{Data, Reader, open_workbook_auto};
@@ -220,8 +220,16 @@ fn data_to_cell_value(cell: &Data) -> CellValue {
 ///
 /// `check_headers` suppresses `LOG_UNMAPPED_COLUMNS` warnings for these headers so templates
 /// containing display context columns stay warning-free while genuinely unknown columns still warn.
-pub const STANDARD_DISPLAY_COLUMNS: &[&str] =
-    &["STT", "Họ và tên", "Ngày tháng năm sinh", "Giới tính"];
+pub const STANDARD_DISPLAY_COLUMNS: &[&str] = &[
+    "STT",
+    "Họ và tên",
+    "Ngày tháng năm sinh",
+    "Giới tính",
+    "TT",
+    "Nơi công tác, học tập",
+    "Ngày đo*",
+    "Mã Cơ sở KCB thực hiện khám*",
+];
 
 const HINT_ROW_MARKERS: &[&str] = &[
     "\n",
@@ -232,9 +240,426 @@ const HINT_ROW_MARKERS: &[&str] = &[
     "Số thập phân",
     "dd/mm/yyyy",
     "(bắt buộc)",
+    "Nhập theo định dạng:",
+    "Nhập theo mã dưới:",
 ];
 
 const IDENTIFIER_HINT_MARKERS: &[&str] = &["\n", "bắt buộc", "CCCD", "Mã hồ sơ"];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VnShape {
+    Circumflex, // \u{0302}: â, ê, ô
+    Breve,      // \u{0306}: ă
+    Horn,       // \u{031B}: ơ, ư
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VnTone {
+    Grave,    // \u{0300}
+    Acute,    // \u{0301}
+    Tilde,    // \u{0303}
+    Hook,     // \u{0309}
+    DotBelow, // \u{0323}
+}
+
+fn combining_shape(ch: char) -> Option<VnShape> {
+    match ch {
+        '\u{0302}' => Some(VnShape::Circumflex),
+        '\u{0306}' => Some(VnShape::Breve),
+        '\u{031B}' => Some(VnShape::Horn),
+        _ => None,
+    }
+}
+
+fn combining_tone(ch: char) -> Option<VnTone> {
+    match ch {
+        '\u{0300}' => Some(VnTone::Grave),
+        '\u{0301}' => Some(VnTone::Acute),
+        '\u{0303}' => Some(VnTone::Tilde),
+        '\u{0309}' => Some(VnTone::Hook),
+        '\u{0323}' => Some(VnTone::DotBelow),
+        _ => None,
+    }
+}
+
+fn decompose_vn_vowel(ch: char) -> Option<(char, Option<VnShape>, Option<VnTone>)> {
+    use VnShape::*;
+    use VnTone::*;
+    Some(match ch {
+        'a' | 'A' => (ch, None, None),
+        'à' => ('a', None, Some(Grave)),
+        'À' => ('A', None, Some(Grave)),
+        'á' => ('a', None, Some(Acute)),
+        'Á' => ('A', None, Some(Acute)),
+        'ã' => ('a', None, Some(Tilde)),
+        'Ã' => ('A', None, Some(Tilde)),
+        'ả' => ('a', None, Some(Hook)),
+        'Ả' => ('A', None, Some(Hook)),
+        'ạ' => ('a', None, Some(DotBelow)),
+        'Ạ' => ('A', None, Some(DotBelow)),
+        'â' => ('a', Some(Circumflex), None),
+        'Â' => ('A', Some(Circumflex), None),
+        'ầ' => ('a', Some(Circumflex), Some(Grave)),
+        'Ầ' => ('A', Some(Circumflex), Some(Grave)),
+        'ấ' => ('a', Some(Circumflex), Some(Acute)),
+        'Ấ' => ('A', Some(Circumflex), Some(Acute)),
+        'ẫ' => ('a', Some(Circumflex), Some(Tilde)),
+        'Ẫ' => ('A', Some(Circumflex), Some(Tilde)),
+        'ẩ' => ('a', Some(Circumflex), Some(Hook)),
+        'Ẩ' => ('A', Some(Circumflex), Some(Hook)),
+        'ậ' => ('a', Some(Circumflex), Some(DotBelow)),
+        'Ậ' => ('A', Some(Circumflex), Some(DotBelow)),
+        'ă' => ('a', Some(Breve), None),
+        'Ă' => ('A', Some(Breve), None),
+        'ằ' => ('a', Some(Breve), Some(Grave)),
+        'Ằ' => ('A', Some(Breve), Some(Grave)),
+        'ắ' => ('a', Some(Breve), Some(Acute)),
+        'Ắ' => ('A', Some(Breve), Some(Acute)),
+        'ẵ' => ('a', Some(Breve), Some(Tilde)),
+        'Ẵ' => ('A', Some(Breve), Some(Tilde)),
+        'ẳ' => ('a', Some(Breve), Some(Hook)),
+        'Ẳ' => ('A', Some(Breve), Some(Hook)),
+        'ặ' => ('a', Some(Breve), Some(DotBelow)),
+        'Ặ' => ('A', Some(Breve), Some(DotBelow)),
+
+        'e' | 'E' => (ch, None, None),
+        'è' => ('e', None, Some(Grave)),
+        'È' => ('E', None, Some(Grave)),
+        'é' => ('e', None, Some(Acute)),
+        'É' => ('E', None, Some(Acute)),
+        'ẽ' => ('e', None, Some(Tilde)),
+        'Ẽ' => ('E', None, Some(Tilde)),
+        'ẻ' => ('e', None, Some(Hook)),
+        'Ẻ' => ('E', None, Some(Hook)),
+        'ẹ' => ('e', None, Some(DotBelow)),
+        'Ẹ' => ('E', None, Some(DotBelow)),
+        'ê' => ('e', Some(Circumflex), None),
+        'Ê' => ('E', Some(Circumflex), None),
+        'ề' => ('e', Some(Circumflex), Some(Grave)),
+        'Ề' => ('E', Some(Circumflex), Some(Grave)),
+        'ế' => ('e', Some(Circumflex), Some(Acute)),
+        'Ế' => ('E', Some(Circumflex), Some(Acute)),
+        'ễ' => ('e', Some(Circumflex), Some(Tilde)),
+        'Ễ' => ('E', Some(Circumflex), Some(Tilde)),
+        'ể' => ('e', Some(Circumflex), Some(Hook)),
+        'Ể' => ('E', Some(Circumflex), Some(Hook)),
+        'ệ' => ('e', Some(Circumflex), Some(DotBelow)),
+        'Ệ' => ('E', Some(Circumflex), Some(DotBelow)),
+
+        'i' | 'I' => (ch, None, None),
+        'ì' => ('i', None, Some(Grave)),
+        'Ì' => ('I', None, Some(Grave)),
+        'í' => ('i', None, Some(Acute)),
+        'Í' => ('I', None, Some(Acute)),
+        'ĩ' => ('i', None, Some(Tilde)),
+        'Ĩ' => ('I', None, Some(Tilde)),
+        'ỉ' => ('i', None, Some(Hook)),
+        'Ỉ' => ('I', None, Some(Hook)),
+        'ị' => ('i', None, Some(DotBelow)),
+        'Ị' => ('I', None, Some(DotBelow)),
+
+        'o' | 'O' => (ch, None, None),
+        'ò' => ('o', None, Some(Grave)),
+        'Ò' => ('O', None, Some(Grave)),
+        'ó' => ('o', None, Some(Acute)),
+        'Ó' => ('O', None, Some(Acute)),
+        'õ' => ('o', None, Some(Tilde)),
+        'Õ' => ('O', None, Some(Tilde)),
+        'ỏ' => ('o', None, Some(Hook)),
+        'Ỏ' => ('O', None, Some(Hook)),
+        'ọ' => ('o', None, Some(DotBelow)),
+        'Ọ' => ('O', None, Some(DotBelow)),
+        'ô' => ('o', Some(Circumflex), None),
+        'Ô' => ('O', Some(Circumflex), None),
+        'ồ' => ('o', Some(Circumflex), Some(Grave)),
+        'Ồ' => ('O', Some(Circumflex), Some(Grave)),
+        'ố' => ('o', Some(Circumflex), Some(Acute)),
+        'Ố' => ('O', Some(Circumflex), Some(Acute)),
+        'ỗ' => ('o', Some(Circumflex), Some(Tilde)),
+        'Ỗ' => ('O', Some(Circumflex), Some(Tilde)),
+        'ổ' => ('o', Some(Circumflex), Some(Hook)),
+        'Ổ' => ('O', Some(Circumflex), Some(Hook)),
+        'ộ' => ('o', Some(Circumflex), Some(DotBelow)),
+        'Ộ' => ('O', Some(Circumflex), Some(DotBelow)),
+        'ơ' => ('o', Some(Horn), None),
+        'Ơ' => ('O', Some(Horn), None),
+        'ờ' => ('o', Some(Horn), Some(Grave)),
+        'Ờ' => ('O', Some(Horn), Some(Grave)),
+        'ớ' => ('o', Some(Horn), Some(Acute)),
+        'Ớ' => ('O', Some(Horn), Some(Acute)),
+        'ỡ' => ('o', Some(Horn), Some(Tilde)),
+        'Ỡ' => ('O', Some(Horn), Some(Tilde)),
+        'ở' => ('o', Some(Horn), Some(Hook)),
+        'Ở' => ('O', Some(Horn), Some(Hook)),
+        'ợ' => ('o', Some(Horn), Some(DotBelow)),
+        'Ợ' => ('O', Some(Horn), Some(DotBelow)),
+
+        'u' | 'U' => (ch, None, None),
+        'ù' => ('u', None, Some(Grave)),
+        'Ù' => ('U', None, Some(Grave)),
+        'ú' => ('u', None, Some(Acute)),
+        'Ú' => ('U', None, Some(Acute)),
+        'ũ' => ('u', None, Some(Tilde)),
+        'Ũ' => ('U', None, Some(Tilde)),
+        'ủ' => ('u', None, Some(Hook)),
+        'Ủ' => ('U', None, Some(Hook)),
+        'ụ' => ('u', None, Some(DotBelow)),
+        'Ụ' => ('U', None, Some(DotBelow)),
+        'ư' => ('u', Some(Horn), None),
+        'Ư' => ('U', Some(Horn), None),
+        'ừ' => ('u', Some(Horn), Some(Grave)),
+        'Ừ' => ('U', Some(Horn), Some(Grave)),
+        'ứ' => ('u', Some(Horn), Some(Acute)),
+        'Ứ' => ('U', Some(Horn), Some(Acute)),
+        'ữ' => ('u', Some(Horn), Some(Tilde)),
+        'Ữ' => ('U', Some(Horn), Some(Tilde)),
+        'ử' => ('u', Some(Horn), Some(Hook)),
+        'Ử' => ('U', Some(Horn), Some(Hook)),
+        'ự' => ('u', Some(Horn), Some(DotBelow)),
+        'Ự' => ('U', Some(Horn), Some(DotBelow)),
+
+        'y' | 'Y' => (ch, None, None),
+        'ỳ' => ('y', None, Some(Grave)),
+        'Ỳ' => ('Y', None, Some(Grave)),
+        'ý' => ('y', None, Some(Acute)),
+        'Ý' => ('Y', None, Some(Acute)),
+        'ỹ' => ('y', None, Some(Tilde)),
+        'Ỹ' => ('Y', None, Some(Tilde)),
+        'ỷ' => ('y', None, Some(Hook)),
+        'Ỷ' => ('Y', None, Some(Hook)),
+        'ỵ' => ('y', None, Some(DotBelow)),
+        'Ỵ' => ('Y', None, Some(DotBelow)),
+        _ => return None,
+    })
+}
+
+fn compose_vn_vowel(base: char, shape: Option<VnShape>, tone: Option<VnTone>) -> Option<char> {
+    use VnShape::*;
+    use VnTone::*;
+    Some(match (base, shape, tone) {
+        ('a', None, None) => 'a',
+        ('A', None, None) => 'A',
+        ('a', None, Some(Grave)) => 'à',
+        ('A', None, Some(Grave)) => 'À',
+        ('a', None, Some(Acute)) => 'á',
+        ('A', None, Some(Acute)) => 'Á',
+        ('a', None, Some(Tilde)) => 'ã',
+        ('A', None, Some(Tilde)) => 'Ã',
+        ('a', None, Some(Hook)) => 'ả',
+        ('A', None, Some(Hook)) => 'Ả',
+        ('a', None, Some(DotBelow)) => 'ạ',
+        ('A', None, Some(DotBelow)) => 'Ạ',
+        ('a', Some(Circumflex), None) => 'â',
+        ('A', Some(Circumflex), None) => 'Â',
+        ('a', Some(Circumflex), Some(Grave)) => 'ầ',
+        ('A', Some(Circumflex), Some(Grave)) => 'Ầ',
+        ('a', Some(Circumflex), Some(Acute)) => 'ấ',
+        ('A', Some(Circumflex), Some(Acute)) => 'Ấ',
+        ('a', Some(Circumflex), Some(Tilde)) => 'ẫ',
+        ('A', Some(Circumflex), Some(Tilde)) => 'Ẫ',
+        ('a', Some(Circumflex), Some(Hook)) => 'ẩ',
+        ('A', Some(Circumflex), Some(Hook)) => 'Ẩ',
+        ('a', Some(Circumflex), Some(DotBelow)) => 'ậ',
+        ('A', Some(Circumflex), Some(DotBelow)) => 'Ậ',
+        ('a', Some(Breve), None) => 'ă',
+        ('A', Some(Breve), None) => 'Ă',
+        ('a', Some(Breve), Some(Grave)) => 'ằ',
+        ('A', Some(Breve), Some(Grave)) => 'Ằ',
+        ('a', Some(Breve), Some(Acute)) => 'ắ',
+        ('A', Some(Breve), Some(Acute)) => 'Ắ',
+        ('a', Some(Breve), Some(Tilde)) => 'ẵ',
+        ('A', Some(Breve), Some(Tilde)) => 'Ẵ',
+        ('a', Some(Breve), Some(Hook)) => 'ẳ',
+        ('A', Some(Breve), Some(Hook)) => 'Ẳ',
+        ('a', Some(Breve), Some(DotBelow)) => 'ặ',
+        ('A', Some(Breve), Some(DotBelow)) => 'Ặ',
+
+        ('e', None, None) => 'e',
+        ('E', None, None) => 'E',
+        ('e', None, Some(Grave)) => 'è',
+        ('E', None, Some(Grave)) => 'È',
+        ('e', None, Some(Acute)) => 'é',
+        ('E', None, Some(Acute)) => 'É',
+        ('e', None, Some(Tilde)) => 'ẽ',
+        ('E', None, Some(Tilde)) => 'Ẽ',
+        ('e', None, Some(Hook)) => 'ẻ',
+        ('E', None, Some(Hook)) => 'Ẻ',
+        ('e', None, Some(DotBelow)) => 'ẹ',
+        ('E', None, Some(DotBelow)) => 'Ẹ',
+        ('e', Some(Circumflex), None) => 'ê',
+        ('E', Some(Circumflex), None) => 'Ê',
+        ('e', Some(Circumflex), Some(Grave)) => 'ề',
+        ('E', Some(Circumflex), Some(Grave)) => 'Ề',
+        ('e', Some(Circumflex), Some(Acute)) => 'ế',
+        ('E', Some(Circumflex), Some(Acute)) => 'Ế',
+        ('e', Some(Circumflex), Some(Tilde)) => 'ễ',
+        ('E', Some(Circumflex), Some(Tilde)) => 'Ễ',
+        ('e', Some(Circumflex), Some(Hook)) => 'ể',
+        ('E', Some(Circumflex), Some(Hook)) => 'Ể',
+        ('e', Some(Circumflex), Some(DotBelow)) => 'ệ',
+        ('E', Some(Circumflex), Some(DotBelow)) => 'Ệ',
+
+        ('i', None, None) => 'i',
+        ('I', None, None) => 'I',
+        ('i', None, Some(Grave)) => 'ì',
+        ('I', None, Some(Grave)) => 'Ì',
+        ('i', None, Some(Acute)) => 'í',
+        ('I', None, Some(Acute)) => 'Í',
+        ('i', None, Some(Tilde)) => 'ĩ',
+        ('I', None, Some(Tilde)) => 'Ĩ',
+        ('i', None, Some(Hook)) => 'ỉ',
+        ('I', None, Some(Hook)) => 'Ỉ',
+        ('i', None, Some(DotBelow)) => 'ị',
+        ('I', None, Some(DotBelow)) => 'Ị',
+
+        ('o', None, None) => 'o',
+        ('O', None, None) => 'O',
+        ('o', None, Some(Grave)) => 'ò',
+        ('O', None, Some(Grave)) => 'Ò',
+        ('o', None, Some(Acute)) => 'ó',
+        ('O', None, Some(Acute)) => 'Ó',
+        ('o', None, Some(Tilde)) => 'õ',
+        ('O', None, Some(Tilde)) => 'Õ',
+        ('o', None, Some(Hook)) => 'ỏ',
+        ('O', None, Some(Hook)) => 'Ỏ',
+        ('o', None, Some(DotBelow)) => 'ọ',
+        ('O', None, Some(DotBelow)) => 'Ọ',
+        ('o', Some(Circumflex), None) => 'ô',
+        ('O', Some(Circumflex), None) => 'Ô',
+        ('o', Some(Circumflex), Some(Grave)) => 'ồ',
+        ('O', Some(Circumflex), Some(Grave)) => 'Ồ',
+        ('o', Some(Circumflex), Some(Acute)) => 'ố',
+        ('O', Some(Circumflex), Some(Acute)) => 'Ố',
+        ('o', Some(Circumflex), Some(Tilde)) => 'ỗ',
+        ('O', Some(Circumflex), Some(Tilde)) => 'Ỗ',
+        ('o', Some(Circumflex), Some(Hook)) => 'ổ',
+        ('O', Some(Circumflex), Some(Hook)) => 'Ổ',
+        ('o', Some(Circumflex), Some(DotBelow)) => 'ộ',
+        ('O', Some(Circumflex), Some(DotBelow)) => 'Ộ',
+        ('o', Some(Horn), None) => 'ơ',
+        ('O', Some(Horn), None) => 'Ơ',
+        ('o', Some(Horn), Some(Grave)) => 'ờ',
+        ('O', Some(Horn), Some(Grave)) => 'Ờ',
+        ('o', Some(Horn), Some(Acute)) => 'ớ',
+        ('O', Some(Horn), Some(Acute)) => 'Ớ',
+        ('o', Some(Horn), Some(Tilde)) => 'ỡ',
+        ('O', Some(Horn), Some(Tilde)) => 'Ỡ',
+        ('o', Some(Horn), Some(Hook)) => 'ở',
+        ('O', Some(Horn), Some(Hook)) => 'Ở',
+        ('o', Some(Horn), Some(DotBelow)) => 'ợ',
+        ('O', Some(Horn), Some(DotBelow)) => 'Ợ',
+
+        ('u', None, None) => 'u',
+        ('U', None, None) => 'U',
+        ('u', None, Some(Grave)) => 'ù',
+        ('U', None, Some(Grave)) => 'Ù',
+        ('u', None, Some(Acute)) => 'ú',
+        ('U', None, Some(Acute)) => 'Ú',
+        ('u', None, Some(Tilde)) => 'ũ',
+        ('U', None, Some(Tilde)) => 'Ũ',
+        ('u', None, Some(Hook)) => 'ủ',
+        ('U', None, Some(Hook)) => 'Ủ',
+        ('u', None, Some(DotBelow)) => 'ụ',
+        ('U', None, Some(DotBelow)) => 'Ụ',
+        ('u', Some(Horn), None) => 'ư',
+        ('U', Some(Horn), None) => 'Ư',
+        ('u', Some(Horn), Some(Grave)) => 'ừ',
+        ('U', Some(Horn), Some(Grave)) => 'Ừ',
+        ('u', Some(Horn), Some(Acute)) => 'ứ',
+        ('U', Some(Horn), Some(Acute)) => 'Ứ',
+        ('u', Some(Horn), Some(Tilde)) => 'ữ',
+        ('U', Some(Horn), Some(Tilde)) => 'Ữ',
+        ('u', Some(Horn), Some(Hook)) => 'ử',
+        ('U', Some(Horn), Some(Hook)) => 'Ử',
+        ('u', Some(Horn), Some(DotBelow)) => 'ự',
+        ('U', Some(Horn), Some(DotBelow)) => 'Ự',
+
+        ('y', None, None) => 'y',
+        ('Y', None, None) => 'Y',
+        ('y', None, Some(Grave)) => 'ỳ',
+        ('Y', None, Some(Grave)) => 'Ỳ',
+        ('y', None, Some(Acute)) => 'ý',
+        ('Y', None, Some(Acute)) => 'Ý',
+        ('y', None, Some(Tilde)) => 'ỹ',
+        ('Y', None, Some(Tilde)) => 'Ỹ',
+        ('y', None, Some(Hook)) => 'ỷ',
+        ('Y', None, Some(Hook)) => 'Ỷ',
+        ('y', None, Some(DotBelow)) => 'ỵ',
+        ('Y', None, Some(DotBelow)) => 'Ỵ',
+        _ => return None,
+    })
+}
+
+fn nfc_vietnamese(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut iter = raw.chars().peekable();
+    while let Some(ch) = iter.next() {
+        if let Some((base, mut shape, mut tone)) = decompose_vn_vowel(ch) {
+            let mut trailing = Vec::new();
+            while let Some(&next) = iter.peek() {
+                if let Some(s) = combining_shape(next)
+                    && shape.is_none()
+                    && compose_vn_vowel(base, Some(s), tone).is_some()
+                {
+                    shape = Some(s);
+                    iter.next();
+                } else if let Some(t) = combining_tone(next)
+                    && tone.is_none()
+                    && compose_vn_vowel(base, shape, Some(t)).is_some()
+                {
+                    tone = Some(t);
+                    iter.next();
+                } else if ('\u{0300}'..='\u{036F}').contains(&next) {
+                    trailing.push(next);
+                    iter.next();
+                } else {
+                    break;
+                }
+            }
+            if let Some(composed) = compose_vn_vowel(base, shape, tone) {
+                out.push(composed);
+            } else {
+                out.push(ch);
+            }
+            for extra in trailing {
+                out.push(extra);
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Normalize an Excel header or mapping key:
+/// - Composes Vietnamese NFD combining marks (including `a\u{0323}` -> `ạ`, `ê\u{0323}` -> `ệ`,
+///   and all Vietnamese vowel+shape+tone combinations) into NFC.
+/// - Replaces newlines, tabs, NBSP, and other whitespace with spaces, collapsing repeated spaces.
+/// - Trims leading/trailing whitespace and lowercases.
+pub fn normalize_header_key(raw: &str) -> String {
+    let composed = nfc_vietnamese(raw);
+    let mut collapsed = String::with_capacity(composed.len());
+    let mut prev_space = true;
+    for ch in composed.chars() {
+        if ch.is_whitespace() || ch == '\u{00A0}' {
+            if !prev_space {
+                collapsed.push(' ');
+                prev_space = true;
+            }
+        } else {
+            collapsed.push(ch);
+            prev_space = false;
+        }
+    }
+    collapsed.trim_end().to_lowercase()
+}
+
+fn is_standard_display_column(header: &str) -> bool {
+    let norm = normalize_header_key(header);
+    STANDARD_DISPLAY_COLUMNS
+        .iter()
+        .any(|&col| normalize_header_key(col) == norm)
+}
 
 /// Non-fatal header diagnostics: Excel columns not in `mapping.columns` that will be ignored.
 ///
@@ -244,7 +669,7 @@ pub fn check_headers(headers: &[String], mapping: &MappingConfig) -> Vec<Msg> {
     let mut extra: Vec<&str> = Vec::new();
     for h in headers {
         if !h.is_empty()
-            && !STANDARD_DISPLAY_COLUMNS.contains(&h.as_str())
+            && !is_standard_display_column(h)
             && !mapping.columns.contains_key(h)
             && seen.insert(h.as_str())
         {
@@ -275,44 +700,152 @@ fn row_at_1based(range: &calamine::Range<Data>, row_1based: usize) -> Option<&[D
     range.rows().nth(row_1based - min_row_1based)
 }
 
-fn row_matches_mapping_headers(row_cells: &[Data], mapping: &MappingConfig) -> bool {
+struct MappingHeaderLookup<'a> {
+    norm_to_canonical: HashMap<String, &'a str>,
+    norm_id: String,
+}
+
+impl<'a> MappingHeaderLookup<'a> {
+    fn new(mapping: &'a MappingConfig) -> Self {
+        let mut norm_to_canonical = HashMap::with_capacity(mapping.columns.len());
+        for key in mapping.columns.keys() {
+            norm_to_canonical
+                .entry(normalize_header_key(key))
+                .or_insert(key.as_str());
+        }
+        let norm_id = normalize_header_key(&mapping.identifier.column);
+        Self {
+            norm_to_canonical,
+            norm_id,
+        }
+    }
+
+    fn resolve_leaf_only(&self, leaf: &str, mapping: &MappingConfig) -> String {
+        if leaf.is_empty() {
+            return String::new();
+        }
+        if mapping.columns.contains_key(leaf) {
+            return leaf.to_string();
+        }
+        let norm_leaf = normalize_header_key(leaf);
+        if let Some(&canon) = self.norm_to_canonical.get(&norm_leaf) {
+            return canon.to_string();
+        }
+        if !self.norm_id.is_empty() && norm_leaf == self.norm_id {
+            return mapping.identifier.column.clone();
+        }
+        nfc_vietnamese(leaf)
+    }
+}
+
+fn resolve_headers_at_row(
+    range: &calamine::Range<Data>,
+    header_row_1based: usize,
+    mapping: &MappingConfig,
+) -> Vec<String> {
+    let lookup = MappingHeaderLookup::new(mapping);
+    let Some(leaf_cells) = row_at_1based(range, header_row_1based) else {
+        return Vec::new();
+    };
+
+    if header_row_1based < 3 {
+        return leaf_cells
+            .iter()
+            .map(|c| {
+                let h = clean_header(c);
+                lookup.resolve_leaf_only(&h, mapping)
+            })
+            .collect();
+    }
+
+    let section_cells = row_at_1based(range, header_row_1based - 2).unwrap_or(&[]);
+    let subgroup_cells = row_at_1based(range, header_row_1based - 1).unwrap_or(&[]);
+    let col_count = section_cells
+        .len()
+        .max(subgroup_cells.len())
+        .max(leaf_cells.len());
+
+    let mut resolved = Vec::with_capacity(col_count);
+    let mut current_subgroup = String::new();
+
+    for c in 0..col_count {
+        let sec_text = section_cells.get(c).map(clean_header).unwrap_or_default();
+        if !sec_text.is_empty() {
+            current_subgroup.clear();
+        }
+        let sub_text = subgroup_cells.get(c).map(clean_header).unwrap_or_default();
+        if !sub_text.is_empty() {
+            current_subgroup = sub_text;
+        }
+        let leaf = leaf_cells.get(c).map(clean_header).unwrap_or_default();
+
+        let header = if !current_subgroup.is_empty() && !leaf.is_empty() {
+            let composite = normalize_header_key(&format!("{current_subgroup} > {leaf}"));
+            if let Some(&canon) = lookup.norm_to_canonical.get(&composite) {
+                canon.to_string()
+            } else {
+                lookup.resolve_leaf_only(&leaf, mapping)
+            }
+        } else if leaf.is_empty() && !current_subgroup.is_empty() {
+            let norm_sub = normalize_header_key(&current_subgroup);
+            if let Some(&canon) = lookup.norm_to_canonical.get(&norm_sub) {
+                canon.to_string()
+            } else {
+                nfc_vietnamese(&current_subgroup)
+            }
+        } else {
+            lookup.resolve_leaf_only(&leaf, mapping)
+        };
+        resolved.push(header);
+    }
+
+    resolved
+}
+
+fn header_row_match_score(
+    range: &calamine::Range<Data>,
+    row_1based: usize,
+    mapping: &MappingConfig,
+) -> (bool, usize) {
+    let headers = resolve_headers_at_row(range, row_1based, mapping);
+    let mut has_id = false;
     let mut matched_cols = 0usize;
-    for cell in row_cells {
-        let h = clean_header(cell);
+    for h in &headers {
         if h.is_empty() {
             continue;
         }
-        if h == mapping.identifier.column {
-            return true;
+        if !mapping.identifier.column.is_empty() && h == &mapping.identifier.column {
+            has_id = true;
         }
-        if mapping.columns.contains_key(&h) {
+        if mapping.columns.contains_key(h) {
             matched_cols += 1;
-            if matched_cols >= 2 {
-                return true;
-            }
         }
     }
-    false
+    (has_id, matched_cols)
 }
 
-/// Resolve the 1-based Excel header row for `range`, supporting both 1-row and 3-row templates.
-///
-/// Checks `mapping.header_row` first; if it does not match and `mapping.header_row == 1`,
-/// falls back to Excel Row 2 when Row 2 matches `mapping.identifier.column` or at least two
-/// `mapping.columns` keys.
+/// Resolve the 1-based Excel header row for `range`, auto-detecting:
+/// - Row 1 (1-row `failed_rows.xlsx` / flat workbooks)
+/// - Row 2 (3-row legacy template)
+/// - Row 3 (4-row official generated template)
+/// - Row 4 (5-row official workbook with Row 1 title banner, e.g. `DS_Kham_Suc_Khoe_New.xlsx`)
 pub fn resolve_header_row(range: &calamine::Range<Data>, mapping: &MappingConfig) -> usize {
-    if let Some(row_cells) = row_at_1based(range, mapping.header_row)
-        && row_matches_mapping_headers(row_cells, mapping)
-    {
+    if mapping.header_row != 1 {
         return mapping.header_row;
     }
-    if mapping.header_row == 1
-        && let Some(row_cells) = row_at_1based(range, 2)
-        && row_matches_mapping_headers(row_cells, mapping)
-    {
-        return 2;
+
+    let mut first_multi_match: Option<usize> = None;
+    for candidate in [1usize, 2, 3, 4] {
+        let (has_id, matched_cols) = header_row_match_score(range, candidate, mapping);
+        if has_id {
+            return candidate;
+        }
+        if first_multi_match.is_none() && matched_cols >= 2 {
+            first_multi_match = Some(candidate);
+        }
     }
-    mapping.header_row
+
+    first_multi_match.unwrap_or(mapping.header_row)
 }
 
 /// Return `true` when `row_cells` (aligned with `headers`) looks like an inline template hint row.
@@ -329,10 +862,10 @@ pub fn is_template_hint_row(
             continue;
         }
         let text = data_to_cell_value(cell).to_raw_string();
-        let trimmed = text.trim();
+        let trimmed = nfc_vietnamese(text.trim());
 
         if header == &mapping.identifier.column {
-            id_cell_text = trimmed.to_string();
+            id_cell_text = trimmed.clone();
             if IDENTIFIER_HINT_MARKERS.iter().any(|m| trimmed.contains(m)) {
                 return true;
             }
@@ -462,7 +995,7 @@ where
             continue;
         }
         if r_idx == effective_header_row {
-            headers = row_cells.iter().map(clean_header).collect();
+            headers = resolve_headers_at_row(&range, effective_header_row, mapping);
             found_header = true;
             continue;
         }
@@ -523,6 +1056,8 @@ mod tests {
                 required: true,
                 out_format: "%d/%m/%Y %H:%M:%S".to_string(),
                 default_time: None,
+                options: Vec::new(),
+                strict: None,
             },
         );
         columns.insert(
@@ -533,6 +1068,8 @@ mod tests {
                 required: true,
                 out_format: "%d/%m/%Y %H:%M:%S".to_string(),
                 default_time: Some("07:00:00".to_string()),
+                options: Vec::new(),
+                strict: None,
             },
         );
         columns.insert(
@@ -543,6 +1080,8 @@ mod tests {
                 required: false,
                 out_format: "%d/%m/%Y %H:%M:%S".to_string(),
                 default_time: None,
+                options: Vec::new(),
+                strict: None,
             },
         );
         MappingConfig {

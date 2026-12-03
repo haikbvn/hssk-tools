@@ -216,6 +216,83 @@ pub struct TemplateExtraColumn {
     pub required: bool,
 }
 
+/// Cell alignment for columns in an [`Official4RowLayout`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OfficialCellAlign {
+    LeftIndent,
+    Center,
+}
+
+/// Dropdown validation source for a column in an [`Official4RowLayout`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OfficialColumnDropdown {
+    None,
+    Inline {
+        options: &'static [&'static str],
+        strict: bool,
+    },
+    ProvinceRef,
+    WardCascadeRef {
+        province_col: u16,
+    },
+    JobRef,
+    ExamObjectRef,
+}
+
+/// Top-row major section span and color palette in an [`Official4RowLayout`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OfficialSectionSpan {
+    pub title: &'static str,
+    pub description: &'static str,
+    pub start_col: u16,
+    pub end_col: u16,
+    pub merge_rows_1_2: bool,
+    pub banner_bg: u32,
+    pub header_bg: u32,
+    pub hint_bg: u32,
+    pub border_color: u32,
+}
+
+/// Row-2 sub-group span and styling in an [`Official4RowLayout`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OfficialSubGroupSpan {
+    pub title: &'static str,
+    pub start_col: u16,
+    pub end_col: u16,
+    pub merge_rows_2_3: bool,
+    pub bg: u32,
+    pub fg: u32,
+    pub border_color: u32,
+    pub top_border_color: u32,
+}
+
+/// Definition of a single column in an [`Official4RowLayout`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OfficialColumnDef {
+    pub header: &'static str,
+    pub hint: &'static str,
+    pub canonical_key: Option<&'static str>,
+    pub width: f64,
+    pub align: OfficialCellAlign,
+    pub num_format: Option<&'static str>,
+    pub is_auto_seq: bool,
+    pub required: bool,
+    pub dropdown: OfficialColumnDropdown,
+    pub examples: [ExampleVal; 2],
+}
+
+/// Static specification for a 4-row official styled workbook layout (no Row 1 title banner).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Official4RowLayout {
+    pub sheet_name: &'static str,
+    pub freeze_rows: u32,
+    pub freeze_cols: u16,
+    pub data_row_count: u32,
+    pub sections: &'static [OfficialSectionSpan],
+    pub sub_groups: &'static [OfficialSubGroupSpan],
+    pub columns: &'static [OfficialColumnDef],
+}
+
 /// Schema contract implemented by each concrete clinical module.
 pub trait RecordSchema: Send + Sync {
     fn module_id(&self) -> &'static str;
@@ -244,6 +321,11 @@ pub trait RecordSchema: Send + Sync {
 
     /// Optional preferred Excel column width for a mapped field `target`.
     fn template_column_width(&self, _target: &str) -> Option<f64> {
+        None
+    }
+
+    /// Optional 4-row official styled workbook layout used in Create mode.
+    fn official_4row_layout(&self) -> Option<&'static Official4RowLayout> {
         None
     }
 }
