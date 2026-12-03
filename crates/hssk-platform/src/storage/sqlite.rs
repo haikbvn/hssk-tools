@@ -6,9 +6,10 @@ use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 
 use crate::errors::StorageError;
-use crate::storage::{ExportPreset, LedgerState, RunFilter, RunRecord, StateStore};
+use crate::storage::{CachedCatalog, ExportPreset, LedgerState, RunFilter, RunRecord, StateStore};
 
 const SCHEMA_VERSION_V1: i64 = 1;
+const SCHEMA_VERSION_V2: i64 = 2;
 
 const PRAGMA_INIT_SQL: &str = "
 PRAGMA journal_mode = WAL;
@@ -17,7 +18,7 @@ PRAGMA foreign_keys = ON;
 PRAGMA busy_timeout = 5000;
 ";
 
-const SCHEMA_V1_DDL: &str = "
+const SCHEMA_V2_DDL: &str = "
 CREATE TABLE IF NOT EXISTS ledger_entries (
     module_id   TEXT NOT NULL,
     dedup_key   TEXT NOT NULL,
@@ -63,6 +64,12 @@ CREATE TABLE IF NOT EXISTS export_presets (
     updated_at  TEXT NOT NULL,
     UNIQUE (module_id, name)
 );
+
+CREATE TABLE IF NOT EXISTS catalog_cache (
+    catalog_key TEXT PRIMARY KEY NOT NULL,
+    items_json  TEXT NOT NULL,
+    fetched_at  TEXT NOT NULL
+) WITHOUT ROWID;
 ";
 
 /// Embedded SQLite WAL state engine (`hssk.db`).
@@ -125,14 +132,14 @@ impl SqliteStore {
 fn migrate(conn: &mut Connection) -> Result<(), StorageError> {
     let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     match version {
-        0 => {
+        0 | SCHEMA_VERSION_V1 => {
             let tx = conn.transaction()?;
-            tx.execute_batch(SCHEMA_V1_DDL)?;
-            tx.pragma_update(None, "user_version", SCHEMA_VERSION_V1)?;
+            tx.execute_batch(SCHEMA_V2_DDL)?;
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION_V2)?;
             tx.commit()?;
             Ok(())
         }
-        SCHEMA_VERSION_V1 => Ok(()),
+        SCHEMA_VERSION_V2 => Ok(()),
         other => Err(StorageError::InvalidState(format!(
             "unsupported database schema version {other}"
         ))),
@@ -423,5 +430,65 @@ impl StateStore for SqliteStore {
         let conn = self.lock_conn()?;
         conn.execute("DELETE FROM export_presets WHERE id = ?1", params![id])?;
         Ok(())
+    }
+
+    fn get_catalog(&self, catalog_key: &str) -> Result<Option<CachedCatalog>, StorageError> {
+        let conn = self.lock_conn()?;
+        let row = conn
+            .query_row(
+                "SELECT catalog_key, items_json, fetched_at
+                 FROM catalog_cache
+                 WHERE catalog_key = ?1",
+                params![catalog_key],
+                |row| {
+                    Ok(CachedCatalog {
+                        catalog_key: row.get(0)?,
+                        items_json: row.get(1)?,
+                        fetched_at: row.get(2)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    fn upsert_catalog(
+        &self,
+        catalog_key: &str,
+        items_json: &str,
+        fetched_at: &str,
+    ) -> Result<(), StorageError> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO catalog_cache (catalog_key, items_json, fetched_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(catalog_key) DO UPDATE SET
+                 items_json = excluded.items_json,
+                 fetched_at = excluded.fetched_at",
+            params![catalog_key, items_json, fetched_at],
+        )?;
+        Ok(())
+    }
+
+    fn list_catalogs(&self) -> Result<Vec<CachedCatalog>, StorageError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT catalog_key, items_json, fetched_at
+             FROM catalog_cache
+             ORDER BY catalog_key ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(CachedCatalog {
+                catalog_key: row.get(0)?,
+                items_json: row.get(1)?,
+                fetched_at: row.get(2)?,
+            })
+        })?;
+
+        let mut out = Vec::new();
+        for item in rows {
+            out.push(item?);
+        }
+        Ok(out)
     }
 }

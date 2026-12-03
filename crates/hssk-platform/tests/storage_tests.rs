@@ -8,7 +8,7 @@ use tempfile::tempdir;
 use hssk_platform::config::Settings;
 use hssk_platform::errors::StorageError;
 use hssk_platform::storage::{
-    ExportPreset, LedgerState, RunFilter, RunRecord, SqliteStore, StateStore,
+    CachedCatalog, ExportPreset, LedgerState, RunFilter, RunRecord, SqliteStore, StateStore,
 };
 
 #[test]
@@ -20,7 +20,7 @@ fn sqlite_wal_pragmas_and_durability_across_reopen() {
 
     {
         let store = SqliteStore::open(&db_path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 1);
+        assert_eq!(store.schema_version().unwrap(), 2);
         assert_eq!(store.journal_mode().unwrap(), "wal");
         assert_eq!(store.busy_timeout_ms().unwrap(), 5000);
 
@@ -65,7 +65,7 @@ fn sqlite_wal_pragmas_and_durability_across_reopen() {
 
     // Reopen fresh handle and verify WAL state persisted cleanly
     let reopened = SqliteStore::open(&db_path).unwrap();
-    assert_eq!(reopened.schema_version().unwrap(), 1);
+    assert_eq!(reopened.schema_version().unwrap(), 2);
     assert_eq!(
         reopened.get_state("medical-history", "ID1|2026").unwrap(),
         Some(LedgerState::Done)
@@ -82,7 +82,7 @@ fn sqlite_wal_pragmas_and_durability_across_reopen() {
 #[test]
 fn sqlite_module_isolation_and_reset_scope() {
     let store = SqliteStore::open_in_memory().unwrap();
-    assert_eq!(store.schema_version().unwrap(), 1);
+    assert_eq!(store.schema_version().unwrap(), 2);
     assert_eq!(store.busy_timeout_ms().unwrap(), 5000);
 
     // Same dedup_key in two different modules must be completely isolated
@@ -363,4 +363,183 @@ fn sqlite_busy_timeout_waits_for_brief_concurrent_write_lock() {
         store.get_state("medical-history", "CONC|1").unwrap(),
         Some(LedgerState::Pending)
     );
+}
+
+#[test]
+fn sqlite_migrates_v1_database_to_v2_preserving_existing_rows() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("legacy_v1.db");
+
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = FULL;
+             CREATE TABLE ledger_entries (
+                 module_id   TEXT NOT NULL,
+                 dedup_key   TEXT NOT NULL,
+                 state       TEXT NOT NULL CHECK (state IN ('pending', 'done')),
+                 patient_id  TEXT,
+                 record_id   TEXT,
+                 updated_at  REAL NOT NULL,
+                 PRIMARY KEY (module_id, dedup_key)
+             ) WITHOUT ROWID;
+             CREATE INDEX idx_ledger_module_state
+                 ON ledger_entries (module_id, state);
+             CREATE TABLE runs (
+                 id                   TEXT PRIMARY KEY,
+                 module_id            TEXT NOT NULL,
+                 kind                 TEXT NOT NULL,
+                 dry_run              INTEGER NOT NULL CHECK (dry_run IN (0, 1)),
+                 started_at           TEXT NOT NULL,
+                 finished_at          TEXT,
+                 duration_ms          INTEGER NOT NULL DEFAULT 0,
+                 total_rows           INTEGER NOT NULL DEFAULT 0,
+                 ok_count             INTEGER NOT NULL DEFAULT 0,
+                 failed_count         INTEGER NOT NULL DEFAULT 0,
+                 skipped_count        INTEGER NOT NULL DEFAULT 0,
+                 aborted              INTEGER NOT NULL DEFAULT 0,
+                 abort_reason         TEXT NOT NULL DEFAULT '',
+                 run_dir              TEXT NOT NULL,
+                 has_results_xlsx     INTEGER NOT NULL DEFAULT 0,
+                 has_failed_rows_xlsx INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE INDEX idx_runs_started_at ON runs (started_at DESC);
+             CREATE INDEX idx_runs_module_kind ON runs (module_id, kind, started_at DESC);
+             CREATE TABLE export_presets (
+                 id          TEXT PRIMARY KEY,
+                 module_id   TEXT NOT NULL,
+                 name        TEXT NOT NULL,
+                 fields_json TEXT NOT NULL,
+                 updated_at  TEXT NOT NULL,
+                 UNIQUE (module_id, name)
+             );
+             INSERT INTO ledger_entries (module_id, dedup_key, state, patient_id, record_id, updated_at)
+             VALUES
+                 ('health-checkup', 'ID-DONE|2026', 'done', 'P-1', 'REC-101', 100.0),
+                 ('health-checkup', 'ID-PEND|2026', 'pending', NULL, NULL, 101.0);
+             INSERT INTO runs (
+                 id, module_id, kind, dry_run, started_at, finished_at, duration_ms,
+                 total_rows, ok_count, failed_count, skipped_count,
+                 aborted, abort_reason, run_dir, has_results_xlsx, has_failed_rows_xlsx
+             ) VALUES (
+                 'run-v1', 'health-checkup', 'create', 0, '2026-11-28T10:00:00Z',
+                 '2026-11-28T10:00:10Z', 10000, 2, 1, 1, 0, 0, '', '/tmp/run-v1', 1, 1
+             );
+             INSERT INTO export_presets (id, module_id, name, fields_json, updated_at)
+             VALUES ('preset-v1', 'record-export', 'Legacy Preset', '[\"pulse\"]', '2026-11-28T10:00:00Z');
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+    }
+
+    let store = SqliteStore::open(&db_path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), 2);
+
+    // Existing v1 rows in ledger_entries, runs, and export_presets are preserved
+    assert_eq!(
+        store.get_state("health-checkup", "ID-DONE|2026").unwrap(),
+        Some(LedgerState::Done)
+    );
+    assert_eq!(
+        store
+            .lookup_record_id("health-checkup", "ID-DONE|2026")
+            .unwrap()
+            .as_deref(),
+        Some("REC-101")
+    );
+    assert!(store.has_pending("health-checkup").unwrap());
+
+    let runs = store.list_runs(&RunFilter::default()).unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].id, "run-v1");
+    assert_eq!(runs[0].ok_count, 1);
+    assert!(runs[0].has_failed_rows_xlsx);
+
+    let presets = store.list_presets("record-export").unwrap();
+    assert_eq!(presets.len(), 1);
+    assert_eq!(presets[0].id, "preset-v1");
+    assert_eq!(presets[0].name, "Legacy Preset");
+
+    // Newly added catalog_cache table is immediately usable
+    assert!(store.list_catalogs().unwrap().is_empty());
+    store
+        .upsert_catalog(
+            "jobs",
+            r#"[{"code":"04","name":"Công nhân"}]"#,
+            "2026-12-03T00:00:00Z",
+        )
+        .unwrap();
+    assert_eq!(
+        store.get_catalog("jobs").unwrap(),
+        Some(CachedCatalog {
+            catalog_key: "jobs".into(),
+            items_json: r#"[{"code":"04","name":"Công nhân"}]"#.into(),
+            fetched_at: "2026-12-03T00:00:00Z".into(),
+        })
+    );
+}
+
+#[test]
+fn sqlite_catalog_cache_crud_and_ordering() {
+    let store = SqliteStore::open_in_memory().unwrap();
+
+    assert_eq!(store.get_catalog("exam_objects").unwrap(), None);
+    assert!(store.list_catalogs().unwrap().is_empty());
+
+    store
+        .upsert_catalog(
+            "provinces_new",
+            r#"[{"code":"01","name":"Hà Nội"}]"#,
+            "2026-12-01T10:00:00Z",
+        )
+        .unwrap();
+    store
+        .upsert_catalog(
+            "exam_objects",
+            r#"[{"code":"58","description":"KSK: Định kỳ"}]"#,
+            "2026-12-01T10:01:00Z",
+        )
+        .unwrap();
+    store
+        .upsert_catalog(
+            "jobs",
+            r#"[{"code":"00","name":"00 - Khác"}]"#,
+            "2026-12-01T10:02:00Z",
+        )
+        .unwrap();
+
+    // list_catalogs returns entries ordered by catalog_key ASC
+    let listed = store.list_catalogs().unwrap();
+    assert_eq!(
+        listed
+            .iter()
+            .map(|c| c.catalog_key.as_str())
+            .collect::<Vec<_>>(),
+        vec!["exam_objects", "jobs", "provinces_new"]
+    );
+    assert_eq!(
+        store.get_catalog("jobs").unwrap(),
+        Some(CachedCatalog {
+            catalog_key: "jobs".into(),
+            items_json: r#"[{"code":"00","name":"00 - Khác"}]"#.into(),
+            fetched_at: "2026-12-01T10:02:00Z".into(),
+        })
+    );
+
+    // Overwrite existing catalog_key updates items_json and fetched_at in place
+    store
+        .upsert_catalog(
+            "jobs",
+            r#"[{"code":"04","name":"04 - Công nhân"}]"#,
+            "2026-12-03T12:00:00Z",
+        )
+        .unwrap();
+    let updated = store.get_catalog("jobs").unwrap().unwrap();
+    assert_eq!(
+        updated.items_json,
+        r#"[{"code":"04","name":"04 - Công nhân"}]"#
+    );
+    assert_eq!(updated.fetched_at, "2026-12-03T12:00:00Z");
+    assert_eq!(store.list_catalogs().unwrap().len(), 3);
 }
