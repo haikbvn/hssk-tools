@@ -496,5 +496,11 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         TextKey::GrpAdvancedYaml => "Cấu hình nâng cao (YAML)",
         TextKey::BtnShowAdvancedYaml => "Hiện tệp YAML",
         TextKey::BtnHideAdvancedYaml => "Ẩn tệp YAML",
+
+        // Template generation & catalog sync feedback
+        TextKey::MsgTemplateSavedPrefix => "Đã tạo mẫu Excel:",
+        TextKey::CatalogStatusSyncedLive => "Đã đồng bộ danh mục mới nhất từ HSSK",
+        TextKey::CatalogStatusCachedFresh => "Dùng danh mục đệm (< 24h)",
+        TextKey::CatalogStatusOfflineSeed => "Dùng danh mục chuẩn tích hợp 2025",
     }
 }

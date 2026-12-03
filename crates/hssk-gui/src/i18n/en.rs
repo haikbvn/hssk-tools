@@ -506,5 +506,11 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::GrpAdvancedYaml => "Advanced configuration (YAML)",
         TextKey::BtnShowAdvancedYaml => "Show YAML files",
         TextKey::BtnHideAdvancedYaml => "Hide YAML files",
+
+        // Template generation & catalog sync feedback
+        TextKey::MsgTemplateSavedPrefix => "Template saved to:",
+        TextKey::CatalogStatusSyncedLive => "Catalogs synced live from HSSK",
+        TextKey::CatalogStatusCachedFresh => "Using cached catalogs (< 24h)",
+        TextKey::CatalogStatusOfflineSeed => "Using built-in 2025 seed catalogs",
     }
 }

@@ -16,7 +16,10 @@ pub mod validation_service;
 pub use autofill_service::{
     AutofillService, AutofillSummary, MEDICAL_RECORDS_GET_ALL_PATH, default_autofilled_output_path,
 };
-pub use batch_service::{BatchRunRequest, BatchService};
+pub use batch_service::{
+    BatchRunRequest, BatchService, CatalogSyncStatus, TemplateCatalogOptions,
+    TemplateGenerationResult,
+};
 pub use export_preset_service::ExportPresetService;
 pub use history_service::{HistoryService, RunArtifacts, RunHistoryEntry};
 pub use mapping_service::{MappingProfileService, MappingSource, ResolvedMapping};
@@ -48,6 +51,7 @@ pub use hssk_jobs::runner::{
 };
 
 // ── Re-exported module contracts (`hssk-modules`) ────────────────────────────
+pub use hssk_modules::health_checkup::HealthCheckupModule;
 pub use hssk_modules::medical_history::MedicalHistoryModule;
 pub use hssk_modules::traits::{
     ClinicalModule, ExportModule, GuideSection, ModuleCapabilities, NavGroup,
@@ -58,7 +62,7 @@ pub use hssk_schema::excel::coerce::{RowResult as CoercedRowResult, coerce_row};
 pub use hssk_schema::excel::export_writer::ExportFormat;
 pub use hssk_schema::excel::failed_rows::{ERROR_COLUMN_HEADER, FAILED_ROWS_FILENAME};
 pub use hssk_schema::excel::reader::{CellValue, RawRow, make_dedup_key, read_rows};
-pub use hssk_schema::excel::template::{TemplateMode, make_template};
+pub use hssk_schema::excel::template::{TemplateMode, TemplateOptions, make_template};
 pub use hssk_schema::mapping::{
     ColumnSpec, ColumnType, ComputedBmi, ComputedSpec, DefaultsSpec, IdentifierSpec, MappingConfig,
     MultiMatchPolicy, SearchSpec, filter_delete_mapping, filter_update_mapping, load_mapping,

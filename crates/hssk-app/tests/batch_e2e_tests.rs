@@ -15,10 +15,11 @@ use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 use zeroize::Zeroizing;
 
 use hssk_app::{
-    BatchMode, BatchRunRequest, BatchService, Callbacks, DEFAULT_MODULE_ID, ExecutionMode,
-    FAILED_ROWS_FILENAME, HistoryService, LiveConfirmation, MappingProfileService, ModuleRegistry,
+    BatchMode, BatchRunRequest, BatchService, Callbacks, ExecutionMode, FAILED_ROWS_FILENAME,
+    HistoryService, LiveConfirmation, MappingProfileService, MedicalHistoryModule, ModuleRegistry,
     TemplateMode,
 };
+const TEST_MODULE_ID: &str = "medical-history";
 use hssk_modules::medical_history::api::{
     CREATE_PATH, DELETE_PATH, DETAIL_PATH, SEARCH_PATH, UPDATE_PATH,
 };
@@ -56,9 +57,10 @@ fn make_settings(base_url: &str, tmp: &Path) -> Settings {
 }
 
 fn make_batch_service(settings: Settings, store: Arc<dyn StateStore>) -> BatchService {
+    let mut registry = ModuleRegistry::new();
+    registry.register(Arc::new(MedicalHistoryModule));
     let mapping_svc = MappingProfileService::new(settings.clone()).with_workspace_config_dir(None);
-    BatchService::with_store(settings, ModuleRegistry::with_builtin_modules(), store)
-        .with_mapping_service(mapping_svc)
+    BatchService::with_store(settings, registry, store).with_mapping_service(mapping_svc)
 }
 
 fn write_create_xlsx(path: &Path, rows: &[(&str, &str)]) {
@@ -231,7 +233,7 @@ fn base_req(
     execution_mode: ExecutionMode,
 ) -> BatchRunRequest {
     BatchRunRequest {
-        module_id: DEFAULT_MODULE_ID.to_string(),
+        module_id: TEST_MODULE_ID.to_string(),
         batch_mode,
         input_path: input_path.to_path_buf(),
         explicit_mapping: None,
@@ -295,10 +297,10 @@ async fn batch_service_create_dry_run_pending_recovery_failed_rows_and_history()
     assert!(dry.has_results_xlsx);
     assert!(dry.has_failed_rows_xlsx);
     assert!(dry.run_dir.join(FAILED_ROWS_FILENAME).exists());
-    assert!(!store.has_pending(DEFAULT_MODULE_ID).unwrap());
+    assert!(!store.has_pending(TEST_MODULE_ID).unwrap());
     assert_eq!(
         store
-            .get_state(DEFAULT_MODULE_ID, "2700020596A|17/06/2026")
+            .get_state(TEST_MODULE_ID, "2700020596A|17/06/2026")
             .unwrap(),
         None
     );
@@ -330,10 +332,10 @@ async fn batch_service_create_dry_run_pending_recovery_failed_rows_and_history()
     assert_eq!(live1.summary.count(RowStatus::Failed), 1);
     assert_eq!(live1.summary.count(RowStatus::Invalid), 1);
     assert!(live1.has_failed_rows_xlsx);
-    assert!(svc.has_pending_ledger(DEFAULT_MODULE_ID).unwrap());
+    assert!(svc.has_pending_ledger(TEST_MODULE_ID).unwrap());
     assert_eq!(
         store
-            .get_state(DEFAULT_MODULE_ID, "2700020596A|17/06/2026")
+            .get_state(TEST_MODULE_ID, "2700020596A|17/06/2026")
             .unwrap(),
         Some(LedgerState::Pending)
     );
@@ -362,10 +364,10 @@ async fn batch_service_create_dry_run_pending_recovery_failed_rows_and_history()
     req3.retry_pending = true;
     let live3 = svc.run_batch(req3, Callbacks::default()).await.unwrap();
     assert_eq!(live3.summary.created(), 1);
-    assert!(!svc.has_pending_ledger(DEFAULT_MODULE_ID).unwrap());
+    assert!(!svc.has_pending_ledger(TEST_MODULE_ID).unwrap());
     assert_eq!(
         store
-            .lookup_record_id(DEFAULT_MODULE_ID, "2700020596A|17/06/2026")
+            .lookup_record_id(TEST_MODULE_ID, "2700020596A|17/06/2026")
             .unwrap()
             .as_deref(),
         Some("555")
@@ -393,7 +395,7 @@ async fn batch_service_create_dry_run_pending_recovery_failed_rows_and_history()
     assert_eq!(all_runs.len(), 5);
     let live_runs = history
         .list_runs(&RunFilter {
-            module_id: Some(DEFAULT_MODULE_ID.to_string()),
+            module_id: Some(TEST_MODULE_ID.to_string()),
             kind: Some("create".to_string()),
             dry_run: Some(false),
             ..RunFilter::default()
@@ -402,10 +404,10 @@ async fn batch_service_create_dry_run_pending_recovery_failed_rows_and_history()
     assert_eq!(live_runs.len(), 4);
 
     // 7. Reset module ledger clears entries
-    svc.reset_module_ledger(DEFAULT_MODULE_ID).unwrap();
+    svc.reset_module_ledger(TEST_MODULE_ID).unwrap();
     assert_eq!(
         store
-            .get_state(DEFAULT_MODULE_ID, "2700020596A|17/06/2026")
+            .get_state(TEST_MODULE_ID, "2700020596A|17/06/2026")
             .unwrap(),
         None
     );
@@ -556,7 +558,7 @@ async fn batch_service_update_fallback_facility_and_ledger_free() {
     assert!(!u1.has_failed_rows_xlsx);
     assert_eq!(
         store
-            .get_state(DEFAULT_MODULE_ID, "2700020596A|17/06/2026")
+            .get_state(TEST_MODULE_ID, "2700020596A|17/06/2026")
             .unwrap(),
         None
     );
@@ -748,7 +750,7 @@ async fn batch_service_cancellation_during_backoff_writes_partial_report_and_rel
     assert!(outcome.run_dir.join("results.csv").exists());
     assert!(outcome.run_dir.join("events.jsonl").exists());
     assert!(outcome.run_dir.join("results.xlsx").exists());
-    assert!(svc.has_pending_ledger(DEFAULT_MODULE_ID).unwrap());
+    assert!(svc.has_pending_ledger(TEST_MODULE_ID).unwrap());
 
     // Lock was released cleanly!
     let _lock = hssk_app::RunLock::acquire_for_settings(&settings).unwrap();
@@ -981,7 +983,7 @@ fn batch_service_template_generation_for_create_update_delete() {
 
     let create_path = dir.path().join("create_tpl.xlsx");
     svc.generate_template(
-        DEFAULT_MODULE_ID,
+        TEST_MODULE_ID,
         TemplateMode::Create,
         &create_path,
         None,
@@ -993,7 +995,7 @@ fn batch_service_template_generation_for_create_update_delete() {
 
     let update_path = dir.path().join("update_tpl.xlsx");
     svc.generate_template(
-        DEFAULT_MODULE_ID,
+        TEST_MODULE_ID,
         TemplateMode::Update,
         &update_path,
         None,
@@ -1054,7 +1056,7 @@ fn batch_service_template_generation_for_create_update_delete() {
 
     let delete_path = dir.path().join("delete_tpl.xlsx");
     svc.generate_template(
-        DEFAULT_MODULE_ID,
+        TEST_MODULE_ID,
         TemplateMode::Delete,
         &delete_path,
         None,

@@ -10,12 +10,17 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use hssk_app::{
     AutofillService, BatchMode, BatchOperation, BatchRunRequest, BatchService, Callbacks,
-    ClinicalModule, DEFAULT_MODULE_ID, ExecutionMode, ExportPresetService, FacilityReadiness,
-    FacilitySource, HistoryService, MEDICAL_RECORDS_GET_ALL_PATH, MappingConfig,
-    MappingProfileService, MappingSource, MedicalHistoryModule, ModuleCapabilities, ModuleRegistry,
-    NavGroup, RecordSchema, SessionService, SigninOutcome, TemplateMode, ValidationService,
-    default_autofilled_output_path, make_template, read_rows,
+    CatalogSyncStatus, ClinicalModule, DEFAULT_MODULE_ID, ExecutionMode, ExportPresetService,
+    FacilityReadiness, FacilitySource, HealthCheckupModule, HistoryService,
+    MEDICAL_RECORDS_GET_ALL_PATH, MappingConfig, MappingProfileService, MappingSource,
+    MedicalHistoryModule, ModuleCapabilities, ModuleRegistry, NavGroup, RecordSchema,
+    SessionService, SigninOutcome, TemplateCatalogOptions, TemplateMode, TemplateOptions,
+    ValidationService, default_autofilled_output_path, make_template, read_rows,
 };
+use hssk_modules::catalogs::{
+    CATALOG_KEY_EXAM_OBJECTS, CATALOG_KEY_JOBS, CATALOG_KEY_PROVINCES_NEW, CATALOG_KEY_WARDS_NEW,
+};
+use hssk_modules::health_checkup::api::{EXAM_OBJECT_PATH, JOBS_PATH, PROVINCES_NEW_PATH};
 use hssk_modules::medical_history::api::SEARCH_PATH;
 use hssk_platform::api::client::ApiClient;
 use hssk_platform::auth::{Credentials, InMemorySecretStore, OtpCode, ProfileData, ProfileOutcome};
@@ -144,31 +149,32 @@ fn write_validation_xlsx(path: &Path) {
 }
 
 #[test]
-fn module_registry_lookup_and_builtin_medical_history() {
+fn module_registry_lookup_and_builtin_health_checkup() {
+    assert_eq!(DEFAULT_MODULE_ID, "health-checkup");
     let reg = ModuleRegistry::with_builtin_modules();
     assert!(!reg.is_empty());
-    assert_eq!(reg.len(), 2);
+    assert_eq!(reg.len(), 1);
 
     let default = reg.default_module();
     assert_eq!(default.id(), DEFAULT_MODULE_ID);
-    assert_eq!(default.id(), "medical-history");
-    assert_eq!(default.display_name(Language::Vi), "Lịch sử khám bệnh");
-    assert_eq!(default.display_name(Language::En), "Medical History");
+    assert_eq!(default.id(), "health-checkup");
+    assert_eq!(default.display_name(Language::Vi), "Kết quả khám sức khỏe");
+    assert_eq!(default.display_name(Language::En), "Health Checkup Results");
 
     let caps = default.capabilities();
     assert!(caps.supports_create);
-    assert!(caps.supports_update);
+    assert!(!caps.supports_update);
     assert!(caps.supports_delete);
     assert!(caps.supports_autofill);
     assert!(!caps.supports_export);
 
-    let by_get = reg.get("medical-history").expect("builtin module");
-    assert_eq!(by_get.id(), "medical-history");
+    let by_get = reg.get("health-checkup").expect("builtin module");
+    assert_eq!(by_get.id(), "health-checkup");
+    assert!(reg.get("medical-history").is_none());
 
     let list = reg.list();
-    assert_eq!(list.len(), 2);
-    assert_eq!(list[0].id(), "medical-history");
-    assert_eq!(list[1].id(), "health-checkup");
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].id(), "health-checkup");
 
     let err = reg.resolve("unknown-mod").err().unwrap();
     assert_eq!(
@@ -186,17 +192,16 @@ fn mapping_profile_service_fallback_order_errors_and_defaults() {
     let ws_cfg = dir.path().join("workspace_config");
     fs::create_dir_all(&ws_cfg).unwrap();
 
-    let reg = ModuleRegistry::with_builtin_modules();
-    let module = reg.default_module();
+    let module = MedicalHistoryModule;
 
     // 1. Neither module_config_dir nor workspace config has files -> ModuleDefault
     let svc_no_ws = MappingProfileService::new(settings.clone()).with_workspace_config_dir(None);
     let resolved_default = svc_no_ws
-        .resolve_base_mapping(&*module, None)
+        .resolve_base_mapping(&module, None)
         .expect("module default");
     assert_eq!(resolved_default.source, MappingSource::ModuleDefault);
 
-    // 2. Workspace config/ fallback wins over ModuleDefault
+    // 2. Workspace config/ fallback wins over ModuleDefault (for medical-history only)
     let svc = MappingProfileService::new(settings.clone())
         .with_workspace_config_dir(Some(ws_cfg.clone()));
     let mut ws_yaml = module.default_mapping_yaml().to_string();
@@ -207,7 +212,7 @@ fn mapping_profile_service_fallback_order_errors_and_defaults() {
     let ws_mapping_path = ws_cfg.join("mapping.yaml");
     fs::write(&ws_mapping_path, &ws_yaml).unwrap();
 
-    let resolved_ws = svc.resolve_base_mapping(&*module, None).unwrap();
+    let resolved_ws = svc.resolve_base_mapping(&module, None).unwrap();
     assert_eq!(
         resolved_ws.source,
         MappingSource::WorkspaceConfig(ws_mapping_path.clone())
@@ -223,7 +228,7 @@ fn mapping_profile_service_fallback_order_errors_and_defaults() {
     );
     fs::write(&mod_mapping_path, &mod_yaml).unwrap();
 
-    let resolved_mod = svc.resolve_base_mapping(&*module, None).unwrap();
+    let resolved_mod = svc.resolve_base_mapping(&module, None).unwrap();
     assert_eq!(
         resolved_mod.source,
         MappingSource::ModuleConfig(mod_mapping_path.clone())
@@ -233,7 +238,7 @@ fn mapping_profile_service_fallback_order_errors_and_defaults() {
     // 4. Explicit override path: missing -> MappingResolveError::NotFound
     let missing_path = dir.path().join("does_not_exist.yaml");
     let not_found_err = svc
-        .resolve_base_mapping(&*module, Some(&missing_path))
+        .resolve_base_mapping(&module, Some(&missing_path))
         .unwrap_err();
     assert!(matches!(
         not_found_err,
@@ -246,7 +251,7 @@ fn mapping_profile_service_fallback_order_errors_and_defaults() {
         "identifier:\n  column: MissingCol\ncolumns: {}\n",
     )
     .unwrap();
-    let invalid_err = svc.resolve_base_mapping(&*module, None).unwrap_err();
+    let invalid_err = svc.resolve_base_mapping(&module, None).unwrap_err();
     assert!(matches!(invalid_err, MappingResolveError::Invalid { .. }));
 
     // 6. Save & read record defaults in module_config_dir
@@ -254,28 +259,39 @@ fn mapping_profile_service_fallback_order_errors_and_defaults() {
     let mut rec_info = Map::new();
     rec_info.insert("healthfacilitiesId".to_string(), json!("27084"));
     let saved_path = svc
-        .save_record_defaults(&*module, &rec_info, "Bình thường")
+        .save_record_defaults(&module, &rec_info, "Bình thường")
         .unwrap();
     assert_eq!(saved_path, mod_mapping_path);
     assert_eq!(
-        svc.extract_default_facility(&*module, None).as_deref(),
+        svc.extract_default_facility(&module, None).as_deref(),
         Some("27084")
     );
 
     // 7. Update & Delete overlay resolution
-    let upd_cfg = svc
-        .load_for_mode(&*module, BatchMode::Update, None)
-        .unwrap();
+    let upd_cfg = svc.load_for_mode(&module, BatchMode::Update, None).unwrap();
     assert!(
         upd_cfg
             .columns
             .values()
             .any(|c| c.target == "medicalRecordId")
     );
-    let del_cfg = svc
-        .load_for_mode(&*module, BatchMode::Delete, None)
-        .unwrap();
+    let del_cfg = svc.load_for_mode(&module, BatchMode::Delete, None).unwrap();
     assert_eq!(del_cfg.columns.len(), 2);
+
+    // 8. Critical guard: health-checkup NEVER falls back to root workspace_config/mapping.yaml
+    let hc = HealthCheckupModule;
+    let hc_no_per_module = svc.resolve_base_mapping(&hc, None).unwrap();
+    assert_eq!(hc_no_per_module.source, MappingSource::ModuleDefault);
+
+    let hc_ws_dir = ws_cfg.join("health-checkup");
+    fs::create_dir_all(&hc_ws_dir).unwrap();
+    let hc_ws_path = hc_ws_dir.join("mapping.example.yaml");
+    fs::write(&hc_ws_path, hc.default_mapping_yaml()).unwrap();
+    let hc_resolved = svc.resolve_base_mapping(&hc, None).unwrap();
+    assert_eq!(
+        hc_resolved.source,
+        MappingSource::WorkspaceConfig(hc_ws_path)
+    );
 }
 
 #[test]
@@ -283,8 +299,7 @@ fn autofill_service_matches_sqlite_preserves_existing_and_never_mutates_input() 
     let dir = tempdir().unwrap();
     let settings = Settings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
     let mapping_svc = MappingProfileService::new(settings).with_workspace_config_dir(None);
-    let reg = ModuleRegistry::with_builtin_modules();
-    let module = reg.default_module();
+    let module = MedicalHistoryModule;
 
     let store = Arc::new(SqliteStore::open_in_memory().unwrap());
     // Row 2 key: 2700020596A|17/06/2026 -> 9001
@@ -336,7 +351,7 @@ fn autofill_service_matches_sqlite_preserves_existing_and_never_mutates_input() 
 
     let autofill = AutofillService::new(store, mapping_svc);
     let summary = autofill
-        .autofill_workbook(&*module, &input_path, None, None)
+        .autofill_workbook(&module, &input_path, None, None)
         .unwrap();
 
     let expected_out = default_autofilled_output_path(&input_path);
@@ -372,7 +387,7 @@ fn autofill_service_matches_sqlite_preserves_existing_and_never_mutates_input() 
 
     // Input overwrite guard
     let err = autofill
-        .autofill_workbook(&*module, &input_path, Some(&input_path), None)
+        .autofill_workbook(&module, &input_path, Some(&input_path), None)
         .unwrap_err();
     assert!(matches!(err, HsskError::Config(_)));
 }
@@ -382,10 +397,9 @@ fn autofill_service_handles_three_row_update_template_and_round_trips_via_read_r
     let dir = tempdir().unwrap();
     let settings = Settings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
     let mapping_svc = MappingProfileService::new(settings).with_workspace_config_dir(None);
-    let reg = ModuleRegistry::with_builtin_modules();
-    let module = reg.default_module();
+    let module = MedicalHistoryModule;
     let upd_mapping = mapping_svc
-        .load_for_mode(&*module, BatchMode::Update, None)
+        .load_for_mode(&module, BatchMode::Update, None)
         .unwrap();
 
     let store = Arc::new(SqliteStore::open_in_memory().unwrap());
@@ -474,7 +488,7 @@ fn autofill_service_handles_three_row_update_template_and_round_trips_via_read_r
 
     let autofill = AutofillService::new(store, mapping_svc);
     let summary = autofill
-        .autofill_workbook(&*module, &input_path, None, None)
+        .autofill_workbook(&module, &input_path, None, None)
         .unwrap();
 
     // Row 3 hint row must NOT be counted or overwritten as a patient row
@@ -653,15 +667,14 @@ fn validation_service_reports_counts_errors_and_warnings() {
     let dir = tempdir().unwrap();
     let settings = Settings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
     let mapping_svc = MappingProfileService::new(settings).with_workspace_config_dir(None);
-    let reg = ModuleRegistry::with_builtin_modules();
-    let module = reg.default_module();
+    let module = MedicalHistoryModule;
 
     let xlsx = dir.path().join("validate.xlsx");
     write_validation_xlsx(&xlsx);
 
     let report = ValidationService::validate_with_profile(
         &mapping_svc,
-        &*module,
+        &module,
         BatchMode::Create,
         &xlsx,
         None,
@@ -1025,8 +1038,9 @@ fn autofill_service_offline_health_checkup_from_sqlite() {
     let mut wb = rust_xlsxwriter::Workbook::new();
     let ws = wb.add_worksheet();
     ws.set_name("Dữ liệu").unwrap();
-    ws.write_string(0, 0, "Số CCCD / Mã định danh").unwrap();
-    ws.write_string(0, 1, "Ngày khám").unwrap();
+    ws.write_string(0, 0, "Số CCCD/Mã định danh công dân*")
+        .unwrap();
+    ws.write_string(0, 1, "Ngày khám*").unwrap();
     ws.write_string(0, 2, "Mã hồ sơ").unwrap();
     // Row 2: blank Mã hồ sơ -> matched offline 88001
     ws.write_string(1, 0, "079090001234").unwrap();
@@ -1072,10 +1086,9 @@ async fn autofill_with_mapping_online_resolves_dates_single_record_and_cancellat
     settings.jitter = 0.0;
 
     let mapping_svc = MappingProfileService::new(settings.clone()).with_workspace_config_dir(None);
-    let reg = ModuleRegistry::with_builtin_modules();
-    let module = reg.default_module();
+    let module = MedicalHistoryModule;
     let upd_mapping = mapping_svc
-        .load_for_mode(&*module, BatchMode::Update, None)
+        .load_for_mode(&module, BatchMode::Update, None)
         .unwrap();
 
     let store = Arc::new(SqliteStore::open_in_memory().unwrap());
@@ -1185,7 +1198,7 @@ async fn autofill_with_mapping_online_resolves_dates_single_record_and_cancellat
     };
     let summary = autofill
         .autofill_workbook_online(
-            &*module,
+            &module,
             &input_path,
             Some(&dir.path().join("online_with_date_out.xlsx")),
             None,
@@ -1270,7 +1283,7 @@ async fn autofill_with_mapping_online_resolves_dates_single_record_and_cancellat
     )
     .unwrap();
     let del_summary = autofill
-        .autofill_with_mapping_online(&*module, &del_input, None, &upd_mapping, &mut client)
+        .autofill_with_mapping_online(&module, &del_input, None, &upd_mapping, &mut client)
         .await
         .unwrap();
     assert_eq!(del_summary.total_rows, 2);
@@ -1301,7 +1314,7 @@ async fn autofill_with_mapping_online_resolves_dates_single_record_and_cancellat
     let mut cancelled_client = ApiClient::new("test-token", settings, cancelled, None).unwrap();
     let cancel_err = autofill
         .autofill_with_mapping_online(
-            &*module,
+            &module,
             &del_input,
             Some(&dir.path().join("cancelled_out.xlsx")),
             &upd_mapping,
@@ -1354,4 +1367,281 @@ async fn session_service_initiate_signin_outcome_and_resend_otp() {
     }
 
     session_svc.resend_otp(&creds).await.unwrap();
+}
+
+#[tokio::test]
+async fn generate_template_async_syncs_caches_refreshes_and_falls_back_gracefully() {
+    let server = MockServer::start().await;
+    let dir = tempdir().unwrap();
+    let mut settings = Settings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+    settings.base_url = server.uri();
+    settings.request_delay = 0.0;
+    settings.jitter = 0.0;
+    settings.max_retries = 0;
+    settings.backoff_base = 0.0;
+    settings.backoff_cap = 0.0;
+
+    let store = Arc::new(SqliteStore::open_in_memory().unwrap());
+    let service = BatchService::with_store(
+        settings.clone(),
+        ModuleRegistry::with_builtin_modules(),
+        store.clone(),
+    )
+    .with_mapping_service(
+        MappingProfileService::new(settings.clone()).with_workspace_config_dir(None),
+    );
+    let hc = service.registry().default_module();
+    let create_mapping = service
+        .mapping_service()
+        .load_for_template_mode(&*hc, TemplateMode::Create, None)
+        .unwrap();
+    let delete_mapping = service
+        .mapping_service()
+        .load_for_template_mode(&*hc, TemplateMode::Delete, None)
+        .unwrap();
+
+    // Delete mode does not sync catalogs -> NotApplicable
+    let del_res = service
+        .generate_template_async(
+            "health-checkup",
+            &dir.path().join("del.xlsx"),
+            &delete_mapping,
+            TemplateOptions {
+                mode: TemplateMode::Delete,
+                examples: false,
+                protect: false,
+            },
+            TemplateCatalogOptions::default(),
+            Some("tok"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(del_res.catalog_status, CatalogSyncStatus::NotApplicable);
+
+    // (a) Live sync writes SQLite catalog_cache and returns SyncedLive
+    Mock::given(method("GET"))
+        .and(path(EXAM_OBJECT_PATH))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{ "codeVi": "888", "nameVi": "Khám sức khỏe trực tuyến" }]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(PROVINCES_NEW_PATH))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "content": [{ "nameVi": "Tỉnh Live Mock", "code": "999" }] }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(JOBS_PATH))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "content": [{ "code": "77", "nameVi": "Nghề Live Mock" }] }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let live_tpl = dir.path().join("live_create.xlsx");
+    let live_res = service
+        .generate_template_async(
+            "health-checkup",
+            &live_tpl,
+            &create_mapping,
+            TemplateOptions::default(),
+            TemplateCatalogOptions::default(),
+            Some("tok"),
+        )
+        .await
+        .unwrap();
+    assert!(live_tpl.is_file());
+    assert!(matches!(
+        live_res.catalog_status,
+        CatalogSyncStatus::SyncedLive { .. }
+    ));
+
+    // Verify SQLite cache has exam_objects, provinces_new, jobs — NOT wards_new
+    assert!(
+        store
+            .get_catalog(CATALOG_KEY_EXAM_OBJECTS)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        store
+            .get_catalog(CATALOG_KEY_PROVINCES_NEW)
+            .unwrap()
+            .is_some()
+    );
+    assert!(store.get_catalog(CATALOG_KEY_JOBS).unwrap().is_some());
+    assert!(store.get_catalog(CATALOG_KEY_WARDS_NEW).unwrap().is_none());
+
+    // Verify embedded live values + sync timestamp in generated workbook
+    let mut live_wb = open_workbook_auto(&live_tpl).unwrap();
+    let exam_rows: Vec<Vec<Data>> = live_wb
+        .worksheet_range("DM Mã đối tượng KSK")
+        .unwrap()
+        .rows()
+        .map(|r| r.to_vec())
+        .collect();
+    assert!(exam_rows.iter().any(|r| {
+        r.iter()
+            .any(|c| c.to_string().contains("Khám sức khỏe trực tuyến"))
+    }));
+    let guide_rows: Vec<Vec<Data>> = live_wb
+        .worksheet_range("Hướng dẫn")
+        .unwrap()
+        .rows()
+        .map(|r| r.to_vec())
+        .collect();
+    assert!(guide_rows.iter().any(|r| {
+        r.iter()
+            .any(|c| c.to_string().contains("Đồng bộ danh mục:"))
+    }));
+
+    // (b) Second call within 24h returns CachedFresh with 0 HTTP requests
+    server.reset().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let cached_tpl = dir.path().join("cached_create.xlsx");
+    let cached_res = service
+        .generate_template_async(
+            "health-checkup",
+            &cached_tpl,
+            &create_mapping,
+            TemplateOptions::default(),
+            TemplateCatalogOptions::default(),
+            Some("tok"),
+        )
+        .await
+        .unwrap();
+    assert!(cached_tpl.is_file());
+    assert!(matches!(
+        cached_res.catalog_status,
+        CatalogSyncStatus::CachedFresh { .. }
+    ));
+
+    // (c) refresh_catalogs: true re-fetches from API
+    server.reset().await;
+    Mock::given(method("GET"))
+        .and(path(EXAM_OBJECT_PATH))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{ "codeVi": "889", "nameVi": "Khám refreshed" }]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(PROVINCES_NEW_PATH))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "content": [{ "nameVi": "Tỉnh Refreshed", "code": "998" }] }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(JOBS_PATH))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "content": [{ "code": "78", "nameVi": "Nghề Refreshed" }] }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let refreshed_tpl = dir.path().join("refreshed_create.xlsx");
+    let refreshed_res = service
+        .generate_template_async(
+            "health-checkup",
+            &refreshed_tpl,
+            &create_mapping,
+            TemplateOptions::default(),
+            TemplateCatalogOptions {
+                refresh_catalogs: true,
+                offline: false,
+            },
+            Some("tok"),
+        )
+        .await
+        .unwrap();
+    assert!(refreshed_tpl.is_file());
+    assert!(matches!(
+        refreshed_res.catalog_status,
+        CatalogSyncStatus::SyncedLive { .. }
+    ));
+
+    // (d1) offline: true succeeds with OfflineSeedFallback and 0 HTTP requests
+    server.reset().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let offline_tpl = dir.path().join("offline_create.xlsx");
+    let offline_res = service
+        .generate_template_async(
+            "health-checkup",
+            &offline_tpl,
+            &create_mapping,
+            TemplateOptions::default(),
+            TemplateCatalogOptions {
+                refresh_catalogs: false,
+                offline: true,
+            },
+            Some("tok"),
+        )
+        .await
+        .unwrap();
+    assert!(offline_tpl.is_file());
+    assert_eq!(
+        offline_res.catalog_status,
+        CatalogSyncStatus::OfflineSeedFallback { reason: None }
+    );
+
+    // (d2) HTTP 500 error on fresh DB succeeds with OfflineSeedFallback + built-in 2025 seeds
+    let fresh_store = Arc::new(SqliteStore::open_in_memory().unwrap());
+    let fresh_service = BatchService::with_store(
+        settings.clone(),
+        ModuleRegistry::with_builtin_modules(),
+        fresh_store,
+    )
+    .with_mapping_service(MappingProfileService::new(settings).with_workspace_config_dir(None));
+    server.reset().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+
+    let err_fallback_tpl = dir.path().join("err_fallback_create.xlsx");
+    let err_res = fresh_service
+        .generate_template_async(
+            "health-checkup",
+            &err_fallback_tpl,
+            &create_mapping,
+            TemplateOptions::default(),
+            TemplateCatalogOptions::default(),
+            Some("tok"),
+        )
+        .await
+        .unwrap();
+    assert!(err_fallback_tpl.is_file());
+    assert!(matches!(
+        err_res.catalog_status,
+        CatalogSyncStatus::OfflineSeedFallback { reason: Some(_) }
+    ));
+    let mut seed_wb = open_workbook_auto(&err_fallback_tpl).unwrap();
+    let seed_prov_rows: Vec<Vec<Data>> = seed_wb
+        .worksheet_range("DM Địa chỉ")
+        .unwrap()
+        .rows()
+        .map(|r| r.to_vec())
+        .collect();
+    // 1 header row + 3321 built-in 2025 ward rows
+    assert_eq!(seed_prov_rows.len(), 3322);
 }

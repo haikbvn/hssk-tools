@@ -409,6 +409,12 @@ pub enum TextKey {
     GrpAdvancedYaml,
     BtnShowAdvancedYaml,
     BtnHideAdvancedYaml,
+
+    // Template generation & catalog sync feedback
+    MsgTemplateSavedPrefix,
+    CatalogStatusSyncedLive,
+    CatalogStatusCachedFresh,
+    CatalogStatusOfflineSeed,
 }
 
 /// Every [`TextKey`] variant — kept in lockstep for exhaustive VI/EN coverage tests.
@@ -777,4 +783,8 @@ pub const ALL_TEXT_KEYS: &[TextKey] = &[
     TextKey::GrpAdvancedYaml,
     TextKey::BtnShowAdvancedYaml,
     TextKey::BtnHideAdvancedYaml,
+    TextKey::MsgTemplateSavedPrefix,
+    TextKey::CatalogStatusSyncedLive,
+    TextKey::CatalogStatusCachedFresh,
+    TextKey::CatalogStatusOfflineSeed,
 ];

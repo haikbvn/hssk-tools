@@ -15,7 +15,6 @@ use hssk_schema::mapping::{
     parse_mapping_for_schema, save_record_defaults_for_schema, seed_default_mapping,
 };
 
-use crate::registry::DEFAULT_MODULE_ID;
 use crate::session::extract_mapping_default_facility_from_config;
 
 const BASE_MAPPING_FILENAME: &str = "mapping.yaml";
@@ -196,7 +195,7 @@ impl MappingProfileService {
         if per_module_example.is_file() {
             return Some(per_module_example);
         }
-        if module_id == DEFAULT_MODULE_ID {
+        if module_id == "medical-history" {
             let root_primary = ws_dir.join(primary_name);
             if root_primary.is_file() {
                 return Some(root_primary);

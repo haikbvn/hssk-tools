@@ -1145,19 +1145,19 @@ mod tests {
         ctrl.validation_indicator_visible = true;
 
         // Switching mode without immediately launching validation must still clear in-flight state.
-        assert!(ctrl.apply_batch_mode_change(BatchMode::Update));
+        assert!(ctrl.apply_batch_mode_change(BatchMode::Delete));
         assert!(!ctrl.is_validating());
         assert!(!ctrl.is_validation_indicator_visible());
         assert!(!ctrl.try_begin_validation_finish(epoch1));
 
-        // Launching validation for Update surfaces the pre-switch display snapshot, not safety state.
-        let (epoch2, _, _) = ctrl.begin_validation().expect("update validation starts");
+        // Launching validation for Delete surfaces the pre-switch display snapshot, not safety state.
+        let (epoch2, _, _) = ctrl.begin_validation().expect("delete validation starts");
         assert_eq!(ctrl.display_validation(), Some(summary));
         assert_eq!(ctrl.last_validation(), None);
 
-        // Rapid consecutive switch to Delete preserves the first snapshot and supersedes epoch2.
-        assert!(ctrl.apply_batch_mode_change(BatchMode::Delete));
-        let (epoch3, _, _) = ctrl.begin_validation().expect("delete validation starts");
+        // Rapid consecutive switch back to Create preserves the first snapshot and supersedes epoch2.
+        assert!(ctrl.apply_batch_mode_change(BatchMode::Create));
+        let (epoch3, _, _) = ctrl.begin_validation().expect("create validation starts");
         assert_eq!(ctrl.display_validation(), Some(summary));
         assert!(!ctrl.try_begin_validation_finish(epoch2));
         assert_eq!(ctrl.validating_epoch, Some(epoch3));

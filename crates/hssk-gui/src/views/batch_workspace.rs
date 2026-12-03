@@ -17,7 +17,8 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, rems,
 };
 use hssk_app::{
-    AutofillSummary, BatchMode, ExecutionMode, FAILED_ROWS_FILENAME, RunOutcome, TemplateMode,
+    AutofillSummary, BatchMode, CatalogSyncStatus, ExecutionMode, FAILED_ROWS_FILENAME, RunOutcome,
+    TemplateCatalogOptions, TemplateGenerationResult, TemplateMode, TemplateOptions,
     ValidationReport, has_resolved_facility_id,
 };
 use hssk_platform::events::{Language, LogLevel, MessageCode, RowStatus};
@@ -176,6 +177,33 @@ pub fn format_autofill_matched_value(lang: Language, summary: &AutofillSummary) 
         )
     } else {
         summary.matched.to_string()
+    }
+}
+
+/// Format the template saved banner message with localized catalog sync status.
+pub fn format_template_saved_notice(lang: Language, res: &TemplateGenerationResult) -> String {
+    let prefix = tr(lang, TextKey::MsgTemplateSavedPrefix);
+    let path_disp = res.path.display();
+    match &res.catalog_status {
+        CatalogSyncStatus::NotApplicable => format!("{prefix} {path_disp}"),
+        CatalogSyncStatus::SyncedLive { .. } => {
+            format!(
+                "{prefix} {path_disp} · {}",
+                tr(lang, TextKey::CatalogStatusSyncedLive)
+            )
+        }
+        CatalogSyncStatus::CachedFresh { .. } => {
+            format!(
+                "{prefix} {path_disp} · {}",
+                tr(lang, TextKey::CatalogStatusCachedFresh)
+            )
+        }
+        CatalogSyncStatus::OfflineSeedFallback { .. } => {
+            format!(
+                "{prefix} {path_disp} · {}",
+                tr(lang, TextKey::CatalogStatusOfflineSeed)
+            )
+        }
     }
 }
 
@@ -727,6 +755,13 @@ impl BatchWorkspaceView {
         let current_input = b.input_path().cloned();
         let lang = self.lang;
         let batch_service = self.services.batch_service.clone();
+        let tokio_rt = self.services.tokio_rt.clone();
+        let active_token = self
+            .session
+            .read(cx)
+            .token()
+            .filter(|t| t.is_valid(self.services.settings.token_exp_skew))
+            .map(|t| Zeroizing::new(t.token.clone()));
 
         let (tpl_mode, default_name) = match mode {
             BatchMode::Create => (TemplateMode::Create, "hssk_template.xlsx"),
@@ -762,17 +797,29 @@ impl BatchWorkspaceView {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    batch_service.generate_template(&module_id, tpl_mode, &dest, None, true, true)
+                    let module = batch_service.registry().resolve(&module_id)?;
+                    let mapping = batch_service
+                        .mapping_service()
+                        .load_for_template_mode(&*module, tpl_mode, None)?;
+                    tokio_rt.block_on(batch_service.generate_template_async(
+                        &module_id,
+                        &dest,
+                        &mapping,
+                        TemplateOptions {
+                            mode: tpl_mode,
+                            examples: true,
+                            protect: true,
+                        },
+                        TemplateCatalogOptions::default(),
+                        active_token.as_deref().map(|z| z.as_str()),
+                    ))
                 })
                 .await;
 
             let _ = this.update(cx, |view, cx| match res {
-                Ok(saved) => {
-                    let _ = open::that(&saved);
-                    let msg = match view.lang {
-                        Language::Vi => format!("Đã tạo mẫu Excel: {}", saved.display()),
-                        Language::En => format!("Template saved to: {}", saved.display()),
-                    };
+                Ok(gen_res) => {
+                    let _ = open::that(&gen_res.path);
+                    let msg = format_template_saved_notice(view.lang, &gen_res);
                     view.set_notice(ErrorBannerKind::Success, msg, cx);
                 }
                 Err(err) => {
@@ -2685,6 +2732,43 @@ mod tests {
         assert_eq!(
             format_validation_status(Language::En, 42, false, "10:15:30"),
             "Validation finished (42 rows) · 10:15:30"
+        );
+    }
+
+    #[test]
+    fn format_template_saved_notice_includes_localized_catalog_status() {
+        let base = |catalog_status| TemplateGenerationResult {
+            path: PathBuf::from("/tmp/tpl.xlsx"),
+            catalog_status,
+        };
+        assert_eq!(
+            format_template_saved_notice(Language::Vi, &base(CatalogSyncStatus::NotApplicable)),
+            "Đã tạo mẫu Excel: /tmp/tpl.xlsx"
+        );
+        assert_eq!(
+            format_template_saved_notice(
+                Language::En,
+                &base(CatalogSyncStatus::SyncedLive {
+                    fetched_at: "2026-12-03T06:00:00Z".into()
+                })
+            ),
+            "Template saved to: /tmp/tpl.xlsx · Catalogs synced live from HSSK"
+        );
+        assert_eq!(
+            format_template_saved_notice(
+                Language::Vi,
+                &base(CatalogSyncStatus::CachedFresh {
+                    fetched_at: "2026-12-03T06:00:00Z".into()
+                })
+            ),
+            "Đã tạo mẫu Excel: /tmp/tpl.xlsx · Dùng danh mục đệm (< 24h)"
+        );
+        assert_eq!(
+            format_template_saved_notice(
+                Language::En,
+                &base(CatalogSyncStatus::OfflineSeedFallback { reason: None })
+            ),
+            "Template saved to: /tmp/tpl.xlsx · Using built-in 2025 seed catalogs"
         );
     }
 }

@@ -333,14 +333,14 @@ mod tests {
             tr(Language::En, TextKey::GuideTabCore)
         );
 
-        let mh = GuideTab::Module("medical-history".to_string());
+        let hc = GuideTab::Module("health-checkup".to_string());
         assert_eq!(
-            guide_tab_label(Language::Vi, &registry, &mh),
-            "Lịch sử khám bệnh"
+            guide_tab_label(Language::Vi, &registry, &hc),
+            "Kết quả khám sức khỏe"
         );
         assert_eq!(
-            guide_tab_label(Language::En, &registry, &mh),
-            "Medical History"
+            guide_tab_label(Language::En, &registry, &hc),
+            "Health Checkup Results"
         );
 
         let unknown = GuideTab::Module("custom-tool".to_string());

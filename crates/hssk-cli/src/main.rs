@@ -9,9 +9,10 @@ use zeroize::{Zeroize, Zeroizing};
 
 use hssk_app::{
     AutofillService, AutofillSummary, BatchMode, BatchRunRequest, BatchService, Callbacks,
-    ClinicalModule, DEFAULT_MODULE_ID, ExecutionMode, HistoryService, LiveConfirmation,
-    MappingProfileService, ModuleCapabilities, ModuleRegistry, RowOutcome, RunHistoryEntry,
-    SessionService, SigninOutcome, TemplateMode, ValidationService, status_token,
+    CatalogSyncStatus, ClinicalModule, DEFAULT_MODULE_ID, ExecutionMode, HistoryService,
+    LiveConfirmation, MappingProfileService, ModuleCapabilities, ModuleRegistry, RowOutcome,
+    RunHistoryEntry, SessionService, SigninOutcome, TemplateCatalogOptions, TemplateMode,
+    TemplateOptions, ValidationService, status_token,
 };
 use hssk_platform::CancellationToken;
 use hssk_platform::auth::{Credentials, OtpCode, ProfileOutcome, mask};
@@ -65,6 +66,12 @@ enum Commands {
         /// Template for `hssk delete` (2 columns: 'Mã định danh' + 'Mã hồ sơ')
         #[arg(long, conflicts_with = "update")]
         delete: bool,
+        /// Force-refresh live reference catalogs from HSSK API before generating template
+        #[arg(long = "refresh-catalogs")]
+        refresh_catalogs: bool,
+        /// Skip live catalog sync and use local cache / built-in 2025 seed catalogs only
+        #[arg(long)]
+        offline: bool,
         /// Clinical module identifier
         #[arg(long, value_name = "ID", default_value = DEFAULT_MODULE_ID)]
         module: String,
@@ -214,17 +221,24 @@ async fn main() -> ExitCode {
             no_protect,
             update,
             delete,
+            refresh_catalogs,
+            offline,
             module,
-        } => cmd_template(
-            &settings,
-            &module,
-            output,
-            mapping,
-            no_examples,
-            no_protect,
-            update,
-            delete,
-        ),
+        } => {
+            cmd_template(
+                &settings,
+                &module,
+                output,
+                mapping,
+                no_examples,
+                no_protect,
+                update,
+                delete,
+                refresh_catalogs,
+                offline,
+            )
+            .await
+        }
         Commands::Validate {
             input,
             mapping,
@@ -560,7 +574,7 @@ fn validate_delay(delay: Option<f64>) -> Result<()> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn cmd_template(
+async fn cmd_template(
     settings: &Settings,
     module_id: &str,
     output: PathBuf,
@@ -569,6 +583,8 @@ fn cmd_template(
     no_protect: bool,
     update: bool,
     delete: bool,
+    refresh_catalogs: bool,
+    offline: bool,
 ) -> Result<ExitCode> {
     let (template_mode, batch_mode) = if delete {
         (TemplateMode::Delete, BatchMode::Delete)
@@ -583,15 +599,56 @@ fn cmd_template(
     ensure_mode_supported(&*module, batch_mode)?;
 
     let batch_service = BatchService::open(settings.clone())?;
-    let out = batch_service.generate_template(
-        module.id(),
+    let mapping = batch_service.mapping_service().load_for_template_mode(
+        &*module,
         template_mode,
-        &output,
         mapping_path.as_deref(),
-        !no_examples,
-        !no_protect,
     )?;
-    println!("✓ Template written to {}", out.display());
+
+    let token = if offline {
+        None
+    } else {
+        SessionService::new(settings.clone())
+            .load_valid_token()
+            .ok()
+    };
+
+    let result = batch_service
+        .generate_template_async(
+            module.id(),
+            &output,
+            &mapping,
+            TemplateOptions {
+                mode: template_mode,
+                examples: !no_examples,
+                protect: !no_protect,
+            },
+            TemplateCatalogOptions {
+                refresh_catalogs,
+                offline,
+            },
+            token.as_deref().map(|z| z.as_str()),
+        )
+        .await?;
+
+    println!("✓ Template written to {}", result.path.display());
+    match result.catalog_status {
+        CatalogSyncStatus::NotApplicable => {}
+        CatalogSyncStatus::SyncedLive { fetched_at } => {
+            println!("  Catalogs: synced live from HSSK API ({fetched_at}).");
+        }
+        CatalogSyncStatus::CachedFresh { fetched_at } => {
+            println!("  Catalogs: using fresh local cache ({fetched_at}).");
+        }
+        CatalogSyncStatus::OfflineSeedFallback {
+            reason: Some(reason),
+        } => {
+            println!("  Catalogs: offline/built-in 2025 seed ({reason}).");
+        }
+        CatalogSyncStatus::OfflineSeedFallback { reason: None } => {
+            println!("  Catalogs: offline/built-in 2025 seed.");
+        }
+    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -1132,7 +1189,23 @@ mod tests {
         let tpl_def = Cli::try_parse_from(["hssk", "template"]).unwrap();
         assert!(matches!(
             tpl_def.command,
-            Commands::Template { ref module, .. } if module == DEFAULT_MODULE_ID
+            Commands::Template {
+                ref module,
+                refresh_catalogs: false,
+                offline: false,
+                ..
+            } if module == DEFAULT_MODULE_ID && DEFAULT_MODULE_ID == "health-checkup"
+        ));
+
+        let tpl_flags =
+            Cli::try_parse_from(["hssk", "template", "--refresh-catalogs", "--offline"]).unwrap();
+        assert!(matches!(
+            tpl_flags.command,
+            Commands::Template {
+                refresh_catalogs: true,
+                offline: true,
+                ..
+            }
         ));
 
         let tpl_custom =
@@ -1321,12 +1394,15 @@ mod tests {
     }
 
     #[test]
-    fn format_modules_list_includes_medical_history_and_capabilities() {
+    fn format_modules_list_includes_health_checkup_and_capabilities() {
+        assert_eq!(DEFAULT_MODULE_ID, "health-checkup");
         let registry = ModuleRegistry::with_builtin_modules();
+        assert_eq!(registry.len(), 1);
         let output = format_modules_list(&registry);
-        assert!(output.contains("medical-history"));
-        assert!(output.contains("Medical History"));
-        assert!(output.contains("create, update, delete, autofill"));
+        assert!(output.contains("health-checkup"));
+        assert!(output.contains("Health Checkup Results"));
+        assert!(output.contains("create, delete, autofill"));
+        assert!(!output.contains("medical-history"));
     }
 
     #[test]
@@ -1385,9 +1461,12 @@ mod tests {
             None,
             false,
             false,
-            true,
             false,
+            false,
+            false,
+            true,
         )
+        .await
         .unwrap();
         assert_eq!(code, ExitCode::SUCCESS);
         assert!(tpl_path.is_file());
@@ -1396,12 +1475,30 @@ mod tests {
             cmd_validate(&settings, DEFAULT_MODULE_ID, tpl_path.clone(), None, false).unwrap();
         assert_eq!(val_code, ExitCode::SUCCESS);
 
+        let del_tpl_path = dir.path().join("del_tpl.xlsx");
+        let del_code = cmd_template(
+            &settings,
+            DEFAULT_MODULE_ID,
+            del_tpl_path.clone(),
+            None,
+            false,
+            false,
+            false,
+            true,
+            false,
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(del_code, ExitCode::SUCCESS);
+        assert!(del_tpl_path.is_file());
+
         let af_out = dir.path().join("tpl_out.xlsx");
         let af_code = cmd_autofill(
             &settings,
             AutofillArgs {
                 module: DEFAULT_MODULE_ID.to_string(),
-                input: tpl_path,
+                input: del_tpl_path,
                 output: Some(af_out.clone()),
                 mapping: None,
                 online: false,

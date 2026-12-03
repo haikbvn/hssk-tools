@@ -5,12 +5,11 @@ use std::sync::Arc;
 use indexmap::IndexMap;
 
 use hssk_modules::health_checkup::HealthCheckupModule;
-use hssk_modules::medical_history::MedicalHistoryModule;
 use hssk_modules::traits::ClinicalModule;
 use hssk_platform::errors::MappingResolveError;
 
-/// Built-in default module identifier (`"medical-history"`).
-pub const DEFAULT_MODULE_ID: &str = "medical-history";
+/// Built-in default module identifier (`"health-checkup"`).
+pub const DEFAULT_MODULE_ID: &str = "health-checkup";
 
 /// Thread-safe registry holding registered [`ClinicalModule`] implementations.
 #[derive(Clone)]
@@ -35,7 +34,6 @@ impl ModuleRegistry {
     /// Construct a registry pre-populated with all built-in clinical modules.
     pub fn with_builtin_modules() -> Self {
         let mut registry = Self::new();
-        registry.register(Arc::new(MedicalHistoryModule));
         registry.register(Arc::new(HealthCheckupModule));
         registry
     }
@@ -63,10 +61,10 @@ impl ModuleRegistry {
         self.modules.values().cloned().collect()
     }
 
-    /// Return the default built-in module (`"medical-history"`).
+    /// Return the default built-in module (`"health-checkup"`).
     pub fn default_module(&self) -> Arc<dyn ClinicalModule> {
         self.get(DEFAULT_MODULE_ID)
-            .unwrap_or_else(|| Arc::new(MedicalHistoryModule))
+            .unwrap_or_else(|| Arc::new(HealthCheckupModule))
     }
 
     /// Number of registered modules.
