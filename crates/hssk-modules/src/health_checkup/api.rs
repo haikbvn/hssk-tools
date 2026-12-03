@@ -481,7 +481,8 @@ impl CatalogCache {
         Ok(self.exam_objects.as_deref().unwrap_or(&[]))
     }
 
-    /// Resolve `reasonCode` via `cats-examination-object/get-all` (`objectId` / `codeVi` / normalized `nameVi`).
+    /// Resolve `reasonCode` via `cats-examination-object/get-all` (`objectId` / `codeVi` / normalized `nameVi`),
+    /// stripping optional `"KSK:"` prefixes and falling back to built-in exam object codes.
     pub async fn resolve_exam_object(
         &mut self,
         transport: DynTransport<'_>,
@@ -492,15 +493,34 @@ impl CatalogCache {
             return Ok(Value::Null);
         };
         let norm = normalize_vi(&text);
+        let norm_stripped = norm.strip_prefix("ksk ").unwrap_or(&norm).trim();
 
         if let Some(found) = objects.iter().find(|o| {
+            let item_norm = normalize_vi(&o.name_vi);
+            let item_stripped = item_norm.strip_prefix("ksk ").unwrap_or(&item_norm).trim();
             value_as_id_str(&o.object_id).eq_ignore_ascii_case(&text)
                 || o.code_vi
                     .as_deref()
                     .is_some_and(|c| c.eq_ignore_ascii_case(&text))
-                || (!norm.is_empty() && normalize_vi(&o.name_vi) == norm)
+                || (!norm.is_empty() && item_norm == norm)
+                || (!norm_stripped.is_empty() && item_stripped == norm_stripped)
         }) {
             return Ok(found.object_id.clone());
+        }
+
+        if let Some(builtin_code) = crate::catalogs::lookup_builtin_exam_object_code(&text) {
+            if let Some(found) = objects.iter().find(|o| {
+                value_as_id_str(&o.object_id).eq_ignore_ascii_case(builtin_code)
+                    || o.code_vi
+                        .as_deref()
+                        .is_some_and(|c| c.eq_ignore_ascii_case(builtin_code))
+            }) {
+                return Ok(found.object_id.clone());
+            }
+            if let Ok(num) = builtin_code.parse::<i64>() {
+                return Ok(Value::Number(num.into()));
+            }
+            return Ok(Value::String(builtin_code.to_string()));
         }
 
         if let Some(num) = value_as_i64(raw)
@@ -701,13 +721,60 @@ impl CatalogCache {
         Ok(self.jobs.as_deref().unwrap_or(&[]))
     }
 
-    /// Resolve a job name or ID via `jobs/get-all`.
+    /// Resolve a job name or ID via `jobs/get-all`, supporting `"04 - Công nhân"` composite labels.
     pub async fn resolve_job(
         &mut self,
         transport: DynTransport<'_>,
         query: &str,
     ) -> Result<Value, HsskError> {
         let items = self.get_jobs(transport).await?;
-        match_admin_unit(items, query, &[], "jobId")
+        let (code_opt, name_part) = crate::catalogs::split_job_code_and_name(query);
+
+        if let Ok(matched) = match_admin_unit(items, query, &[], "jobId") {
+            return Ok(matched);
+        }
+
+        if let Some(code) = code_opt {
+            let code_matches: Vec<&AdminUnitItem> = items
+                .iter()
+                .filter(|item| {
+                    item.code
+                        .as_deref()
+                        .is_some_and(|c| c.eq_ignore_ascii_case(code))
+                        || value_as_id_str(&item.id).eq_ignore_ascii_case(code)
+                })
+                .collect();
+            if code_matches.len() == 1 {
+                return Ok(code_matches[0].id.clone());
+            }
+            if code_matches.len() > 1 {
+                return Err(payload_invalid_error(
+                    "patientInfo.jobId: ambiguous catalog match",
+                ));
+            }
+        }
+
+        let name_norm = normalize_vi(name_part);
+        if !name_norm.is_empty() {
+            let name_matches: Vec<&AdminUnitItem> = items
+                .iter()
+                .filter(|item| {
+                    let (_, item_name) = crate::catalogs::split_job_code_and_name(&item.name);
+                    normalize_vi(&item.name) == name_norm || normalize_vi(item_name) == name_norm
+                })
+                .collect();
+            if name_matches.len() == 1 {
+                return Ok(name_matches[0].id.clone());
+            }
+            if name_matches.len() > 1 {
+                return Err(payload_invalid_error(
+                    "patientInfo.jobId: ambiguous catalog match",
+                ));
+            }
+        }
+
+        Err(payload_invalid_error(
+            "patientInfo.jobId: value not found in catalog",
+        ))
     }
 }

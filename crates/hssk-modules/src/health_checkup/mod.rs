@@ -142,4 +142,19 @@ impl ClinicalModule for HealthCheckupModule {
             Language::En => USER_GUIDE_EN,
         }
     }
+
+    fn template_catalog_keys(&self) -> &'static [&'static str] {
+        crate::catalogs::HEALTH_CHECKUP_CATALOG_KEYS
+    }
+
+    fn build_template_catalog_data(
+        &self,
+        raw_catalogs: &std::collections::HashMap<String, String>,
+        synced_at_display: Option<String>,
+    ) -> Option<hssk_schema::excel::template::TemplateCatalogData> {
+        Some(crate::catalogs::build_template_catalogs(
+            raw_catalogs,
+            synced_at_display,
+        ))
+    }
 }

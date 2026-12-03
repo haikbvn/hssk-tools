@@ -20,6 +20,7 @@ struct BodyPartSpec {
     desc_target: &'static str,
     doctor_target: &'static str,
     default_normal: bool,
+    is_internal_medicine: bool,
 }
 
 const BODY_PART_SPECS: [BodyPartSpec; 17] = [
@@ -29,6 +30,7 @@ const BODY_PART_SPECS: [BodyPartSpec; 17] = [
         desc_target: "heartDesc",
         doctor_target: "heartDoctor",
         default_normal: true,
+        is_internal_medicine: true,
     },
     BodyPartSpec {
         body_part_name: "khamcoQuan.hoHap",
@@ -36,6 +38,7 @@ const BODY_PART_SPECS: [BodyPartSpec; 17] = [
         desc_target: "respiratoryDesc",
         doctor_target: "respiratoryDoctor",
         default_normal: true,
+        is_internal_medicine: true,
     },
     BodyPartSpec {
         body_part_name: "khamcoQuan.tieuHoa",
@@ -43,6 +46,7 @@ const BODY_PART_SPECS: [BodyPartSpec; 17] = [
         desc_target: "digestDesc",
         doctor_target: "digestDoctor",
         default_normal: true,
+        is_internal_medicine: true,
     },
     BodyPartSpec {
         body_part_name: "khamcoQuan.tietNieu",
@@ -50,6 +54,7 @@ const BODY_PART_SPECS: [BodyPartSpec; 17] = [
         desc_target: "urologyDesc",
         doctor_target: "urologyDoctor",
         default_normal: true,
+        is_internal_medicine: true,
     },
     BodyPartSpec {
         body_part_name: "khamcoQuan.coXuongKhop",
@@ -57,6 +62,7 @@ const BODY_PART_SPECS: [BodyPartSpec; 17] = [
         desc_target: "osteoarthritisDesc",
         doctor_target: "osteoarthritisDoctor",
         default_normal: true,
+        is_internal_medicine: true,
     },
     BodyPartSpec {
         body_part_name: "khamcoQuan.thanKinh",
@@ -64,6 +70,7 @@ const BODY_PART_SPECS: [BodyPartSpec; 17] = [
         desc_target: "nerveDesc",
         doctor_target: "nerveDoctor",
         default_normal: true,
+        is_internal_medicine: true,
     },
     BodyPartSpec {
         body_part_name: "khamcoQuan.tamThan",
@@ -71,6 +78,7 @@ const BODY_PART_SPECS: [BodyPartSpec; 17] = [
         desc_target: "mentalDesc",
         doctor_target: "mentalDoctor",
         default_normal: true,
+        is_internal_medicine: true,
     },
     BodyPartSpec {
         body_part_name: "khamcoQuan.noiTiet",
@@ -78,6 +86,7 @@ const BODY_PART_SPECS: [BodyPartSpec; 17] = [
         desc_target: "endocrineDesc",
         doctor_target: "endocrineDoctor",
         default_normal: true,
+        is_internal_medicine: true,
     },
     BodyPartSpec {
         body_part_name: "khamcoQuan.mau",
@@ -85,6 +94,7 @@ const BODY_PART_SPECS: [BodyPartSpec; 17] = [
         desc_target: "bloodDesc",
         doctor_target: "bloodDoctor",
         default_normal: true,
+        is_internal_medicine: true,
     },
     BodyPartSpec {
         body_part_name: "khamcoQuan.ngoaiKhoa",
@@ -92,6 +102,7 @@ const BODY_PART_SPECS: [BodyPartSpec; 17] = [
         desc_target: "surgeryDesc",
         doctor_target: "surgeryDoctor",
         default_normal: true,
+        is_internal_medicine: false,
     },
     BodyPartSpec {
         body_part_name: "khamcoQuan.sanPhuKhoa",
@@ -99,6 +110,7 @@ const BODY_PART_SPECS: [BodyPartSpec; 17] = [
         desc_target: "maternityDesc",
         doctor_target: "maternityDoctor",
         default_normal: true,
+        is_internal_medicine: false,
     },
     BodyPartSpec {
         body_part_name: "khamcoQuan.Mat",
@@ -106,6 +118,7 @@ const BODY_PART_SPECS: [BodyPartSpec; 17] = [
         desc_target: "eyeDesc",
         doctor_target: "eyeDoctor",
         default_normal: true,
+        is_internal_medicine: false,
     },
     BodyPartSpec {
         body_part_name: "khamcoQuan.taiMuiHong",
@@ -113,6 +126,7 @@ const BODY_PART_SPECS: [BodyPartSpec; 17] = [
         desc_target: "earNoseThroatDesc",
         doctor_target: "earNoseThroatDoctor",
         default_normal: true,
+        is_internal_medicine: false,
     },
     BodyPartSpec {
         body_part_name: "khamcoQuan.rangHamMat",
@@ -120,6 +134,7 @@ const BODY_PART_SPECS: [BodyPartSpec; 17] = [
         desc_target: "toothDesc",
         doctor_target: "toothDoctor",
         default_normal: true,
+        is_internal_medicine: false,
     },
     BodyPartSpec {
         body_part_name: "khamcoQuan.hamTren",
@@ -127,6 +142,7 @@ const BODY_PART_SPECS: [BodyPartSpec; 17] = [
         desc_target: "upperJawDesc",
         doctor_target: "toothDoctor",
         default_normal: false,
+        is_internal_medicine: false,
     },
     BodyPartSpec {
         body_part_name: "khamcoQuan.hamDuoi",
@@ -134,6 +150,7 @@ const BODY_PART_SPECS: [BodyPartSpec; 17] = [
         desc_target: "lowerJawDesc",
         doctor_target: "toothDoctor",
         default_normal: false,
+        is_internal_medicine: false,
     },
     BodyPartSpec {
         body_part_name: "khamcoQuan.daLieu",
@@ -141,6 +158,7 @@ const BODY_PART_SPECS: [BodyPartSpec; 17] = [
         desc_target: "dermatologyDesc",
         doctor_target: "dermatologyDoctor",
         default_normal: true,
+        is_internal_medicine: false,
     },
 ];
 
@@ -567,12 +585,19 @@ pub fn vn_date_to_utc_iso(raw: &str) -> Option<String> {
 
 fn build_body_parts(row: &RowResult, mapping: &MappingConfig) -> Vec<Value> {
     let normal_desc = mapping.defaults.normal_desc_value.trim();
+    let internal_med_doc = effective_str(row, mapping, "internalMedicineDoctor");
     let mut parts = Vec::new();
     for spec in BODY_PART_SPECS {
         let desc = effective_str(row, mapping, spec.desc_target).or_else(|| {
             (spec.default_normal && !normal_desc.is_empty()).then(|| normal_desc.to_string())
         });
-        let recording_user = effective_str(row, mapping, spec.doctor_target);
+        let recording_user = effective_str(row, mapping, spec.doctor_target).or_else(|| {
+            if spec.is_internal_medicine {
+                internal_med_doc.clone()
+            } else {
+                None
+            }
+        });
 
         if desc.is_none() && recording_user.is_none() {
             continue;
@@ -635,12 +660,31 @@ fn build_form_kham_can_lam_sang(
     }
 
     let mut other_tests = Vec::new();
+    for (target, index_name, unit) in [
+        ("otherLabAfp", "AFP", "ng/ml"),
+        ("otherLabCea", "CEA", "ng/ml"),
+        ("otherLabPsa", "PSA total", "ng/ml"),
+    ] {
+        if let Some(val) = effective_str(row, mapping, target) {
+            let order = (other_tests.len() as i64) + 1;
+            other_tests.push(json!({
+                "indexName": index_name,
+                "orderNumber": order,
+                "value": val,
+                "unit": unit,
+                "disable": Value::Null,
+            }));
+        }
+    }
+
     let other_test_name = effective_str(row, mapping, "otherTestName");
     let other_test_val = effective_str(row, mapping, "otherTestValue");
     if other_test_name.is_some() || other_test_val.is_some() {
+        let order = (other_tests.len() as i64) + 1;
+        let index_name = other_test_name.unwrap_or_else(|| "Các xét nghiệm khác".to_string());
         other_tests.push(json!({
-            "indexName": other_test_name,
-            "orderNumber": 1,
+            "indexName": index_name,
+            "orderNumber": order,
             "value": other_test_val,
             "unit": Value::Null,
             "disable": Value::Null,
@@ -651,8 +695,10 @@ fn build_form_kham_can_lam_sang(
     let other_img_val = effective_str(row, mapping, "otherImageValue");
     if other_img_name.is_some() || other_img_val.is_some() {
         let next_order = (service_images.len() as i64) + 1;
+        let index_name =
+            other_img_name.unwrap_or_else(|| "Các chẩn đoán hình ảnh khác".to_string());
         service_images.push(json!({
-            "indexName": other_img_name,
+            "indexName": index_name,
             "orderNumber": next_order,
             "value": other_img_val,
             "unit": Value::Null,

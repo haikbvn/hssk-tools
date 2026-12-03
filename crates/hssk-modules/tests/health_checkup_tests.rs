@@ -1,6 +1,6 @@
 //! Comprehensive unit and integration tests for the `health-checkup` clinical module.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
@@ -22,10 +22,16 @@ use hssk_platform::storage::{LedgerState, SqliteStore, StateStore};
 use hssk_schema::excel::coerce::coerce_row;
 use hssk_schema::excel::failed_rows::{FailedRowEntry, write_failed_rows};
 use hssk_schema::excel::reader::{CellValue, RawRow, read_rows};
-use hssk_schema::excel::template::{TemplateMode, make_template};
+use hssk_schema::excel::template::{
+    TemplateMode, TemplateOptions, make_template, make_template_with_catalogs,
+};
 use hssk_schema::mapping::{MappingConfig, filter_delete_mapping, parse_mapping_for_schema};
 use hssk_schema::schema::{RecordSchema, is_valid_target};
 
+use hssk_modules::catalogs::{
+    BUILTIN_EXAM_OBJECTS, BUILTIN_JOBS, CATALOG_KEY_EXAM_OBJECTS, CATALOG_KEY_JOBS,
+    CATALOG_KEY_PROVINCES_NEW, CATALOG_KEY_WARDS_NEW, builtin_provinces_and_wards,
+};
 use hssk_modules::health_checkup::HealthCheckupModule;
 use hssk_modules::health_checkup::api::{
     CREATE_PATH, CatalogCache, DELETE_4210_PATH, EXAM_OBJECT_PATH, HEALTHCHECK_DETAILS_PATH,
@@ -221,15 +227,83 @@ fn module_metadata_schema_completeness_and_default_yaml_validate() {
 
     let mapping = default_mapping();
     assert!(!mapping.search.allow_create_patient);
-    assert_eq!(mapping.identifier.column, "Số CCCD / Mã định danh");
+    assert_eq!(mapping.identifier.column, "Số CCCD/Mã định danh công dân*");
     assert_eq!(mapping.header_row, 1);
+    assert_eq!(mapping.columns.len(), 103);
 
-    // Every labH01..labH39 and all 15 *Doctor fields must be registered in schema
+    // 4-row official layout + catalog keys
+    assert_eq!(HEALTH_CHECKUP_SCHEMA.fields().len(), 153);
+    let layout = HEALTH_CHECKUP_SCHEMA
+        .official_4row_layout()
+        .expect("health-checkup must expose official_4row_layout");
+    assert_eq!(layout.columns.len(), 107);
+    assert_eq!(layout.sections.len(), 5);
+    assert_eq!(layout.sub_groups.len(), 17);
+    let mut mapped_keys_seen = std::collections::BTreeSet::new();
+    for col in layout.columns {
+        if let Some(ck) = col.canonical_key {
+            assert!(
+                mapping.columns.contains_key(ck),
+                "layout canonical_key '{ck}' missing from mapping.columns"
+            );
+            assert!(
+                mapped_keys_seen.insert(ck),
+                "duplicate layout canonical_key '{ck}'"
+            );
+        }
+    }
+    assert_eq!(mapped_keys_seen.len(), mapping.columns.len());
+    let grade_cols: Vec<usize> = layout
+        .columns
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| {
+            matches!(
+                c.dropdown,
+                hssk_schema::schema::OfficialColumnDropdown::Inline { options, strict: true }
+                    if options == ["1", "2", "3", "4", "5"]
+            )
+            .then_some(i)
+        })
+        .collect();
+    assert_eq!(
+        grade_cols,
+        vec![
+            21, 24, 26, 28, 30, 32, 34, 36, 38, 41, 48, 55, 60, 63, 66, 100
+        ]
+    );
+    assert_eq!(
+        module.template_catalog_keys(),
+        &[
+            CATALOG_KEY_EXAM_OBJECTS,
+            CATALOG_KEY_PROVINCES_NEW,
+            CATALOG_KEY_WARDS_NEW,
+            CATALOG_KEY_JOBS,
+        ]
+    );
+    assert!(
+        module
+            .build_template_catalog_data(&HashMap::new(), None)
+            .is_some()
+    );
+
+    // Every labH01..labH39, otherLabAfp/Cea/Psa, internalMedicineDoctor, and all 15 *Doctor fields must be registered
     for n in 1..=39 {
         let code = format!("labH{n:02}");
         assert!(
             is_valid_target(&HEALTH_CHECKUP_SCHEMA, &code),
             "missing schema target {code}"
+        );
+    }
+    for extra_target in [
+        "internalMedicineDoctor",
+        "otherLabAfp",
+        "otherLabCea",
+        "otherLabPsa",
+    ] {
+        assert!(
+            is_valid_target(&HEALTH_CHECKUP_SCHEMA, extra_target),
+            "missing schema target {extra_target}"
         );
     }
     for doc in [
@@ -299,40 +373,51 @@ fn module_metadata_schema_completeness_and_default_yaml_validate() {
 }
 
 #[test]
-fn template_three_row_and_failed_rows_one_row_round_trip_cleanly() {
+fn template_four_row_and_failed_rows_one_row_round_trip_cleanly() {
     let dir = tempdir().unwrap();
+    let module = HealthCheckupModule;
     let mapping = default_mapping();
     let tpl_path = dir.path().join("hc_template.xlsx");
+    let catalogs_data = module
+        .build_template_catalog_data(&HashMap::new(), Some("03/12/2026".to_string()))
+        .unwrap();
 
-    make_template(
-        &HEALTH_CHECKUP_SCHEMA,
-        &mapping,
-        TemplateMode::Create,
+    make_template_with_catalogs(
         &tpl_path,
-        true,
-        false,
+        &mapping,
+        &HEALTH_CHECKUP_SCHEMA,
+        Some(&catalogs_data),
+        TemplateOptions {
+            mode: TemplateMode::Create,
+            examples: true,
+            protect: false,
+        },
     )
     .unwrap();
 
-    // Read back 3-row template: zero warnings, zero coercion errors/warnings on example rows
+    // Read back 4-row official template: zero warnings, zero coercion errors/warnings on example rows
     let mut warnings = Vec::new();
     let rows = read_rows(&tpl_path, &mapping, Some(|m| warnings.push(m))).unwrap();
     assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
     assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0].row_index, 4);
+    assert_eq!(rows[0].row_index, 5);
+    assert_eq!(rows[1].row_index, 6);
 
-    let row2_headers = &rows[0].headers;
-    assert_eq!(row2_headers[0], "STT");
-    assert_eq!(row2_headers[1], "Số CCCD / Mã định danh");
-    assert_eq!(
-        row2_headers
+    let headers = &rows[0].headers;
+    assert_eq!(headers.len(), 107);
+    assert_eq!(headers[0], "TT");
+    assert_eq!(headers[1], "Họ và tên*");
+    assert_eq!(headers[4], "Số CCCD/Mã định danh công dân*");
+    assert!(headers.iter().any(|h| h == "KHÁM NỘI KHOA > Bác sỹ khám"));
+    assert!(headers.iter().any(|h| h == "KHÁM NGOẠI KHOA > Phân loại"));
+    assert!(
+        headers
             .iter()
-            .filter(|h| h.as_str() == "Họ và tên")
-            .count(),
-        1
+            .any(|h| h == "Xét nghiệm nước tiểu > Hồng cầu")
     );
-    assert!(!row2_headers.iter().any(|h| h == "Ngày tháng năm sinh"));
-    assert!(row2_headers.iter().any(|h| h == "Ngày sinh"));
+    assert!(headers.iter().any(|h| h == "Các xét nghiệm khác"));
+
+    let mut coerced_rows = Vec::new();
     for raw in &rows {
         let coerced = coerce_row(raw, &mapping, &HEALTH_CHECKUP_SCHEMA);
         assert!(
@@ -347,7 +432,48 @@ fn template_three_row_and_failed_rows_one_row_round_trip_cleanly() {
             raw.row_index,
             coerced.warnings
         );
+        coerced_rows.push(coerced);
     }
+
+    // Full round-trip into builder::build on example row 0
+    let mut transport = MockTransport::with_json(vec![
+        json!({ "data": [{ "id": 15, "groupType": 3, "nameVi": "Khám sức khỏe định kỳ" }] }),
+        json!({ "data": [{ "objectId": 100, "codeVi": "100", "nameVi": "Khám sức khỏe để phân loại sức khỏe để đi học, đi làm việc" }] }),
+        json!({ "data": [{ "icd10Id": 88, "codeVi": "Z00.0", "nameVi": "Khám tổng quát" }] }),
+        json!({ "data": [] }), // healthcheck-details -> fallback
+    ]);
+    let mut catalogs = CatalogCache::new();
+    let existing = json!({
+        "patientId": 1001,
+        "medicalIdentifierCode": "HS1001",
+        "fullname": "Nguyễn Văn An",
+        "birthday": "1990-05-14T17:00:00.000Z",
+        "genderId": "male",
+        "identification": "001090012345",
+        "newCurrentProvinceId": "24",
+        "newCurrentWardId": "09334",
+        "jobId": 4
+    })
+    .as_object()
+    .unwrap()
+    .clone();
+    let built = block_on_ready(builder::build(
+        &coerced_rows[0],
+        &mapping,
+        Some(&existing),
+        &[],
+        None,
+        Some(&test_profile()),
+        &mut catalogs,
+        &mut transport,
+    ))
+    .unwrap();
+    assert_eq!(built.payload["medicalRecords"]["reasonCode"], json!(100));
+    assert_eq!(built.payload["medicalRecords"]["healthType"], json!(1));
+    assert_eq!(
+        built.payload["medicalRecordsBodyParts"][0]["recordingUser"],
+        json!("BS. Nguyễn Nội")
+    );
 
     // Write failed_rows.xlsx (1-row header format) and read it back with the exact same mapping
     let failed_path = dir.path().join("failed_rows.xlsx");
@@ -362,8 +488,8 @@ fn template_three_row_and_failed_rows_one_row_round_trip_cleanly() {
     assert_eq!(re_read.len(), 1);
     assert_eq!(re_read[0].row_index, 2);
     assert_eq!(
-        re_read[0].cell_str("Số CCCD / Mã định danh"),
-        rows[0].cell_str("Số CCCD / Mã định danh")
+        re_read[0].cell_str("Số CCCD/Mã định danh công dân*"),
+        rows[0].cell_str("Số CCCD/Mã định danh công dân*")
     );
     assert_eq!(failed_warnings.len(), 1);
     assert_eq!(failed_warnings[0].code, MessageCode::LogUnmappedColumns);
@@ -377,24 +503,27 @@ fn zero_weight_height_produces_null_bmi_and_soft_warnings() {
         cells.insert(header.clone(), CellValue::Empty);
     }
     cells.insert(
-        "Số CCCD / Mã định danh".into(),
+        "Số CCCD/Mã định danh công dân*".into(),
         CellValue::String("001090012345".into()),
     );
     cells.insert(
-        "Họ và tên".into(),
+        "Họ và tên*".into(),
         CellValue::String("Nguyễn Văn An".into()),
     );
-    cells.insert("Ngày khám".into(), CellValue::String("17/06/2026".into()));
-    cells.insert("Chiều cao".into(), CellValue::Float(0.0));
-    cells.insert("Cân nặng".into(), CellValue::Float(0.0));
-    cells.insert("Mã bệnh ICD-10".into(), CellValue::String("Z00.0".into()));
-    cells.insert("Phân loại sức khỏe".into(), CellValue::String("1".into()));
+    cells.insert("Ngày khám*".into(), CellValue::String("17/06/2026".into()));
+    cells.insert("Chiều cao (cm)*".into(), CellValue::Float(0.0));
+    cells.insert("Cân nặng (kg)*".into(), CellValue::Float(0.0));
     cells.insert(
-        "Bác sĩ kết luận".into(),
+        "Mã bệnh theo ICD-10* (Ghi theo mã ICD-10)".into(),
+        CellValue::String("Z00.0".into()),
+    );
+    cells.insert("Phân loại sức khỏe*".into(), CellValue::String("1".into()));
+    cells.insert(
+        "Bác sĩ kết luận*".into(),
         CellValue::String("BS. Hoa".into()),
     );
     cells.insert(
-        "Ngày kết thúc khám".into(),
+        "Ngày kết luận*".into(),
         CellValue::String("17/06/2026".into()),
     );
     let raw = RawRow::new(4, mapping.columns.keys().cloned().collect(), cells);
@@ -765,14 +894,15 @@ fn batch_runner_dry_run_live_code_10000_failure_and_isolated_ledger() {
             "patientId": 101,
             "identification": "001090012345",
             "fullname": "Nguyễn Văn An",
-            "newCurrentProvinceId": 1,
-            "newCurrentWardId": 10,
-            "newProvinceId": 1,
-            "newWardId": 10,
-            "jobId": 7
+            "newCurrentProvinceId": 24,
+            "newCurrentWardId": 9334,
+            "newProvinceId": 24,
+            "newWardId": 9334,
+            "jobId": 4
         } }),
         json!({ "data": [] }), // insurance
         json!({ "data": [{ "id": 15, "groupType": 3 }] }),
+        json!({ "data": [{ "objectId": 100, "codeVi": "100", "nameVi": "Khám sức khỏe để phân loại sức khỏe để đi học, đi làm việc" }] }),
         json!({ "data": [{ "icd10Id": 10, "codeVi": "Z00.0", "nameVi": "Khám chung" }] }),
         json!({ "data": [] }), // healthcheck-details
     ]);
@@ -796,7 +926,7 @@ fn batch_runner_dry_run_live_code_10000_failure_and_isolated_ledger() {
     ))
     .unwrap();
     assert_eq!(dry_out.summary.count(RowStatus::DryRunOk), 1);
-    assert!(dry_out.run_dir.join("payloads/row_4.json").is_file());
+    assert!(dry_out.run_dir.join("payloads/row_5.json").is_file());
     assert!(
         !dry_transport
             .calls
@@ -817,28 +947,29 @@ fn batch_runner_dry_run_live_code_10000_failure_and_isolated_ledger() {
             "patientId": 101,
             "identification": "001090012345",
             "fullname": "Nguyễn Văn An",
-            "newCurrentProvinceId": 1,
-            "newCurrentWardId": 10,
-            "newProvinceId": 1,
-            "newWardId": 10,
-            "jobId": 7
+            "newCurrentProvinceId": 24,
+            "newCurrentWardId": 9334,
+            "newProvinceId": 24,
+            "newWardId": 9334,
+            "jobId": 4
         } }),
         json!({ "data": [] }),
         json!({ "data": [{ "id": 15, "groupType": 3 }] }),
+        json!({ "data": [{ "objectId": 100, "codeVi": "100", "nameVi": "Khám sức khỏe để phân loại sức khỏe để đi học, đi làm việc" }, { "objectId": 104, "codeVi": "104", "nameVi": "Khám sức khỏe theo yêu cầu" }] }),
         json!({ "data": [{ "icd10Id": 10, "codeVi": "Z00.0", "nameVi": "Khám chung" }] }),
         json!({ "data": [] }),
         // Row 1 multipart create -> success
         json!({ "code": 200, "data": { "medicalRecordId": 77701 } }),
-        // Row 2 prepare (CatalogCache already holds typeExam, icd10 Z00.0, and healthcheck-details!)
+        // Row 2 prepare (CatalogCache already holds typeExam, exam_objects, icd10 Z00.0, and healthcheck-details!)
         json!({ "content": [{ "patientId": 102, "identification": "001188054321", "fullname": "Trần Thị Bình" }] }),
         json!({ "data": {
             "patientId": 102,
             "identification": "001188054321",
             "fullname": "Trần Thị Bình",
-            "newCurrentProvinceId": 1,
-            "newCurrentWardId": 11,
-            "newProvinceId": 1,
-            "newWardId": 11,
+            "newCurrentProvinceId": 24,
+            "newCurrentWardId": 9334,
+            "newProvinceId": 24,
+            "newWardId": 9334,
             "jobId": 8
         } }),
         json!({ "data": [] }),
@@ -935,7 +1066,10 @@ fn delete_template_generates_valid_two_column_workbook() {
     assert_eq!(rows.len(), 2);
     assert_eq!(
         rows[0].headers,
-        vec!["Số CCCD / Mã định danh".to_string(), "Mã hồ sơ".to_string()]
+        vec![
+            "Số CCCD/Mã định danh công dân*".to_string(),
+            "Mã hồ sơ".to_string()
+        ]
     );
     for raw in &rows {
         let coerced = coerce_row(raw, &delete_mapping, &HEALTH_CHECKUP_SCHEMA);
@@ -1019,7 +1153,10 @@ fn delete_op_dry_run_and_live_record_only_with_code_10000_check() {
     //  Row 4: blank medicalRecordId       -> Invalid (RowRecordIdBlank / required missing)
     let make_raw = |row_index: usize, cccd: &str, record_id: &str| {
         let mut cells = IndexMap::new();
-        cells.insert("Số CCCD / Mã định danh".to_string(), cccd.to_string());
+        cells.insert(
+            "Số CCCD/Mã định danh công dân*".to_string(),
+            cccd.to_string(),
+        );
         cells.insert("Mã hồ sơ".to_string(), record_id.to_string());
         RawRow::from_strings(row_index, cells)
     };
@@ -1139,4 +1276,228 @@ fn delete_op_dry_run_and_live_record_only_with_code_10000_check() {
         store.get_state("health-checkup", "001090012345|").unwrap(),
         None
     );
+}
+
+#[test]
+fn catalogs_seeds_counts_contiguous_provinces_and_zero_test_entries() {
+    assert_eq!(BUILTIN_EXAM_OBJECTS.len(), 24);
+    assert_eq!(BUILTIN_JOBS.len(), 14);
+
+    let (provinces, wards) = builtin_provinces_and_wards();
+    assert_eq!(provinces.len(), 34);
+    assert_eq!(wards.len(), 3321);
+
+    let mut seen_blocks: Vec<&str> = Vec::new();
+    for w in &wards {
+        assert!(!w.province_name.to_ascii_lowercase().contains("test"));
+        assert!(!w.ward_name.to_ascii_lowercase().contains("test"));
+        if seen_blocks.last().copied() != Some(w.province_name.as_str()) {
+            seen_blocks.push(w.province_name.as_str());
+        }
+    }
+    assert_eq!(seen_blocks.len(), 34);
+    assert!(provinces.iter().any(|p| p.name == "Thành phố Bắc Ninh"));
+    assert!(
+        wards
+            .iter()
+            .any(|w| w.province_name == "Thành phố Bắc Ninh" && w.ward_name == "Xã Liên Bão")
+    );
+}
+
+#[test]
+fn internal_medicine_doctor_fans_out_to_nine_parts_with_override_and_excludes_others() {
+    let mapping = default_mapping();
+    let mut row = minimal_valid_row("001090012345");
+    row.values
+        .insert("internalMedicineDoctor".into(), json!("BS. Nguyễn Nội"));
+    row.values
+        .insert("heartDoctor".into(), json!("BS. Tim Riêng"));
+    row.values
+        .insert("surgeryDoctor".into(), json!("BS. Ngoại"));
+
+    let mut transport = MockTransport::with_json(vec![
+        json!({ "data": [{ "id": 15, "groupType": 3 }] }),
+        json!({ "data": [{ "icd10Id": 10, "codeVi": "Z00.0", "nameVi": "Khám chung" }] }),
+        json!({ "data": [] }),
+    ]);
+    let mut catalogs = CatalogCache::new();
+    let existing = json!({
+        "patientId": 101,
+        "fullname": "Nguyễn Văn An",
+        "identification": "001090012345"
+    })
+    .as_object()
+    .unwrap()
+    .clone();
+
+    let built = block_on_ready(builder::build(
+        &row,
+        &mapping,
+        Some(&existing),
+        &[],
+        None,
+        Some(&test_profile()),
+        &mut catalogs,
+        &mut transport,
+    ))
+    .unwrap();
+
+    let parts = built.payload["medicalRecordsBodyParts"].as_array().unwrap();
+
+    let find_doc = |bp: &str| -> Option<String> {
+        parts
+            .iter()
+            .find(|p| p["bodyPartName"] == bp)
+            .and_then(|p| p["recordingUser"].as_str())
+            .map(str::to_string)
+    };
+
+    // Per-system override takes precedence on tuanHoan
+    assert_eq!(
+        find_doc("khamcoQuan.tuanHoan").as_deref(),
+        Some("BS. Tim Riêng")
+    );
+    // Remaining 8 internal medicine systems receive internalMedicineDoctor
+    for bp in [
+        "khamcoQuan.hoHap",
+        "khamcoQuan.tieuHoa",
+        "khamcoQuan.tietNieu",
+        "khamcoQuan.coXuongKhop",
+        "khamcoQuan.thanKinh",
+        "khamcoQuan.tamThan",
+        "khamcoQuan.noiTiet",
+        "khamcoQuan.mau",
+    ] {
+        assert_eq!(
+            find_doc(bp).as_deref(),
+            Some("BS. Nguyễn Nội"),
+            "expected internalMedicineDoctor on {bp}"
+        );
+    }
+    // Non-internal-medicine parts never inherit internalMedicineDoctor
+    assert_eq!(
+        find_doc("khamcoQuan.ngoaiKhoa").as_deref(),
+        Some("BS. Ngoại")
+    );
+    for bp in [
+        "khamcoQuan.sanPhuKhoa",
+        "khamcoQuan.Mat",
+        "khamcoQuan.taiMuiHong",
+        "khamcoQuan.rangHamMat",
+        "khamcoQuan.daLieu",
+    ] {
+        assert_eq!(
+            find_doc(bp),
+            None,
+            "unexpected internalMedicineDoctor on {bp}"
+        );
+    }
+}
+
+#[test]
+fn other_labs_afp_cea_psa_and_default_other_names_emit_sequential_orders() {
+    let mapping = default_mapping();
+    let mut row = minimal_valid_row("001090012345");
+    row.values.insert("otherLabAfp".into(), json!("3.2"));
+    row.values.insert("otherLabCea".into(), json!("1.8"));
+    row.values.insert("otherLabPsa".into(), json!("0.9"));
+    row.values
+        .insert("otherTestValue".into(), json!("Ferritin: 110 ng/ml"));
+    row.values.insert(
+        "otherImageValue".into(),
+        json!("Siêu âm tuyến giáp bình thường"),
+    );
+
+    let mut transport = MockTransport::with_json(vec![
+        json!({ "data": [{ "id": 15, "groupType": 3 }] }),
+        json!({ "data": [{ "icd10Id": 10, "codeVi": "Z00.0", "nameVi": "Khám chung" }] }),
+        json!({ "data": [{ "serviceId": 6, "serviceCode": "H37", "indexName": "X-quang", "orderNumber": 1, "unit": null }] }),
+    ]);
+    let mut catalogs = CatalogCache::new();
+    let existing = json!({
+        "patientId": 101,
+        "fullname": "Nguyễn Văn An",
+        "identification": "001090012345"
+    })
+    .as_object()
+    .unwrap()
+    .clone();
+
+    let built = block_on_ready(builder::build(
+        &row,
+        &mapping,
+        Some(&existing),
+        &[],
+        None,
+        Some(&test_profile()),
+        &mut catalogs,
+        &mut transport,
+    ))
+    .unwrap();
+
+    let cls = &built.payload["formKhamCanLamSang"];
+    let other_tests = cls["otherTests"].as_array().unwrap();
+    assert_eq!(other_tests.len(), 4);
+    assert_eq!(
+        other_tests[0],
+        json!({ "indexName": "AFP", "orderNumber": 1, "value": "3.2", "unit": "ng/ml", "disable": null })
+    );
+    assert_eq!(
+        other_tests[1],
+        json!({ "indexName": "CEA", "orderNumber": 2, "value": "1.8", "unit": "ng/ml", "disable": null })
+    );
+    assert_eq!(
+        other_tests[2],
+        json!({ "indexName": "PSA total", "orderNumber": 3, "value": "0.9", "unit": "ng/ml", "disable": null })
+    );
+    assert_eq!(
+        other_tests[3],
+        json!({ "indexName": "Các xét nghiệm khác", "orderNumber": 4, "value": "Ferritin: 110 ng/ml", "unit": null, "disable": null })
+    );
+
+    let imgs = cls["serviceImages"].as_array().unwrap();
+    assert_eq!(imgs.len(), 2);
+    assert_eq!(imgs[1]["indexName"], json!("Các chẩn đoán hình ảnh khác"));
+    assert_eq!(imgs[1]["orderNumber"], json!(2));
+    assert_eq!(imgs[1]["value"], json!("Siêu âm tuyến giáp bình thường"));
+}
+
+#[test]
+fn catalog_cache_resolves_ksk_prefix_and_job_code_name_formats() {
+    let mut transport = MockTransport::with_json(vec![
+        json!({ "data": [
+            { "objectId": 580, "codeVi": "58", "nameVi": "Khám sức khỏe cho đối tượng chính sách" },
+            { "objectId": 1040, "codeVi": "104", "nameVi": "KSK: Khám sức khỏe theo yêu cầu" }
+        ] }),
+        json!({ "data": [
+            { "jobId": 40, "code": "04", "nameVi": "Công nhân" },
+            { "jobId": 80, "nameVi": "Hành chính, sự nghiệp" }
+        ] }),
+    ]);
+    let mut catalogs = CatalogCache::new();
+
+    // KSK: prefix stripped against live catalog without KSK: prefix
+    let obj_58 = block_on_ready(catalogs.resolve_exam_object(
+        &mut transport,
+        &json!("KSK: Khám sức khỏe cho đối tượng chính sách"),
+    ))
+    .unwrap();
+    assert_eq!(obj_58, json!(580));
+
+    // Built-in fallback resolves code "100" directly even when omitted from live catalog
+    let obj_100 = block_on_ready(catalogs.resolve_exam_object(
+        &mut transport,
+        &json!("KSK: Khám sức khỏe để phân loại sức khỏe để đi học, đi làm việc"),
+    ))
+    .unwrap();
+    assert_eq!(obj_100, json!(100));
+
+    // Job "04 - Công nhân" resolves via code ("04")
+    let job_04 = block_on_ready(catalogs.resolve_job(&mut transport, "04 - Công nhân")).unwrap();
+    assert_eq!(job_04, json!(40));
+
+    // Job "08 - Hành chính, sự nghiệp" resolves via normalized name when live item lacks code
+    let job_08 =
+        block_on_ready(catalogs.resolve_job(&mut transport, "08 - Hành chính, sự nghiệp")).unwrap();
+    assert_eq!(job_08, json!(80));
 }

@@ -65,6 +65,20 @@ pub trait ClinicalModule: Send + Sync {
     fn user_guide(&self, _lang: Language) -> &'static [GuideSection] {
         &[]
     }
+
+    /// Optional catalog keys fetched and embedded into 4-row official Excel templates.
+    fn template_catalog_keys(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Build [`hssk_schema::excel::template::TemplateCatalogData`] from cached/live raw JSON catalogs.
+    fn build_template_catalog_data(
+        &self,
+        _raw_catalogs: &std::collections::HashMap<String, String>,
+        _synced_at_display: Option<String>,
+    ) -> Option<hssk_schema::excel::template::TemplateCatalogData> {
+        None
+    }
 }
 
 /// Extensible contract for future paginated clinical record export modules (e.g. `record-export`).
@@ -79,5 +93,19 @@ pub trait ExportModule: Send + Sync {
     /// Module-specific user guide sections rendered in the GUI Guide view.
     fn user_guide(&self, _lang: Language) -> &'static [GuideSection] {
         &[]
+    }
+
+    /// Optional catalog keys fetched and embedded into 4-row official Excel templates.
+    fn template_catalog_keys(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Build [`hssk_schema::excel::template::TemplateCatalogData`] from cached/live raw JSON catalogs.
+    fn build_template_catalog_data(
+        &self,
+        _raw_catalogs: &std::collections::HashMap<String, String>,
+        _synced_at_display: Option<String>,
+    ) -> Option<hssk_schema::excel::template::TemplateCatalogData> {
+        None
     }
 }
