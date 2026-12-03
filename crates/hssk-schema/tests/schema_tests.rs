@@ -2625,3 +2625,413 @@ columns:
         )
     );
 }
+
+fn extract_row_ht(sheet_xml: &str, row_1based: u32) -> Option<f64> {
+    let target_r = format!("r=\"{row_1based}\"");
+    for chunk in sheet_xml.split("<row ").skip(1) {
+        let tag = chunk.split('>').next()?;
+        let mut has_r = false;
+        let mut ht = None;
+        for attr in tag.split_whitespace() {
+            if attr == target_r {
+                has_r = true;
+            } else if let Some(val) = attr.strip_prefix("ht=\"").and_then(|s| s.strip_suffix('"')) {
+                ht = val.parse::<f64>().ok();
+            }
+        }
+        if has_r {
+            return ht;
+        }
+    }
+    None
+}
+
+#[test]
+fn official_4row_template_dynamic_row_heights_and_flush_left_wrapped_styles() {
+    static FIELDS: [FieldMeta; 5] = [
+        FieldMeta {
+            id: "fullname",
+            api_path: "fullname",
+            section: FieldSection::PatientDetail,
+            group: FieldGroup::PatientId,
+            kind: FieldKind::String,
+            default_value: FieldDefault::None,
+            is_desc: false,
+            is_money: false,
+            soft_range: None,
+            export_source: ExportSource::ListSummary,
+            label_vi: "Họ và tên*",
+            label_en: "Full name",
+            hint_vi: "",
+            range_label_vi: "",
+            examples: [
+                ExampleVal::str("Nguyễn Văn An"),
+                ExampleVal::str("Trần Thị Bình"),
+            ],
+        },
+        FieldMeta {
+            id: "province",
+            api_path: "newCurrentProvinceId",
+            section: FieldSection::PatientDetail,
+            group: FieldGroup::PatientId,
+            kind: FieldKind::String,
+            default_value: FieldDefault::None,
+            is_desc: false,
+            is_money: false,
+            soft_range: None,
+            export_source: ExportSource::RequiresDetailFetch,
+            label_vi: "Tỉnh/TP",
+            label_en: "Province",
+            hint_vi: "",
+            range_label_vi: "",
+            examples: [ExampleVal::str("Thành phố Hà Nội"), ExampleVal::EMPTY],
+        },
+        FieldMeta {
+            id: "ward",
+            api_path: "newCurrentWardId",
+            section: FieldSection::PatientDetail,
+            group: FieldGroup::PatientId,
+            kind: FieldKind::String,
+            default_value: FieldDefault::None,
+            is_desc: false,
+            is_money: false,
+            soft_range: None,
+            export_source: ExportSource::RequiresDetailFetch,
+            label_vi: "Xã/Phường",
+            label_en: "Ward",
+            hint_vi: "",
+            range_label_vi: "",
+            examples: [ExampleVal::str("Phường Ba Đình"), ExampleVal::EMPTY],
+        },
+        FieldMeta {
+            id: "reasonCode",
+            api_path: "reasonCode",
+            section: FieldSection::RecordInfo,
+            group: FieldGroup::PatientId,
+            kind: FieldKind::String,
+            default_value: FieldDefault::None,
+            is_desc: false,
+            is_money: false,
+            soft_range: None,
+            export_source: ExportSource::RequiresDetailFetch,
+            label_vi: "Đối tượng",
+            label_en: "Object",
+            hint_vi: "",
+            range_label_vi: "",
+            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+        },
+        FieldMeta {
+            id: "jobId",
+            api_path: "jobId",
+            section: FieldSection::PatientDetail,
+            group: FieldGroup::PatientId,
+            kind: FieldKind::String,
+            default_value: FieldDefault::None,
+            is_desc: false,
+            is_money: false,
+            soft_range: None,
+            export_source: ExportSource::RequiresDetailFetch,
+            label_vi: "Nghề nghiệp",
+            label_en: "Job",
+            hint_vi: "",
+            range_label_vi: "",
+            examples: [ExampleVal::str("04 - Công nhân"), ExampleVal::EMPTY],
+        },
+    ];
+
+    static SECTIONS: [OfficialSectionSpan; 1] = [OfficialSectionSpan {
+        title: "I. THÔNG TIN HÀNH CHÍNH",
+        description: "Thông tin định danh, địa chỉ, nghề nghiệp, đối tượng khám.",
+        start_col: 0,
+        end_col: 5,
+        merge_rows_1_2: true,
+        banner_bg: 0x1F4E79,
+        header_bg: 0xDEEBF7,
+        hint_bg: 0xF4F8FC,
+        border_color: 0x8FB4D9,
+    }];
+
+    static COLUMNS: [OfficialColumnDef; 6] = [
+        OfficialColumnDef {
+            header: "TT",
+            hint: "STT",
+            canonical_key: None,
+            width: 7.0,
+            align: OfficialCellAlign::Center,
+            num_format: None,
+            is_auto_seq: true,
+            required: false,
+            dropdown: OfficialColumnDropdown::None,
+            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+        },
+        OfficialColumnDef {
+            header: "Họ và tên*",
+            hint: "Họ tên",
+            canonical_key: Some("Họ và tên*"),
+            width: 23.5,
+            align: OfficialCellAlign::LeftIndent,
+            num_format: None,
+            is_auto_seq: false,
+            required: true,
+            dropdown: OfficialColumnDropdown::None,
+            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+        },
+        OfficialColumnDef {
+            header: "Tỉnh/Thành phố nơi ở hiện tại*",
+            hint: "Tỉnh",
+            canonical_key: Some("Tỉnh/Thành phố nơi ở hiện tại*"),
+            width: 29.5,
+            align: OfficialCellAlign::LeftIndent,
+            num_format: None,
+            is_auto_seq: false,
+            required: true,
+            dropdown: OfficialColumnDropdown::ProvinceRef,
+            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+        },
+        OfficialColumnDef {
+            header: "Xã/Phường nơi ở hiện tại*",
+            hint: "Xã",
+            canonical_key: Some("Xã/Phường nơi ở hiện tại*"),
+            width: 30.33,
+            align: OfficialCellAlign::LeftIndent,
+            num_format: None,
+            is_auto_seq: false,
+            required: true,
+            dropdown: OfficialColumnDropdown::WardCascadeRef { province_col: 2 },
+            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+        },
+        OfficialColumnDef {
+            header: "Đối tượng Khám sức khỏe*",
+            hint: "Đối tượng",
+            canonical_key: Some("Đối tượng Khám sức khỏe*"),
+            width: 30.66,
+            align: OfficialCellAlign::LeftIndent,
+            num_format: None,
+            is_auto_seq: false,
+            required: true,
+            dropdown: OfficialColumnDropdown::ExamObjectRef,
+            examples: [
+                ExampleVal::str("KSK: Khám sức khỏe cho đối tượng chính sách"),
+                ExampleVal::str("KSK: Khám sức khỏe theo yêu cầu"),
+            ],
+        },
+        OfficialColumnDef {
+            header: "Nghề nghiệp",
+            hint: "Nghề",
+            canonical_key: Some("Nghề nghiệp"),
+            width: 28.5,
+            align: OfficialCellAlign::LeftIndent,
+            num_format: None,
+            is_auto_seq: false,
+            required: false,
+            dropdown: OfficialColumnDropdown::JobRef,
+            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+        },
+    ];
+
+    static LAYOUT: Official4RowLayout = Official4RowLayout {
+        sheet_name: "Dữ liệu",
+        freeze_rows: 4,
+        freeze_cols: 2,
+        data_row_count: 1000,
+        sections: &SECTIONS,
+        sub_groups: &[],
+        columns: &COLUMNS,
+    };
+
+    struct LayoutTestSchema;
+    impl RecordSchema for LayoutTestSchema {
+        fn module_id(&self) -> &'static str {
+            "official-layout-test"
+        }
+        fn fields(&self) -> &'static [FieldMeta] {
+            &FIELDS
+        }
+        fn record_info_targets(&self) -> HashSet<&'static str> {
+            record_info_targets_from_fields(&FIELDS)
+        }
+        fn patient_detail_targets(&self) -> HashSet<&'static str> {
+            patient_detail_targets_from_fields(&FIELDS)
+        }
+        fn field_by_id(&self, id: &str) -> Option<&'static FieldMeta> {
+            field_by_id_from_fields(&FIELDS, id)
+        }
+        fn validate_payload(&self, payload: &Value) -> Result<(), HsskError> {
+            validate_payload_against_schema(self, payload)
+        }
+        fn official_4row_layout(&self) -> Option<&'static Official4RowLayout> {
+            Some(&LAYOUT)
+        }
+    }
+
+    let yaml = r#"
+header_row: 1
+identifier:
+  column: "Họ và tên*"
+columns:
+  "Họ và tên*": { target: fullname, type: str, required: true }
+  "Tỉnh/Thành phố nơi ở hiện tại*": { target: newCurrentProvinceId, type: str, required: true }
+  "Xã/Phường nơi ở hiện tại*": { target: newCurrentWardId, type: str, required: true }
+  "Đối tượng Khám sức khỏe*": { target: reasonCode, type: str, required: true }
+  "Nghề nghiệp": { target: jobId, type: str }
+"#;
+    let schema = LayoutTestSchema;
+    let mapping = parse_mapping_for_schema(yaml, None, &schema, "official_layout").unwrap();
+
+    let catalogs = TemplateCatalogData {
+        exam_objects: vec![
+            ExamObjectCatalogRow {
+                code: "58".into(),
+                description: "Khám sức khỏe cho đối tượng chính sách".into(),
+                note: String::new(),
+            },
+            ExamObjectCatalogRow {
+                code: "59".into(),
+                description: "Khám sức khỏe định kỳ cho người lao động làm việc trong môi trường độc hại".into(),
+                note: String::new(),
+            },
+            ExamObjectCatalogRow {
+                code: "10".into(),
+                description: "KCB BHYT: Tự đến KCB tại cơ sở KCB cấp cơ bản đối với các bệnh thuộc Phụ lục II ban hành kèm theo Thông tư số 01/2025/TT-BYT".into(),
+                note: String::new(),
+            },
+        ],
+        provinces: vec![
+            ProvinceCatalogRow {
+                name: "Thành phố Hà Nội".into(),
+                code: "01".into(),
+            },
+            ProvinceCatalogRow {
+                name: "Tỉnh có tên rất dài vượt quá hai mươi tám ký tự chuẩn".into(),
+                code: "99".into(),
+            },
+        ],
+        wards: vec![
+            WardCatalogRow {
+                province_name: "Thành phố Hà Nội".into(),
+                ward_name: "Phường Ba Đình".into(),
+                province_code: "01".into(),
+                ward_code: "00004".into(),
+            },
+            WardCatalogRow {
+                province_name: "Tỉnh có tên rất dài vượt quá hai mươi tám ký tự chuẩn".into(),
+                ward_name: "Phường Nông Trường Việt Trung Xã Vùng Sâu Vùng Xa Đặc Biệt Khó Khăn".into(),
+                province_code: "99".into(),
+                ward_code: "99999".into(),
+            },
+        ],
+        jobs: vec![
+            JobCatalogRow {
+                name: "04 - Công nhân".into(),
+                code: "04".into(),
+            },
+            JobCatalogRow {
+                name: "99 - Lao động kỹ thuật chuyên ngành công nghệ thông tin và viễn thông trình độ cao".into(),
+                code: "99".into(),
+            },
+        ],
+        synced_at_display: None,
+    };
+
+    let dir = tempdir().unwrap();
+    let out_path = dir.path().join("official_layout_heights.xlsx");
+    make_template_with_catalogs(
+        &out_path,
+        &mapping,
+        &schema,
+        Some(&catalogs),
+        TemplateOptions {
+            mode: TemplateMode::Create,
+            examples: true,
+            protect: true,
+        },
+    )
+    .unwrap();
+
+    let entries = read_xlsx_entries(&out_path);
+
+    // 1. DM Mã đối tượng KSK (sheet3.xml): data rows start at Excel row 5 (0-based 4)
+    let sheet3 = String::from_utf8(entries["xl/worksheets/sheet3.xml"].clone()).unwrap();
+    let row5_ht = extract_row_ht(&sheet3, 5).expect("row 5 ht in DM Mã đối tượng KSK");
+    assert!(
+        (row5_ht - 26.0).abs() <= 0.5,
+        "1-line exam object row must stay at ~26 pt, got {row5_ht}: {sheet3}"
+    );
+    let row6_ht = extract_row_ht(&sheet3, 6).expect("row 6 ht in DM Mã đối tượng KSK");
+    assert!(
+        (row6_ht - 40.0).abs() <= 0.5,
+        "2-line exam object row must scale to ~40 pt, got {row6_ht}: {sheet3}"
+    );
+    let row7_ht = extract_row_ht(&sheet3, 7).expect("row 7 ht in DM Mã đối tượng KSK");
+    assert!(
+        row7_ht >= 54.0,
+        "3-line circular text must scale >= 54 pt (not clipped at 26), got {row7_ht}: {sheet3}"
+    );
+
+    // 2. DM Địa chỉ (sheet4.xml): explicit ht ~22 (>= 21.75 after Excel 0.75pt snap) and expands for long province/ward names
+    let sheet4 = String::from_utf8(entries["xl/worksheets/sheet4.xml"].clone()).unwrap();
+    assert!(
+        sheet4.contains("width=\"28.7109375\"") && sheet4.contains("width=\"34.7109375\""),
+        "expected widened DM Địa chỉ columns (28.0 and 34.0): {sheet4}"
+    );
+    let addr_r2 = extract_row_ht(&sheet4, 2).expect("row 2 ht in DM Địa chỉ");
+    assert!(
+        (addr_r2 - 22.0).abs() <= 0.5,
+        "1-line address row must have explicit ht ~22 pt, got {addr_r2}: {sheet4}"
+    );
+    let addr_r3 = extract_row_ht(&sheet4, 3).expect("row 3 ht in DM Địa chỉ");
+    assert!(
+        addr_r3 >= 37.5,
+        "long address row must expand well beyond 22 pt, got {addr_r3}: {sheet4}"
+    );
+
+    // 3. DM Nghề nghiệp (sheet5.xml): 1-line stays 24 pt, 2-line expands to ~40 pt (39.75 after snap)
+    let sheet5 = String::from_utf8(entries["xl/worksheets/sheet5.xml"].clone()).unwrap();
+    assert_eq!(extract_row_ht(&sheet5, 2), Some(24.0));
+    let job_r3 = extract_row_ht(&sheet5, 3).expect("row 3 ht in DM Nghề nghiệp");
+    assert!(job_r3 >= 39.5, "long job name must expand, got {job_r3}");
+
+    // 4. Dữ liệu (sheet1.xml): example rows 5 & 6 expand for wrapped text; empty rows 7..=1004 stay ~26 pt
+    let sheet1 = String::from_utf8(entries["xl/worksheets/sheet1.xml"].clone()).unwrap();
+    let data_r5 = extract_row_ht(&sheet1, 5).expect("row 5 ht in Dữ liệu");
+    assert!(
+        data_r5 >= 39.5,
+        "example row 5 wraps ExamObjectRef at width 30.66, expected ~40+ pt, got {data_r5}"
+    );
+    let data_r6 = extract_row_ht(&sheet1, 6).expect("row 6 ht in Dữ liệu");
+    assert!(
+        data_r6 >= 39.5,
+        "example row 6 wraps ExamObjectRef at width 30.66, expected ~40+ pt, got {data_r6}"
+    );
+    let data_r7 = extract_row_ht(&sheet1, 7).expect("row 7 ht in Dữ liệu");
+    assert!((data_r7 - 26.0).abs() <= 0.5, "got {data_r7}");
+    let data_r1004 = extract_row_ht(&sheet1, 1004).expect("row 1004 ht in Dữ liệu");
+    assert!((data_r1004 - 26.0).abs() <= 0.5, "got {data_r1004}");
+
+    // 5. xl/styles.xml: wrapped styles (wrapText="1") must NOT carry indent="1", while banner/title styles keep indent="1"
+    let styles = String::from_utf8(entries["xl/styles.xml"].clone()).unwrap();
+    let mut wrapped_count = 0usize;
+    let mut indented_banner_count = 0usize;
+    for chunk in styles.split("<alignment ").skip(1) {
+        let tag = chunk.split('>').next().unwrap_or("");
+        let has_wrap = tag.contains("wrapText=\"1\"");
+        let has_indent = tag.contains("indent=\"1\"");
+        if has_wrap {
+            wrapped_count += 1;
+            assert!(
+                !has_indent,
+                "wrapped alignment must not have indent=\"1\": <alignment {tag}>"
+            );
+        } else if has_indent {
+            indented_banner_count += 1;
+        }
+    }
+    assert!(
+        wrapped_count > 0,
+        "expected wrapped alignment tags in styles.xml"
+    );
+    assert!(
+        indented_banner_count > 0,
+        "expected banner/title alignment tags to keep indent=\"1\" in styles.xml"
+    );
+}
