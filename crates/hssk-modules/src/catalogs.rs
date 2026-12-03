@@ -61,7 +61,7 @@ pub struct SeedJob {
     pub code: String,
 }
 
-/// All 24 official examination objects from `DM Mã đối tượng KSK` (rows 5-28): `(code, description, note)`.
+/// All 24 official examination objects from `DM Mã đối tượng KSK` (rows 2-25): `(code, description, note)`.
 pub const BUILTIN_EXAM_OBJECTS: &[(&str, &str, &str)] = &[
     ("58", "KSK: Khám sức khỏe cho đối tượng chính sách", ""),
     ("59", "KSK: Khám sức khỏe an toàn thực phẩm", ""),

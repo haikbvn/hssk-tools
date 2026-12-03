@@ -2434,13 +2434,12 @@ columns:
     )
     .unwrap();
 
-    // 1. Verify all 5 sheets are present and visible
+    // 1. Verify all 4 sheets are present and visible (no Hướng dẫn sheet on 4-row Create)
     let mut wb = open_workbook_auto(&out_path).unwrap();
     assert_eq!(
         wb.sheet_names(),
         &[
             "Dữ liệu",
-            "Hướng dẫn",
             "DM Mã đối tượng KSK",
             "DM Địa chỉ",
             "DM Nghề nghiệp",
@@ -2465,6 +2464,11 @@ columns:
     let entries = read_xlsx_entries(&out_path);
     let wb_xml = String::from_utf8(entries["xl/workbook.xml"].clone()).unwrap();
     assert!(
+        wb_xml.contains("name=\"refExamObjects\"")
+            && wb_xml.contains("'DM Mã đối tượng KSK'!$C$2:$C$3"),
+        "expected refExamObjects definedName in workbook.xml: {wb_xml}"
+    );
+    assert!(
         wb_xml.contains("name=\"refAddress\"") && wb_xml.contains("'DM Địa chỉ'!$A$2:$A$3"),
         "expected refAddress definedName in workbook.xml: {wb_xml}"
     );
@@ -2474,7 +2478,12 @@ columns:
     );
     assert!(
         !wb_xml.contains("state=\"hidden\""),
-        "all 5 sheets must be visible: {wb_xml}"
+        "all 4 sheets must be visible: {wb_xml}"
+    );
+    let core_xml = String::from_utf8(entries["docProps/core.xml"].clone()).unwrap();
+    assert!(
+        core_xml.contains("Đồng bộ danh mục: 03/12/2026 12:00"),
+        "expected synced_at_display preserved in docProps/core.xml: {core_xml}"
     );
 
     let sheet1 = String::from_utf8(entries["xl/worksheets/sheet1.xml"].clone()).unwrap();
@@ -2503,7 +2512,7 @@ columns:
     assert!(
         sheet1.contains("<formula1>refAddress</formula1>")
             && sheet1.contains("<formula1>refJobs</formula1>")
-            && sheet1.contains("<formula1>'DM Mã đối tượng KSK'!$C$5:$C$6</formula1>"),
+            && sheet1.contains("<formula1>refExamObjects</formula1>"),
         "expected catalog dataValidations in sheet1.xml: {sheet1}"
     );
     // Custom YAML override on Col I (index 8) with strict: true -> Stop (no errorStyle="warning")
@@ -2529,11 +2538,11 @@ columns:
     assert!(styles.to_ascii_uppercase().contains("B4BEC9"));
     assert!(styles.contains("locked=\"0\""));
 
-    // Sheet 3, 4, 5 protection
+    // Sheet 2, 3, 4 protection (all 3 catalog sheets)
     for s_key in [
+        "xl/worksheets/sheet2.xml",
         "xl/worksheets/sheet3.xml",
         "xl/worksheets/sheet4.xml",
-        "xl/worksheets/sheet5.xml",
     ] {
         let s_xml = String::from_utf8(entries[s_key].clone()).unwrap();
         assert!(
@@ -2626,28 +2635,29 @@ columns:
     );
 }
 
-fn extract_row_ht(sheet_xml: &str, row_1based: u32) -> Option<f64> {
+fn extract_row_tag(sheet_xml: &str, row_1based: u32) -> Option<&str> {
     let target_r = format!("r=\"{row_1based}\"");
     for chunk in sheet_xml.split("<row ").skip(1) {
         let tag = chunk.split('>').next()?;
-        let mut has_r = false;
-        let mut ht = None;
-        for attr in tag.split_whitespace() {
-            if attr == target_r {
-                has_r = true;
-            } else if let Some(val) = attr.strip_prefix("ht=\"").and_then(|s| s.strip_suffix('"')) {
-                ht = val.parse::<f64>().ok();
-            }
+        if tag.split_whitespace().any(|attr| attr == target_r) {
+            return Some(tag);
         }
-        if has_r {
-            return ht;
+    }
+    None
+}
+
+fn extract_row_ht(sheet_xml: &str, row_1based: u32) -> Option<f64> {
+    let tag = extract_row_tag(sheet_xml, row_1based)?;
+    for attr in tag.split_whitespace() {
+        if let Some(val) = attr.strip_prefix("ht=\"").and_then(|s| s.strip_suffix('"')) {
+            return val.parse::<f64>().ok();
         }
     }
     None
 }
 
 #[test]
-fn official_4row_template_dynamic_row_heights_and_flush_left_wrapped_styles() {
+fn official_4row_template_autofit_rows_and_unified_catalog_sheets() {
     static FIELDS: [FieldMeta; 5] = [
         FieldMeta {
             id: "fullname",
@@ -2949,66 +2959,108 @@ columns:
     .unwrap();
 
     let entries = read_xlsx_entries(&out_path);
+    let mut wb = open_workbook_auto(&out_path).unwrap();
+    assert_eq!(
+        wb.sheet_names(),
+        &[
+            "Dữ liệu",
+            "DM Mã đối tượng KSK",
+            "DM Địa chỉ",
+            "DM Nghề nghiệp",
+        ]
+    );
 
-    // 1. DM Mã đối tượng KSK (sheet3.xml): data rows start at Excel row 5 (0-based 4)
+    // 1. DM Mã đối tượng KSK (sheet2.xml): no title header; Row 1 headers, freeze ySplit="1", data at Row 2
+    let exam_range = wb.worksheet_range("DM Mã đối tượng KSK").unwrap();
+    let exam_row1: Vec<String> = exam_range
+        .rows()
+        .next()
+        .unwrap()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        exam_row1,
+        vec!["TT", "Mã đối tượng", "Tên đối tượng KSK", "Ghi chú"]
+    );
+    let exam_row2: Vec<String> = exam_range
+        .rows()
+        .nth(1)
+        .unwrap()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(exam_row2[0], "1");
+    assert_eq!(exam_row2[1], "58");
+    assert_eq!(exam_row2[2], "Khám sức khỏe cho đối tượng chính sách");
+
+    let shared_strings = String::from_utf8(entries["xl/sharedStrings.xml"].clone()).unwrap();
+    assert!(
+        !shared_strings.contains("PHỤ LỤC"),
+        "DM Mã đối tượng KSK must not have a PHỤ LỤC banner: {shared_strings}"
+    );
+
+    // Unified header height (28 pt), ySplit="1", formatColumns/Rows allowed, and auto-fit data rows (no customHeight="1") across all 3 catalog sheets
+    for (s_key, name) in [
+        ("xl/worksheets/sheet2.xml", "DM Mã đối tượng KSK"),
+        ("xl/worksheets/sheet3.xml", "DM Địa chỉ"),
+        ("xl/worksheets/sheet4.xml", "DM Nghề nghiệp"),
+    ] {
+        let xml = String::from_utf8(entries[s_key].clone()).unwrap();
+        let r1_ht = extract_row_ht(&xml, 1).expect("row 1 ht in catalog sheet");
+        assert!(
+            (r1_ht - 28.0).abs() <= 0.5,
+            "{name} Row 1 header height must be ~28 pt, got {r1_ht}: {xml}"
+        );
+        assert!(
+            xml.contains("ySplit=\"1\""),
+            "{name} must freeze row 1: {xml}"
+        );
+        assert!(
+            xml.contains("sheetProtection")
+                && xml.contains("formatColumns=\"0\"")
+                && xml.contains("formatRows=\"0\""),
+            "{name} must allow column/row resize while read-only: {xml}"
+        );
+        for row_idx in 2..=4 {
+            if let Some(tag) = extract_row_tag(&xml, row_idx) {
+                assert!(
+                    !tag.contains("customHeight=\"1\"") && !tag.contains("ht=\""),
+                    "{name} data row {row_idx} must use native Excel Auto-Fit (no customHeight/ht): <row {tag}>"
+                );
+            }
+        }
+    }
+
     let sheet3 = String::from_utf8(entries["xl/worksheets/sheet3.xml"].clone()).unwrap();
-    let row5_ht = extract_row_ht(&sheet3, 5).expect("row 5 ht in DM Mã đối tượng KSK");
     assert!(
-        (row5_ht - 26.0).abs() <= 0.5,
-        "1-line exam object row must stay at ~26 pt, got {row5_ht}: {sheet3}"
-    );
-    let row6_ht = extract_row_ht(&sheet3, 6).expect("row 6 ht in DM Mã đối tượng KSK");
-    assert!(
-        (row6_ht - 40.0).abs() <= 0.5,
-        "2-line exam object row must scale to ~40 pt, got {row6_ht}: {sheet3}"
-    );
-    let row7_ht = extract_row_ht(&sheet3, 7).expect("row 7 ht in DM Mã đối tượng KSK");
-    assert!(
-        row7_ht >= 54.0,
-        "3-line circular text must scale >= 54 pt (not clipped at 26), got {row7_ht}: {sheet3}"
+        sheet3.contains("width=\"28.7109375\"") && sheet3.contains("width=\"34.7109375\""),
+        "expected widened DM Địa chỉ columns (28.0 and 34.0): {sheet3}"
     );
 
-    // 2. DM Địa chỉ (sheet4.xml): explicit ht ~22 (>= 21.75 after Excel 0.75pt snap) and expands for long province/ward names
-    let sheet4 = String::from_utf8(entries["xl/worksheets/sheet4.xml"].clone()).unwrap();
-    assert!(
-        sheet4.contains("width=\"28.7109375\"") && sheet4.contains("width=\"34.7109375\""),
-        "expected widened DM Địa chỉ columns (28.0 and 34.0): {sheet4}"
-    );
-    let addr_r2 = extract_row_ht(&sheet4, 2).expect("row 2 ht in DM Địa chỉ");
-    assert!(
-        (addr_r2 - 22.0).abs() <= 0.5,
-        "1-line address row must have explicit ht ~22 pt, got {addr_r2}: {sheet4}"
-    );
-    let addr_r3 = extract_row_ht(&sheet4, 3).expect("row 3 ht in DM Địa chỉ");
-    assert!(
-        addr_r3 >= 37.5,
-        "long address row must expand well beyond 22 pt, got {addr_r3}: {sheet4}"
-    );
-
-    // 3. DM Nghề nghiệp (sheet5.xml): 1-line stays 24 pt, 2-line expands to ~40 pt (39.75 after snap)
-    let sheet5 = String::from_utf8(entries["xl/worksheets/sheet5.xml"].clone()).unwrap();
-    assert_eq!(extract_row_ht(&sheet5, 2), Some(24.0));
-    let job_r3 = extract_row_ht(&sheet5, 3).expect("row 3 ht in DM Nghề nghiệp");
-    assert!(job_r3 >= 39.5, "long job name must expand, got {job_r3}");
-
-    // 4. Dữ liệu (sheet1.xml): example rows 5 & 6 expand for wrapped text; empty rows 7..=1004 stay ~26 pt
+    // 2. Dữ liệu (sheet1.xml): fixed header heights (28, 26, 57, 102) and native Auto-Fit on data rows 5..=1004
     let sheet1 = String::from_utf8(entries["xl/worksheets/sheet1.xml"].clone()).unwrap();
-    let data_r5 = extract_row_ht(&sheet1, 5).expect("row 5 ht in Dữ liệu");
     assert!(
-        data_r5 >= 39.5,
-        "example row 5 wraps ExamObjectRef at width 30.66, expected ~40+ pt, got {data_r5}"
+        !sheet1.contains("<sheetFormatPr defaultRowHeight=\"26\"")
+            && !sheet1.contains("sheetFormatPr defaultRowHeight=\"26.25\""),
+        "Dữ liệu sheetFormatPr must not lock customHeight=1 default height: {sheet1}"
     );
-    let data_r6 = extract_row_ht(&sheet1, 6).expect("row 6 ht in Dữ liệu");
-    assert!(
-        data_r6 >= 39.5,
-        "example row 6 wraps ExamObjectRef at width 30.66, expected ~40+ pt, got {data_r6}"
-    );
-    let data_r7 = extract_row_ht(&sheet1, 7).expect("row 7 ht in Dữ liệu");
-    assert!((data_r7 - 26.0).abs() <= 0.5, "got {data_r7}");
-    let data_r1004 = extract_row_ht(&sheet1, 1004).expect("row 1004 ht in Dữ liệu");
-    assert!((data_r1004 - 26.0).abs() <= 0.5, "got {data_r1004}");
+    for (r, expected_ht) in [(1, 28.0), (2, 26.0), (3, 57.0), (4, 102.0)] {
+        let ht = extract_row_ht(&sheet1, r).expect("header row ht in Dữ liệu");
+        assert!(
+            (ht - expected_ht).abs() <= 0.5,
+            "Dữ liệu header row {r} height expected ~{expected_ht}, got {ht}"
+        );
+    }
+    for r in [5u32, 6, 7, 1004] {
+        let tag = extract_row_tag(&sheet1, r).expect("data row tag in Dữ liệu");
+        assert!(
+            !tag.contains("customHeight=\"1\"") && !tag.contains("ht=\""),
+            "Dữ liệu data row {r} must use native Excel Auto-Fit (no customHeight/ht): <row {tag}>"
+        );
+    }
 
-    // 5. xl/styles.xml: wrapped styles (wrapText="1") must NOT carry indent="1", while banner/title styles keep indent="1"
+    // 3. xl/styles.xml: wrapped styles (wrapText="1") must NOT carry indent="1", while banner/title styles keep indent="1"
     let styles = String::from_utf8(entries["xl/styles.xml"].clone()).unwrap();
     let mut wrapped_count = 0usize;
     let mut indented_banner_count = 0usize;
@@ -3034,4 +3086,452 @@ columns:
         indented_banner_count > 0,
         "expected banner/title alignment tags to keep indent=\"1\" in styles.xml"
     );
+}
+
+#[test]
+fn official_4row_template_red_rich_text_headers() {
+    static FIELDS: [FieldMeta; 7] = [
+        FieldMeta {
+            id: "fullname",
+            api_path: "fullname",
+            section: FieldSection::PatientDetail,
+            group: FieldGroup::PatientId,
+            kind: FieldKind::String,
+            default_value: FieldDefault::None,
+            is_desc: false,
+            is_money: false,
+            soft_range: None,
+            export_source: ExportSource::ListSummary,
+            label_vi: "Họ và tên*",
+            label_en: "Full name",
+            hint_vi: "",
+            range_label_vi: "",
+            examples: [
+                ExampleVal::str("Nguyễn Văn An"),
+                ExampleVal::str("Trần Thị Bình"),
+            ],
+        },
+        FieldMeta {
+            id: "weight",
+            api_path: "weight",
+            section: FieldSection::RecordInfo,
+            group: FieldGroup::Vitals,
+            kind: FieldKind::Float,
+            default_value: FieldDefault::None,
+            is_desc: false,
+            is_money: false,
+            soft_range: None,
+            export_source: ExportSource::RequiresDetailFetch,
+            label_vi: "Cân nặng (kg)*",
+            label_en: "Weight",
+            hint_vi: "",
+            range_label_vi: "",
+            examples: [ExampleVal::str("62.5"), ExampleVal::EMPTY],
+        },
+        FieldMeta {
+            id: "eyeDiseases",
+            api_path: "eyeDiseases",
+            section: FieldSection::RecordInfo,
+            group: FieldGroup::OrganSystems,
+            kind: FieldKind::String,
+            default_value: FieldDefault::None,
+            is_desc: true,
+            is_money: false,
+            soft_range: None,
+            export_source: ExportSource::RequiresDetailFetch,
+            label_vi: "Các bệnh về mắt (nếu có)",
+            label_en: "Eye diseases",
+            hint_vi: "",
+            range_label_vi: "",
+            examples: [ExampleVal::str("Không"), ExampleVal::EMPTY],
+        },
+        FieldMeta {
+            id: "rbc",
+            api_path: "rbc",
+            section: FieldSection::RecordInfo,
+            group: FieldGroup::LabAndImaging,
+            kind: FieldKind::Float,
+            default_value: FieldDefault::None,
+            is_desc: false,
+            is_money: false,
+            soft_range: None,
+            export_source: ExportSource::RequiresDetailFetch,
+            label_vi: "Hồng cầu (T/L)",
+            label_en: "RBC",
+            hint_vi: "",
+            range_label_vi: "",
+            examples: [ExampleVal::str("4.8"), ExampleVal::EMPTY],
+        },
+        FieldMeta {
+            id: "hbsAg",
+            api_path: "hbsAg",
+            section: FieldSection::RecordInfo,
+            group: FieldGroup::LabAndImaging,
+            kind: FieldKind::String,
+            default_value: FieldDefault::None,
+            is_desc: false,
+            is_money: false,
+            soft_range: None,
+            export_source: ExportSource::RequiresDetailFetch,
+            label_vi: "HBsAg",
+            label_en: "HBsAg",
+            hint_vi: "",
+            range_label_vi: "",
+            examples: [ExampleVal::str("Âm tính"), ExampleVal::EMPTY],
+        },
+        FieldMeta {
+            id: "obgynType",
+            api_path: "obgynType",
+            section: FieldSection::RecordInfo,
+            group: FieldGroup::OrganSystems,
+            kind: FieldKind::String,
+            default_value: FieldDefault::None,
+            is_desc: false,
+            is_money: false,
+            soft_range: None,
+            export_source: ExportSource::RequiresDetailFetch,
+            label_vi: "Phân loại sản phụ khoa",
+            label_en: "OB/GYN grade",
+            hint_vi: "",
+            range_label_vi: "",
+            examples: [ExampleVal::str("1"), ExampleVal::EMPTY],
+        },
+        FieldMeta {
+            id: "icdCode",
+            api_path: "icdCode",
+            section: FieldSection::RecordInfo,
+            group: FieldGroup::Diagnosis,
+            kind: FieldKind::String,
+            default_value: FieldDefault::None,
+            is_desc: false,
+            is_money: false,
+            soft_range: None,
+            export_source: ExportSource::RequiresDetailFetch,
+            label_vi: "Mã bệnh theo ICD-10",
+            label_en: "ICD-10",
+            hint_vi: "",
+            range_label_vi: "",
+            examples: [ExampleVal::str("Z00"), ExampleVal::EMPTY],
+        },
+    ];
+
+    static SECTIONS: [OfficialSectionSpan; 2] = [
+        OfficialSectionSpan {
+            title: "I. THÔNG TIN HÀNH CHÍNH",
+            description: "Thông tin định danh.",
+            start_col: 0,
+            end_col: 1,
+            merge_rows_1_2: true,
+            banner_bg: 0x1F4E79,
+            header_bg: 0xDEEBF7,
+            hint_bg: 0xF4F8FC,
+            border_color: 0x8FB4D9,
+        },
+        OfficialSectionSpan {
+            title: "III. KHÁM LÂM SÀNG & CẬN LÂM SÀNG",
+            description: "Khám chuyên khoa và xét nghiệm.",
+            start_col: 2,
+            end_col: 6,
+            merge_rows_1_2: false,
+            banner_bg: 0x0E7490,
+            header_bg: 0xD9F0F5,
+            hint_bg: 0xF2FAFC,
+            border_color: 0x6DB9CC,
+        },
+    ];
+
+    static SUB_GROUPS: [OfficialSubGroupSpan; 1] = [OfficialSubGroupSpan {
+        title: "KHÁM SẢN PHỤ KHOA (đối với nữ)",
+        start_col: 5,
+        end_col: 6,
+        merge_rows_2_3: false,
+        bg: 0xA8DCE8,
+        fg: 0x0B4F63,
+        border_color: 0x6DB9CC,
+        top_border_color: 0x0E7490,
+    }];
+
+    static COLUMNS: [OfficialColumnDef; 7] = [
+        OfficialColumnDef {
+            header: "Họ và tên*",
+            hint: "Họ và tên (bắt buộc)",
+            canonical_key: Some("Họ và tên*"),
+            width: 24.0,
+            align: OfficialCellAlign::LeftIndent,
+            num_format: None,
+            is_auto_seq: false,
+            required: true,
+            dropdown: OfficialColumnDropdown::None,
+            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+        },
+        OfficialColumnDef {
+            header: "Cân nặng (kg)*",
+            hint: "Số thập phân",
+            canonical_key: Some("Cân nặng (kg)*"),
+            width: 14.0,
+            align: OfficialCellAlign::Center,
+            num_format: None,
+            is_auto_seq: false,
+            required: true,
+            dropdown: OfficialColumnDropdown::None,
+            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+        },
+        OfficialColumnDef {
+            header: "Các bệnh về mắt (nếu có)",
+            hint: "Để trống = Không",
+            canonical_key: Some("Các bệnh về mắt (nếu có)"),
+            width: 22.0,
+            align: OfficialCellAlign::LeftIndent,
+            num_format: None,
+            is_auto_seq: false,
+            required: false,
+            dropdown: OfficialColumnDropdown::None,
+            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+        },
+        OfficialColumnDef {
+            header: "Hồng cầu (T/L)",
+            hint: "Số thập phân",
+            canonical_key: Some("Hồng cầu (T/L)"),
+            width: 16.0,
+            align: OfficialCellAlign::Center,
+            num_format: None,
+            is_auto_seq: false,
+            required: false,
+            dropdown: OfficialColumnDropdown::None,
+            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+        },
+        OfficialColumnDef {
+            header: "HBsAg",
+            hint: "Âm/Dương",
+            canonical_key: Some("HBsAg"),
+            width: 14.0,
+            align: OfficialCellAlign::Center,
+            num_format: None,
+            is_auto_seq: false,
+            required: false,
+            dropdown: OfficialColumnDropdown::None,
+            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+        },
+        OfficialColumnDef {
+            header: "Phân loại",
+            hint: "Nhập theo mã dưới:\n1-5",
+            canonical_key: Some("KHÁM SẢN PHỤ KHOA (đối với nữ) > Phân loại"),
+            width: 14.0,
+            align: OfficialCellAlign::Center,
+            num_format: None,
+            is_auto_seq: false,
+            required: false,
+            dropdown: OfficialColumnDropdown::None,
+            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+        },
+        OfficialColumnDef {
+            header: "Mã bệnh theo ICD-10*\n(Ghi theo mã ICD-10)",
+            hint: "Mã ICD-10 (bắt buộc)",
+            canonical_key: Some("Mã bệnh theo ICD-10*\n(Ghi theo mã ICD-10)"),
+            width: 24.0,
+            align: OfficialCellAlign::LeftIndent,
+            num_format: None,
+            is_auto_seq: false,
+            required: true,
+            dropdown: OfficialColumnDropdown::None,
+            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+        },
+    ];
+
+    static LAYOUT: Official4RowLayout = Official4RowLayout {
+        sheet_name: "Dữ liệu",
+        freeze_rows: 4,
+        freeze_cols: 1,
+        data_row_count: 20,
+        sections: &SECTIONS,
+        sub_groups: &SUB_GROUPS,
+        columns: &COLUMNS,
+    };
+
+    struct RedRichSchema;
+    impl RecordSchema for RedRichSchema {
+        fn module_id(&self) -> &'static str {
+            "red-rich-test"
+        }
+        fn fields(&self) -> &'static [FieldMeta] {
+            &FIELDS
+        }
+        fn record_info_targets(&self) -> HashSet<&'static str> {
+            record_info_targets_from_fields(&FIELDS)
+        }
+        fn patient_detail_targets(&self) -> HashSet<&'static str> {
+            patient_detail_targets_from_fields(&FIELDS)
+        }
+        fn field_by_id(&self, id: &str) -> Option<&'static FieldMeta> {
+            field_by_id_from_fields(&FIELDS, id)
+        }
+        fn validate_payload(&self, payload: &Value) -> Result<(), HsskError> {
+            validate_payload_against_schema(self, payload)
+        }
+        fn official_4row_layout(&self) -> Option<&'static Official4RowLayout> {
+            Some(&LAYOUT)
+        }
+    }
+
+    let yaml = r#"
+header_row: 1
+identifier:
+  column: "Họ và tên*"
+columns:
+  "Họ và tên*": { target: fullname, type: str, required: true }
+  "Cân nặng (kg)*": { target: weight, type: float, required: true }
+  "Các bệnh về mắt (nếu có)": { target: eyeDiseases, type: str }
+  "Hồng cầu (T/L)": { target: rbc, type: float }
+  "HBsAg": { target: hbsAg, type: str }
+  "KHÁM SẢN PHỤ KHOA (đối với nữ) > Phân loại": { target: obgynType, type: str }
+  "Mã bệnh theo ICD-10*\n(Ghi theo mã ICD-10)": { target: icdCode, type: str, required: true }
+"#;
+
+    let schema = RedRichSchema;
+    let mapping = parse_mapping_for_schema(yaml, None, &schema, "red_rich").unwrap();
+
+    let dir = tempdir().unwrap();
+    let out_path = dir.path().join("red_rich_headers.xlsx");
+    make_template_with_catalogs(
+        &out_path,
+        &mapping,
+        &schema,
+        None,
+        TemplateOptions {
+            mode: TemplateMode::Create,
+            examples: true,
+            protect: true,
+        },
+    )
+    .unwrap();
+
+    let entries = read_xlsx_entries(&out_path);
+    let shared_strings = String::from_utf8(entries["xl/sharedStrings.xml"].clone()).unwrap();
+    let sheet1 = String::from_utf8(entries["xl/worksheets/sheet1.xml"].clone()).unwrap();
+
+    assert!(
+        !shared_strings.contains("Calibri") && !shared_strings.contains("Times New Roman"),
+        "sharedStrings.xml must not fall back to Calibri or Times New Roman: {shared_strings}"
+    );
+    assert!(
+        shared_strings.contains("<si><t>HBsAg</t></si>"),
+        "plain header HBsAg must stay a plain <t> shared string without <r>: {shared_strings}"
+    );
+    assert!(
+        sheet1.contains("<mergeCell ref=\"F2:G2\"/>"),
+        "merged sub-group span F2:G2 must remain intact in sheet1.xml: {sheet1}"
+    );
+
+    let si_entries: Vec<&str> = shared_strings
+        .split("<si>")
+        .skip(1)
+        .map(|s| s.split("</si>").next().unwrap_or(""))
+        .collect();
+
+    let expected_rich: &[(&str, &str, &[&str], &[&str])] = &[
+        (
+            "KHÁM SẢN PHỤ KHOA (đối với nữ)",
+            "FF0B4F63",
+            &["KHÁM SẢN PHỤ KHOA "],
+            &["(đối với nữ)"],
+        ),
+        ("Họ và tên*", "FF1F2937", &["Họ và tên"], &["*"]),
+        ("Cân nặng (kg)*", "FF1F2937", &["Cân nặng "], &["(kg)*"]),
+        ("Hồng cầu (T/L)", "FF1F2937", &["Hồng cầu "], &["(T/L)"]),
+        (
+            "Các bệnh về mắt (nếu có)",
+            "FF1F2937",
+            &["Các bệnh về mắt "],
+            &["(nếu có)"],
+        ),
+        (
+            "Mã bệnh theo ICD-10*\n(Ghi theo mã ICD-10)",
+            "FF1F2937",
+            &["Mã bệnh theo ICD-10", "\n"],
+            &["*", "(Ghi theo mã ICD-10)"],
+        ),
+    ];
+
+    for &(label, base_rgb, base_tokens, red_tokens) in expected_rich {
+        let si = si_entries
+            .iter()
+            .copied()
+            .find(|entry| {
+                let concatenated: String = entry
+                    .split("<t")
+                    .skip(1)
+                    .map(|t_chunk| {
+                        t_chunk
+                            .split_once('>')
+                            .map(|(_, rest)| rest.split("</t>").next().unwrap_or(""))
+                            .unwrap_or("")
+                    })
+                    .collect();
+                concatenated == label
+            })
+            .unwrap_or_else(|| {
+                panic!("missing shared string entry for {label:?}: {shared_strings}")
+            });
+
+        assert!(
+            si.contains("<r>"),
+            "expected rich-text <r> runs for {label:?}: {si}"
+        );
+
+        let runs: Vec<&str> = si
+            .split("<r>")
+            .skip(1)
+            .map(|r| r.split("</r>").next().unwrap_or(""))
+            .collect();
+        assert_eq!(
+            runs.len(),
+            base_tokens.len() + red_tokens.len(),
+            "unexpected run count for {label:?}: {si}"
+        );
+
+        for run in &runs {
+            assert!(
+                run.contains("<b/>")
+                    && run.contains("<sz val=\"11\"/>")
+                    && run.contains("<rFont val=\"Arial\"/>"),
+                "every rich run must carry Arial 11pt bold <rPr> for {label:?}: {run}"
+            );
+        }
+
+        for tok in base_tokens {
+            let expected_color = format!("rgb=\"{base_rgb}\"");
+            let expected_text = format!(">{tok}</t>");
+            assert!(
+                runs.iter()
+                    .any(|r| r.contains(&expected_color) && r.contains(&expected_text)),
+                "missing base run {tok:?} with {expected_color} in {si}"
+            );
+        }
+        for tok in red_tokens {
+            let expected_text = format!(">{tok}</t>");
+            assert!(
+                runs.iter()
+                    .any(|r| r.contains("rgb=\"FFFF0000\"") && r.contains(&expected_text)),
+                "missing red run {tok:?} with FFFF0000 in {si}"
+            );
+        }
+    }
+
+    let rows = read_rows::<fn(Msg)>(&out_path, &mapping, None).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].row_index, 5);
+    assert_eq!(rows[0].cell_str("Họ và tên*"), Some("Nguyễn Văn An"));
+    assert_eq!(rows[0].cell_str("Cân nặng (kg)*"), Some("62.5"));
+    assert_eq!(rows[0].cell_str("Các bệnh về mắt (nếu có)"), Some("Không"));
+    assert_eq!(rows[0].cell_str("Hồng cầu (T/L)"), Some("4.8"));
+    assert_eq!(rows[0].cell_str("HBsAg"), Some("Âm tính"));
+    assert_eq!(
+        rows[0].cell_str("KHÁM SẢN PHỤ KHOA (đối với nữ) > Phân loại"),
+        Some("1")
+    );
+    assert_eq!(
+        rows[0].cell_str("Mã bệnh theo ICD-10*\n(Ghi theo mã ICD-10)"),
+        Some("Z00")
+    );
+    assert_eq!(rows[1].cell_str("Họ và tên*"), Some("Trần Thị Bình"));
 }

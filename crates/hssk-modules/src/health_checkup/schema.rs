@@ -1909,9 +1909,9 @@ const OFFICIAL_COLUMNS: [OfficialColumnDef; 107] = [
     },
     OfficialColumnDef {
         header: "Đối tượng Khám sức khỏe*",
-        hint: "Tham chiếu mã cột B - Phụ lục DM Mã đối tượng KSK",
+        hint: "Chọn từ danh sách thả xuống (sheet DM Mã đối tượng KSK)",
         canonical_key: Some("Đối tượng Khám sức khỏe*"),
-        width: 30.6640625,
+        width: 40.0,
         align: OfficialCellAlign::LeftIndent,
         num_format: None,
         is_auto_seq: false,

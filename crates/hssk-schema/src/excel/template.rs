@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 
 use rust_xlsxwriter::{
     Color, ConditionalFormatFormula, DataValidation, DataValidationErrorStyle, DataValidationRule,
-    ExcelDateTime, Format, FormatAlign, FormatBorder, Formula, ProtectionOptions, Workbook,
-    Worksheet, XlsxError,
+    DocProperties, ExcelDateTime, Format, FormatAlign, FormatBorder, Formula, ProtectionOptions,
+    Workbook, Worksheet, XlsxError,
 };
 
 use hssk_platform::errors::HsskError;
@@ -1455,66 +1455,13 @@ fn build_workbook(
 
 const OFFICIAL_FIRST_DATA_ROW: u32 = 4; // Excel Row 5 (1-based)
 const OFFICIAL_TEXT_DARK: u32 = 0x1F2937;
+const OFFICIAL_TEXT_RED: u32 = 0xFF0000;
 const OFFICIAL_TEXT_HINT: u32 = 0x5A6B7B;
 const OFFICIAL_BORDER_DATA: u32 = 0xB4BEC9;
 const OFFICIAL_ZEBRA_BG: u32 = 0xF4F7FA;
 const OFFICIAL_CATALOG_HDR_BG: u32 = 0x1F4E79;
 const OFFICIAL_CATALOG_HDR_BORDER: u32 = 0x4F7AA6;
 const OFFICIAL_TAB_CATALOG: u32 = 0x8497B0;
-
-fn wrapped_line_count(text: &str, col_width: f64) -> usize {
-    let chars_per_line = ((col_width - 3.0) * 0.85).floor().max(8.0) as usize;
-    let mut total_lines = 0usize;
-
-    for para in text.split('\n') {
-        let mut para_lines = 1usize;
-        let mut line_len = 0usize;
-
-        for word in para.split_whitespace() {
-            let word_len = word.chars().count();
-            if line_len == 0 {
-                if word_len <= chars_per_line {
-                    line_len = word_len;
-                } else {
-                    para_lines += (word_len - 1) / chars_per_line;
-                    line_len = ((word_len - 1) % chars_per_line) + 1;
-                }
-            } else if line_len + 1 + word_len <= chars_per_line {
-                line_len += 1 + word_len;
-            } else {
-                para_lines += 1;
-                if word_len <= chars_per_line {
-                    line_len = word_len;
-                } else {
-                    para_lines += (word_len - 1) / chars_per_line;
-                    line_len = ((word_len - 1) % chars_per_line) + 1;
-                }
-            }
-        }
-
-        total_lines += para_lines;
-    }
-
-    total_lines.max(1)
-}
-
-fn estimate_wrapped_row_height(
-    cells: &[(&str, f64)],
-    min_height: f64,
-    line_height: f64,
-    vertical_padding: f64,
-) -> f64 {
-    let max_lines = cells
-        .iter()
-        .map(|(text, width)| wrapped_line_count(text, *width))
-        .max()
-        .unwrap_or(1);
-    if max_lines <= 1 {
-        min_height
-    } else {
-        ((max_lines as f64) * line_height + vertical_padding).max(min_height)
-    }
-}
 
 fn owning_section(sections: &[OfficialSectionSpan], col: u16) -> Option<&OfficialSectionSpan> {
     sections
@@ -1568,6 +1515,136 @@ fn official_header_format(sec: &OfficialSectionSpan) -> Format {
         .set_align(FormatAlign::Center)
         .set_align(FormatAlign::VerticalCenter)
         .set_text_wrap()
+}
+
+fn official_rich_font_format(fg_rgb: u32) -> Format {
+    Format::new()
+        .set_font_name(FONT_NAME)
+        .set_bold()
+        .set_font_size(11.0)
+        .set_font_color(Color::RGB(fg_rgb))
+}
+
+fn split_official_header_runs(text: &str) -> Vec<(&str, bool)> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+
+    let mut red_bytes = vec![false; text.len()];
+    let mut open_parens = Vec::new();
+    let mut i = 0;
+    while let Some(ch) = text[i..].chars().next() {
+        let next_i = i + ch.len_utf8();
+        match ch {
+            '*' => red_bytes[i..next_i].fill(true),
+            '(' => open_parens.push(i),
+            ')' => {
+                if let Some(start) = open_parens.pop() {
+                    red_bytes[start..next_i].fill(true);
+                }
+            }
+            _ => {}
+        }
+        i = next_i;
+    }
+
+    let mut runs = Vec::new();
+    let mut run_start = 0;
+    let mut current_red = red_bytes[0];
+    let mut i = 0;
+    while let Some(ch) = text[i..].chars().next() {
+        let next_i = i + ch.len_utf8();
+        let byte_red = red_bytes[i];
+        if byte_red != current_red {
+            if run_start < i {
+                runs.push((&text[run_start..i], current_red));
+            }
+            run_start = i;
+            current_red = byte_red;
+        }
+        i = next_i;
+    }
+    if run_start < text.len() {
+        runs.push((&text[run_start..], current_red));
+    }
+    runs
+}
+
+struct OfficialHeaderRichStyle<'a> {
+    cell: &'a Format,
+    base_run: &'a Format,
+    red_run: &'a Format,
+}
+
+struct CellSpan {
+    first_row: u32,
+    first_col: u16,
+    last_row: u32,
+    last_col: u16,
+}
+
+fn build_rich_segments<'a>(
+    runs: &[(&'a str, bool)],
+    style: &OfficialHeaderRichStyle<'a>,
+) -> Vec<(&'a Format, &'a str)> {
+    runs.iter()
+        .map(|&(text, is_red)| {
+            let fmt = if is_red {
+                style.red_run
+            } else {
+                style.base_run
+            };
+            (fmt, text)
+        })
+        .collect()
+}
+
+fn write_official_styled_header_cell(
+    ws: &mut Worksheet,
+    row: u32,
+    col: u16,
+    text: &str,
+    style: OfficialHeaderRichStyle<'_>,
+) -> Result<(), XlsxError> {
+    let runs = split_official_header_runs(text);
+    if runs.iter().any(|(_, is_red)| *is_red) {
+        let segments = build_rich_segments(&runs, &style);
+        ws.write_rich_string_with_format(row, col, &segments, style.cell)?;
+    } else {
+        ws.write_string_with_format(row, col, text, style.cell)?;
+    }
+    Ok(())
+}
+
+fn merge_official_styled_header_range(
+    ws: &mut Worksheet,
+    span: CellSpan,
+    text: &str,
+    style: OfficialHeaderRichStyle<'_>,
+) -> Result<(), XlsxError> {
+    let runs = split_official_header_runs(text);
+    if runs.iter().any(|(_, is_red)| *is_red) {
+        let segments = build_rich_segments(&runs, &style);
+        ws.merge_range(
+            span.first_row,
+            span.first_col,
+            span.last_row,
+            span.last_col,
+            "",
+            style.cell,
+        )?;
+        ws.write_rich_string_with_format(span.first_row, span.first_col, &segments, style.cell)?;
+    } else {
+        ws.merge_range(
+            span.first_row,
+            span.first_col,
+            span.last_row,
+            span.last_col,
+            text,
+            style.cell,
+        )?;
+    }
+    Ok(())
 }
 
 fn official_hint_format(sec: &OfficialSectionSpan) -> Format {
@@ -1625,6 +1702,8 @@ fn apply_readonly_protection(ws: &mut Worksheet) {
     let options = ProtectionOptions {
         select_locked_cells: true,
         select_unlocked_cells: true,
+        format_columns: true,
+        format_rows: true,
         ..ProtectionOptions::default()
     };
     ws.protect_with_options(&options);
@@ -1657,39 +1736,6 @@ fn resolve_exam_object_example_text<'a>(
         return matched.description.as_str();
     }
     exam_objects[0].description.as_str()
-}
-
-fn rendered_official_example_text(
-    col_def: &OfficialColumnDef,
-    val: &ExampleVal,
-    normal_text: &str,
-) -> Option<String> {
-    match val.kind() {
-        ExampleValKind::Empty => None,
-        ExampleValKind::Str(s) => Some(s.to_string()),
-        ExampleValKind::Int(i) => Some(i.to_string()),
-        ExampleValKind::Float(f) => Some(f.to_string()),
-        ExampleValKind::Normal => Some(normal_text.to_string()),
-        ExampleValKind::DateTime {
-            year,
-            month,
-            day,
-            hour,
-            minute,
-            ..
-        } => {
-            let uses_text_or_general = col_def
-                .num_format
-                .is_none_or(|nf| nf == style::FMT_TEXT || nf == "@");
-            if uses_text_or_general {
-                Some(format!("{day:02}/{month:02}/{year:04}"))
-            } else {
-                Some(format!(
-                    "{day:02}/{month:02}/{year:04} {hour:02}:{minute:02}"
-                ))
-            }
-        }
-    }
 }
 
 fn write_official_example_cell(
@@ -1989,14 +2035,10 @@ fn add_official_validations_and_cf(
                     }
                 }
                 OfficialColumnDropdown::ExamObjectRef => {
-                    if let Some(cat) = catalogs
-                        && !cat.exam_objects.is_empty()
-                    {
-                        let obj_end = 4 + cat.exam_objects.len();
-                        let formula = format!("='DM Mã đối tượng KSK'!$C$5:$C${obj_end}");
+                    if catalogs.is_some_and(|c| !c.exam_objects.is_empty()) {
                         Some(
                             DataValidation::new()
-                                .allow_list_formula(Formula::new(formula))
+                                .allow_list_formula(Formula::new("=refExamObjects"))
                                 .ignore_blank(true)
                                 .show_error_message(true)
                                 .set_error_style(DataValidationErrorStyle::Stop)
@@ -2109,258 +2151,6 @@ fn official_catalog_cell_format(
     fmt
 }
 
-fn build_official_guide_sheet(
-    wb: &mut Workbook,
-    layout: &Official4RowLayout,
-    catalogs: Option<&TemplateCatalogData>,
-    id_col_letter: &str,
-    last_excel_row: u32,
-    examples: bool,
-) -> Result<(), XlsxError> {
-    let guide = wb.add_worksheet();
-    guide.set_name("Hướng dẫn")?;
-    configure_summary_sheet_page(guide, TAB_GUIDE);
-
-    guide.set_column_width(0, 3.0)?;
-    guide.set_column_width(1, 26.0)?;
-    guide.set_column_width(2, 24.0)?;
-    guide.set_column_width(3, 24.0)?;
-    guide.set_column_width(4, 22.0)?;
-    guide.set_column_width(5, 44.0)?;
-
-    let fmt_hero_title = style::hero_title_format(HERO_BG);
-    let fmt_hero_sub = style::hero_subtitle_format();
-    let fmt_sub_count_lbl = Format::new()
-        .set_font_name(FONT_NAME)
-        .set_font_size(10.0)
-        .set_font_color(Color::RGB(TEXT_SUBTITLE))
-        .set_background_color(Color::RGB(SUBTITLE_BG))
-        .set_border_bottom(FormatBorder::Thin)
-        .set_border_bottom_color(Color::RGB(BORDER_LIGHT))
-        .set_align(FormatAlign::Right)
-        .set_align(FormatAlign::VerticalCenter);
-    let fmt_sub_count_val = Format::new()
-        .set_font_name(FONT_NAME)
-        .set_bold()
-        .set_font_size(10.0)
-        .set_num_format("\"Đã nhập: \"#,##0\" dòng\"")
-        .set_font_color(Color::RGB(HERO_BG))
-        .set_background_color(Color::RGB(SUBTITLE_BG))
-        .set_border_bottom(FormatBorder::Thin)
-        .set_border_bottom_color(Color::RGB(BORDER_LIGHT))
-        .set_align(FormatAlign::Right)
-        .set_align(FormatAlign::VerticalCenter);
-
-    guide.set_row_height(1, 27.75)?;
-    guide.set_row_height(2, 21.75)?;
-    guide.merge_range(
-        1,
-        1,
-        1,
-        5,
-        "HƯỚNG DẪN SỬ DỤNG — MẪU NHẬP LIỆU CHUẨN 4 HÀNG HSSK",
-        &fmt_hero_title,
-    )?;
-
-    let sync_note = catalogs
-        .and_then(|c| c.synced_at_display.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|ts| format!("Đồng bộ danh mục: {ts}"))
-        .unwrap_or_else(|| "Danh mục chuẩn tích hợp sẵn".to_string());
-
-    guide.merge_range(
-        2,
-        1,
-        2,
-        3,
-        &format!(
-            "Bố cục 4 hàng chuẩn  ·  {} cột  ·  {sync_note}",
-            layout.columns.len()
-        ),
-        &fmt_hero_sub,
-    )?;
-    guide.write_string_with_format(2, 4, "Tổng dòng dữ liệu:", &fmt_sub_count_lbl)?;
-    let count_formula = format!(
-        "=COUNTA('{}'!{id_col_letter}5:{id_col_letter}{last_excel_row})",
-        layout.sheet_name
-    );
-    guide.write_formula_with_format(
-        2,
-        5,
-        Formula::new(count_formula).set_result(if examples { "2" } else { "0" }),
-        &fmt_sub_count_val,
-    )?;
-
-    let fmt_sec_heading = style::section_heading_format();
-    let fmt_tbl_hdr_left = style::guide_table_header_format(FormatAlign::Left);
-    let fmt_tbl_hdr_center = style::guide_table_header_format(FormatAlign::Center);
-    let fmt_key = style::guide_key_format();
-    let fmt_body = style::guide_body_format();
-    let fmt_link_center = style::link_format(FormatAlign::Center, false);
-
-    // ── 1. 4-row Layout & Dropdown Instructions ──────────────────────────────
-    let mut r: u32 = 4;
-    let instructions: [(&str, &str, f64); 7] = [
-        (
-            "Cấu trúc 4 hàng đầu",
-            "Hàng 1: 5 nhóm chính  ·  Hàng 2: phân nhóm chuyên khoa / xét nghiệm  ·  Hàng 3: tên cột (không sửa)  ·  Hàng 4: hướng dẫn nhập & nút lọc.",
-            28.0,
-        ),
-        (
-            "Vùng nhập dữ liệu",
-            "Nhập dữ liệu từ hàng 5 đến hàng 1004 (1.000 dòng). Cột A (TT) tự động đánh số theo Họ và tên / CCCD, không cần nhập tay.",
-            28.0,
-        ),
-        (
-            "Dòng ví dụ",
-            "Nếu có dòng ví dụ ở hàng 5–6, hãy XOÁ hoặc ghi đè trước khi đẩy dữ liệu thật lên hệ thống.",
-            24.0,
-        ),
-        (
-            "Dropdown Tỉnh & Xã",
-            "Cột Tỉnh/TP lấy từ vùng tên 'refAddress' (sheet DM Địa chỉ). Cột Xã/Phường tự lọc danh sách theo Tỉnh/TP đã chọn ở cùng dòng.",
-            28.0,
-        ),
-        (
-            "Dropdown Nghề & Đối tượng",
-            "Cột Nghề nghiệp lấy từ vùng tên 'refJobs' (sheet DM Nghề nghiệp). Cột Đối tượng KSK lấy từ sheet 'DM Mã đối tượng KSK'.",
-            28.0,
-        ),
-        (
-            "Dropdown phân loại",
-            "Các cột Giới tính, Phân loại thể lực / chuyên khoa / sức khỏe và xét nghiệm miễn dịch hỗ trợ chọn nhanh từ danh sách thả xuống.",
-            28.0,
-        ),
-        (
-            "Cố định & Lọc",
-            "Hàng 1–4 và cột A–B được cố định khi cuộn; nút lọc AutoFilter đặt sẵn ở hàng 4.",
-            24.0,
-        ),
-    ];
-    for (k, v, h) in instructions {
-        guide.set_row_height(r, h)?;
-        guide.write_string_with_format(r, 1, k, &fmt_key)?;
-        guide.merge_range(r, 2, r, 5, v, &fmt_body)?;
-        r += 1;
-    }
-
-    // ── 2. Jump Links to 5 Sections ──────────────────────────────────────────
-    r += 1;
-    guide.set_row_height(r, 24.0)?;
-    guide.merge_range(
-        r,
-        1,
-        r,
-        5,
-        &format!("Điều hướng nhanh — {} nhóm chính", layout.sections.len()),
-        &fmt_sec_heading,
-    )?;
-    r += 1;
-    guide.set_row_height(r, 21.75)?;
-    guide.write_string_with_format(r, 1, "Nhóm chính", &fmt_tbl_hdr_left)?;
-    guide.write_string_with_format(r, 2, "Phạm vi cột", &fmt_tbl_hdr_left)?;
-    guide.merge_range(r, 3, r, 4, "Nội dung chính", &fmt_tbl_hdr_left)?;
-    guide.write_string_with_format(r, 5, "Đi tới sheet 'Dữ liệu'", &fmt_tbl_hdr_center)?;
-    r += 1;
-
-    for sec in layout.sections {
-        let first_letter = col_to_excel_letter(sec.start_col);
-        let last_letter = col_to_excel_letter(sec.end_col);
-        let count = sec.end_col - sec.start_col + 1;
-        let range_label = if first_letter == last_letter {
-            format!("Cột {first_letter} (1 cột)")
-        } else {
-            format!("Cột {first_letter} – {last_letter} ({count} cột)")
-        };
-
-        let fmt_sec_name = Format::new()
-            .set_font_name(FONT_NAME)
-            .set_bold()
-            .set_font_size(10.0)
-            .set_font_color(Color::RGB(sec.banner_bg))
-            .set_background_color(Color::RGB(FILL_WHITE))
-            .set_border_bottom(FormatBorder::Thin)
-            .set_border_bottom_color(Color::RGB(BORDER_HAIRLINE))
-            .set_align(FormatAlign::Left)
-            .set_align(FormatAlign::VerticalCenter)
-            .set_indent(1);
-
-        guide.set_row_height(r, 22.0)?;
-        guide.write_string_with_format(r, 1, sec.title, &fmt_sec_name)?;
-        guide.write_string_with_format(r, 2, &range_label, &fmt_body)?;
-        guide.merge_range(r, 3, r, 4, sec.description, &fmt_body)?;
-        let url = internal_sheet_url(
-            layout.sheet_name,
-            &format!("{first_letter}3"),
-            &format!("Mở cột {first_letter} →"),
-            &format!(
-                "Nhảy tới nhóm '{}' ở sheet {}",
-                sec.title, layout.sheet_name
-            ),
-        );
-        guide.write_url_with_format(r, 5, &url, &fmt_link_center)?;
-        r += 1;
-    }
-
-    // ── 3. Jump Links to 3 Catalog Sheets ────────────────────────────────────
-    r += 1;
-    guide.set_row_height(r, 24.0)?;
-    guide.merge_range(
-        r,
-        1,
-        r,
-        5,
-        "Danh mục tra cứu (3 sheet đính kèm)",
-        &fmt_sec_heading,
-    )?;
-    r += 1;
-    guide.set_row_height(r, 21.75)?;
-    guide.write_string_with_format(r, 1, "Tên sheet danh mục", &fmt_tbl_hdr_left)?;
-    guide.write_string_with_format(r, 2, "Số dòng", &fmt_tbl_hdr_center)?;
-    guide.merge_range(r, 3, r, 4, "Phạm vi sử dụng", &fmt_tbl_hdr_left)?;
-    guide.write_string_with_format(r, 5, "Mở danh mục", &fmt_tbl_hdr_center)?;
-    r += 1;
-
-    let exam_count = catalogs.map_or(0, |c| c.exam_objects.len());
-    let prov_count = catalogs.map_or(0, |c| c.provinces.len());
-    let ward_count = catalogs.map_or(0, |c| c.wards.len());
-    let job_count = catalogs.map_or(0, |c| c.jobs.len());
-
-    let catalog_links = [
-        (
-            "DM Mã đối tượng KSK",
-            "A4",
-            format!("{exam_count} đối tượng"),
-            "Dropdown cho cột 'Đối tượng Khám sức khỏe*'",
-        ),
-        (
-            "DM Địa chỉ",
-            "A1",
-            format!("{prov_count} tỉnh/TP · {ward_count} xã/phường"),
-            "Nguồn refAddress cho Tỉnh/TP và lọc Xã/Phường phụ thuộc",
-        ),
-        (
-            "DM Nghề nghiệp",
-            "A1",
-            format!("{job_count} nghề nghiệp"),
-            "Nguồn refJobs cho cột 'Nghề nghiệp'",
-        ),
-    ];
-
-    for (sheet, cell, count_lbl, desc) in catalog_links {
-        guide.set_row_height(r, 22.0)?;
-        guide.write_string_with_format(r, 1, sheet, &fmt_key)?;
-        guide.write_string_with_format(r, 2, &count_lbl, &fmt_body)?;
-        guide.merge_range(r, 3, r, 4, desc, &fmt_body)?;
-        let url = internal_sheet_url(sheet, cell, &format!("Mở '{sheet}' →"), desc);
-        guide.write_url_with_format(r, 5, &url, &fmt_link_center)?;
-        r += 1;
-    }
-
-    Ok(())
-}
-
 fn build_exam_object_catalog_sheet(
     wb: &mut Workbook,
     rows: &[ExamObjectCatalogRow],
@@ -2371,36 +2161,17 @@ fn build_exam_object_catalog_sheet(
     ws.set_tab_color(Color::RGB(OFFICIAL_TAB_CATALOG));
     ws.set_zoom(100);
     ws.set_column_width(0, 7.0)?;
-    ws.set_column_width(1, 20.0)?;
-    ws.set_column_width(2, 56.0)?;
+    ws.set_column_width(1, 16.0)?;
+    ws.set_column_width(2, 72.0)?;
     ws.set_column_width(3, 56.0)?;
 
-    let fmt_title = Format::new()
-        .set_font_name(FONT_NAME)
-        .set_bold()
-        .set_font_size(14.0)
-        .set_font_color(Color::RGB(OFFICIAL_CATALOG_HDR_BG))
-        .set_align(FormatAlign::Left)
-        .set_align(FormatAlign::VerticalCenter)
-        .set_indent(1);
-    ws.set_row_height(1, 30.0)?;
-    ws.merge_range(
-        1,
-        0,
-        1,
-        3,
-        "PHỤ LỤC: DANH MỤC MÃ ĐỐI TƯỢNG KHÁM SỨC KHỎE",
-        &fmt_title,
-    )?;
-    ws.set_row_height(2, 10.0)?;
-
     let fmt_hdr = official_catalog_header_format();
-    ws.set_row_height(3, 30.0)?;
-    for (c, h) in ["TT", "MA_DOITUONG_KCB", "Diễn giải", "Ghi chú"]
+    ws.set_row_height(0, 28.0)?;
+    for (c, h) in ["TT", "Mã đối tượng", "Tên đối tượng KSK", "Ghi chú"]
         .iter()
         .enumerate()
     {
-        ws.write_string_with_format(3, c as u16, *h, &fmt_hdr)?;
+        ws.write_string_with_format(0, c as u16, *h, &fmt_hdr)?;
     }
 
     let fmt_center_w = official_catalog_cell_format(false, true, false, false);
@@ -2411,15 +2182,8 @@ fn build_exam_object_catalog_sheet(
     let fmt_left_z = official_catalog_cell_format(true, false, false, true);
 
     for (idx, item) in rows.iter().enumerate() {
-        let r = 4 + idx as u32;
-        let is_zebra = idx % 2 == 0;
-        let row_height = estimate_wrapped_row_height(
-            &[(&item.description, 56.0), (&item.note, 56.0)],
-            26.0,
-            16.0,
-            8.0,
-        );
-        ws.set_row_height(r, row_height)?;
+        let r = 1 + idx as u32;
+        let is_zebra = idx % 2 == 1;
         ws.write_number_with_format(
             r,
             0,
@@ -2450,7 +2214,7 @@ fn build_exam_object_catalog_sheet(
         )?;
     }
 
-    ws.set_freeze_panes(4, 0)?;
+    ws.set_freeze_panes(1, 0)?;
     if protect {
         apply_readonly_protection(ws);
     }
@@ -2475,7 +2239,7 @@ fn build_address_catalog_sheet(
     ws.set_column_width(5, 14.0)?;
 
     let fmt_hdr = official_catalog_header_format();
-    ws.set_row_height(0, 26.0)?;
+    ws.set_row_height(0, 28.0)?;
     for (c, h) in [
         "Tỉnh / Thành phố",
         "Mã tỉnh",
@@ -2501,23 +2265,17 @@ fn build_address_catalog_sheet(
         let is_zebra = idx % 2 == 1;
         let left_fmt = if is_zebra { &fmt_left_z } else { &fmt_left_w };
         let code_fmt = if is_zebra { &fmt_code_z } else { &fmt_code_w };
-        let mut row_cells: Vec<(&str, f64)> = Vec::with_capacity(3);
 
         if let Some(prov) = provinces.get(idx) {
-            row_cells.push((prov.name.as_str(), 28.0));
             ws.write_string_with_format(r, 0, &prov.name, left_fmt)?;
             ws.write_string_with_format(r, 1, &prov.code, code_fmt)?;
         }
         if let Some(ward) = wards.get(idx) {
-            row_cells.push((ward.province_name.as_str(), 28.0));
-            row_cells.push((ward.ward_name.as_str(), 34.0));
             ws.write_string_with_format(r, 2, &ward.province_name, left_fmt)?;
             ws.write_string_with_format(r, 3, &ward.ward_name, left_fmt)?;
             ws.write_string_with_format(r, 4, &ward.province_code, code_fmt)?;
             ws.write_string_with_format(r, 5, &ward.ward_code, code_fmt)?;
         }
-
-        ws.set_row_height(r, estimate_wrapped_row_height(&row_cells, 22.0, 16.0, 6.0))?;
     }
 
     ws.set_freeze_panes(1, 0)?;
@@ -2552,8 +2310,6 @@ fn build_job_catalog_sheet(
     for (idx, job) in jobs.iter().enumerate() {
         let r = 1 + idx as u32;
         let is_zebra = idx % 2 == 1;
-        let row_height = estimate_wrapped_row_height(&[(&job.name, 56.0)], 24.0, 16.0, 8.0);
-        ws.set_row_height(r, row_height)?;
         ws.write_string_with_format(
             r,
             0,
@@ -2586,17 +2342,25 @@ fn build_official_4row_workbook(
     let default_fmt = Format::new().set_font_name(FONT_NAME).set_font_size(11.0);
     wb.set_default_format(&default_fmt, 20, 64)?;
 
+    if let Some(ts) = catalogs
+        .and_then(|c| c.synced_at_display.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let props = DocProperties::new().set_comment(format!("Đồng bộ danh mục: {ts}"));
+        wb.set_properties(&props);
+    }
+
     let ws = wb.add_worksheet();
     ws.set_name(layout.sheet_name)?;
     configure_data_sheet_page(ws, TAB_DATA, 0, 3)?;
     ws.set_active(true);
-    ws.set_default_row_height(26.0);
     ws.set_formula_result_default("");
 
-    ws.set_row_height(0, 24.0)?;
-    ws.set_row_height(1, 24.0)?;
+    ws.set_row_height(0, 28.0)?;
+    ws.set_row_height(1, 26.0)?;
     ws.set_row_height(2, 57.0)?;
-    ws.set_row_height(3, 93.0)?;
+    ws.set_row_height(3, 102.0)?;
 
     for sec in layout.sections {
         let banner_fmt = official_banner_format(sec);
@@ -2609,20 +2373,49 @@ fn build_official_4row_workbook(
         }
     }
 
+    let red_run_fmt = official_rich_font_format(OFFICIAL_TEXT_RED);
+    let header_base_run_fmt = official_rich_font_format(OFFICIAL_TEXT_DARK);
+
     let mut covered_row3 = vec![false; layout.columns.len()];
     for sub in layout.sub_groups {
         let sub_fmt = official_subgroup_format(sub);
+        let sub_base_run_fmt = official_rich_font_format(sub.fg);
+        let sub_style = OfficialHeaderRichStyle {
+            cell: &sub_fmt,
+            base_run: &sub_base_run_fmt,
+            red_run: &red_run_fmt,
+        };
         if sub.merge_rows_2_3 {
-            ws.merge_range(1, sub.start_col, 2, sub.end_col, sub.title, &sub_fmt)?;
+            merge_official_styled_header_range(
+                ws,
+                CellSpan {
+                    first_row: 1,
+                    first_col: sub.start_col,
+                    last_row: 2,
+                    last_col: sub.end_col,
+                },
+                sub.title,
+                sub_style,
+            )?;
             for col in sub.start_col..=sub.end_col {
                 if let Some(slot) = covered_row3.get_mut(col as usize) {
                     *slot = true;
                 }
             }
         } else if sub.start_col < sub.end_col {
-            ws.merge_range(1, sub.start_col, 1, sub.end_col, sub.title, &sub_fmt)?;
+            merge_official_styled_header_range(
+                ws,
+                CellSpan {
+                    first_row: 1,
+                    first_col: sub.start_col,
+                    last_row: 1,
+                    last_col: sub.end_col,
+                },
+                sub.title,
+                sub_style,
+            )?;
         } else {
-            ws.write_string_with_format(1, sub.start_col, sub.title, &sub_fmt)?;
+            write_official_styled_header_cell(ws, 1, sub.start_col, sub.title, sub_style)?;
         }
     }
 
@@ -2643,9 +2436,20 @@ fn build_official_4row_workbook(
 
         if !covered_row3[c_idx] {
             if let Some(si) = sec_idx {
-                ws.write_string_with_format(2, col, col_def.header, &header_fmts[si])?;
+                let header_style = OfficialHeaderRichStyle {
+                    cell: &header_fmts[si],
+                    base_run: &header_base_run_fmt,
+                    red_run: &red_run_fmt,
+                };
+                write_official_styled_header_cell(ws, 2, col, col_def.header, header_style)?;
             } else if let Some(sec) = fallback_sec {
-                ws.write_string_with_format(2, col, col_def.header, &official_header_format(sec))?;
+                let fallback_fmt = official_header_format(sec);
+                let header_style = OfficialHeaderRichStyle {
+                    cell: &fallback_fmt,
+                    base_run: &header_base_run_fmt,
+                    red_run: &red_run_fmt,
+                };
+                write_official_styled_header_cell(ws, 2, col, col_def.header, header_style)?;
             }
         }
 
@@ -2722,11 +2526,6 @@ fn build_official_4row_workbook(
 
     for row in OFFICIAL_FIRST_DATA_ROW..=last_data_row {
         let is_example_row = options.examples && row < OFFICIAL_FIRST_DATA_ROW + 2;
-        let mut example_cells: Vec<(String, f64)> = if is_example_row {
-            Vec::with_capacity(layout.columns.len())
-        } else {
-            Vec::new()
-        };
         let zebra = (row % 2 == 1) as usize;
         let excel_row = row + 1;
 
@@ -2748,9 +2547,6 @@ fn build_official_4row_workbook(
                 } else {
                     ""
                 };
-                if is_example_row && !cached.is_empty() {
-                    example_cells.push((cached.to_string(), col_def.width));
-                }
                 let formula = Formula::new(formula_str).set_result(cached);
                 ws.write_formula_with_format(row, col, formula, fmt)?;
             } else if is_example_row {
@@ -2771,31 +2567,14 @@ fn build_official_4row_workbook(
                     && let ExampleValKind::Str(raw_ex) = ex_val.kind()
                 {
                     let resolved = resolve_exam_object_example_text(raw_ex, &cat.exam_objects);
-                    example_cells.push((resolved.to_string(), col_def.width));
                     ws.write_string_with_format(row, col, resolved, fmt)?;
                 } else {
-                    if let Some(rendered) =
-                        rendered_official_example_text(col_def, &ex_val, normal_text)
-                    {
-                        example_cells.push((rendered, col_def.width));
-                    }
                     write_official_example_cell(ws, row, col, col_def, &ex_val, normal_text, fmt)?;
                 }
             } else {
                 ws.write_blank(row, col, fmt)?;
             }
         }
-
-        let row_height = if is_example_row {
-            let cell_refs: Vec<(&str, f64)> = example_cells
-                .iter()
-                .map(|(text, width)| (text.as_str(), *width))
-                .collect();
-            estimate_wrapped_row_height(&cell_refs, 26.0, 16.0, 8.0)
-        } else {
-            26.0
-        };
-        ws.set_row_height(row, row_height)?;
     }
 
     let sel_row = if options.examples {
@@ -2827,6 +2606,13 @@ fn build_official_4row_workbook(
     }
 
     if let Some(cat) = catalogs {
+        if !cat.exam_objects.is_empty() {
+            let obj_end = 1 + cat.exam_objects.len();
+            wb.define_name(
+                "refExamObjects",
+                &format!("='DM Mã đối tượng KSK'!$C$2:$C${obj_end}"),
+            )?;
+        }
         if !cat.provinces.is_empty() {
             let prov_end = 1 + cat.provinces.len();
             wb.define_name("refAddress", &format!("='DM Địa chỉ'!$A$2:$A${prov_end}"))?;
@@ -2836,15 +2622,6 @@ fn build_official_4row_workbook(
             wb.define_name("refJobs", &format!("='DM Nghề nghiệp'!$A$2:$A${job_end}"))?;
         }
     }
-
-    build_official_guide_sheet(
-        &mut wb,
-        layout,
-        catalogs,
-        &id_col_letter,
-        last_data_row + 1,
-        options.examples,
-    )?;
 
     let empty_exam: &[ExamObjectCatalogRow] = &[];
     let empty_prov: &[ProvinceCatalogRow] = &[];
@@ -3062,30 +2839,56 @@ mod tests {
     }
 
     #[test]
-    fn wrapped_line_count_handles_vietnamese_words_newlines_and_long_tokens() {
-        assert_eq!(wrapped_line_count("", 56.0), 1);
-        assert_eq!(
-            wrapped_line_count("Khám sức khỏe cho đối tượng chính sách", 56.0),
-            1
-        );
-        // 3-line circular text at width 56.0 (chars_per_line = 45)
-        let circular = "KCB BHYT: Tự đến KCB tại cơ sở KCB cấp cơ bản đối với các bệnh thuộc Phụ lục II ban hành kèm theo Thông tư số 01/2025/TT-BYT";
-        assert_eq!(wrapped_line_count(circular, 56.0), 3);
-        assert_eq!(
-            estimate_wrapped_row_height(&[(circular, 56.0)], 26.0, 16.0, 8.0),
-            56.0
-        );
+    fn split_official_header_runs_highlights_asterisks_units_and_notes() {
+        let cases: &[(&str, &[(&str, bool)])] = &[
+            ("HBsAg", &[("HBsAg", false)]),
+            ("Họ và tên*", &[("Họ và tên", false), ("*", true)]),
+            ("Cân nặng (kg)*", &[("Cân nặng ", false), ("(kg)*", true)]),
+            ("Mạch (lần/phút)", &[("Mạch ", false), ("(lần/phút)", true)]),
+            (
+                "Không kính - Mắt phải\n(../10)",
+                &[("Không kính - Mắt phải\n", false), ("(../10)", true)],
+            ),
+            (
+                "Khám Tai trái - Nói thường\n(m)",
+                &[("Khám Tai trái - Nói thường\n", false), ("(m)", true)],
+            ),
+            (
+                "KHÁM SẢN PHỤ KHOA (đối với nữ)",
+                &[("KHÁM SẢN PHỤ KHOA ", false), ("(đối với nữ)", true)],
+            ),
+            (
+                "Các bệnh về mắt (nếu có)",
+                &[("Các bệnh về mắt ", false), ("(nếu có)", true)],
+            ),
+            ("Hồng cầu (T/L)", &[("Hồng cầu ", false), ("(T/L)", true)]),
+            ("HbA1c (%)", &[("HbA1c ", false), ("(%)", true)]),
+            (
+                "Creatinin (µmol/l)",
+                &[("Creatinin ", false), ("(µmol/l)", true)],
+            ),
+            (
+                "Mã bệnh theo ICD-10*\n(Ghi theo mã ICD-10)",
+                &[
+                    ("Mã bệnh theo ICD-10", false),
+                    ("*", true),
+                    ("\n", false),
+                    ("(Ghi theo mã ICD-10)", true),
+                ],
+            ),
+            ("Test (unclosed", &[("Test (unclosed", false)]),
+            ("", &[]),
+        ];
 
-        // Explicit newlines including empty paragraph
-        assert_eq!(wrapped_line_count("Dòng 1\n\nDòng 3", 56.0), 3);
-
-        // Extra-long single token wraps across multiple lines (min chars_per_line = 8)
-        assert_eq!(wrapped_line_count("ABCDEFGHIJKLMNOPQ", 5.0), 3);
-
-        // 1-line row returns min_height verbatim
-        assert_eq!(
-            estimate_wrapped_row_height(&[("Ngắn", 56.0)], 26.0, 16.0, 8.0),
-            26.0
-        );
+        for &(input, expected) in cases {
+            let runs = split_official_header_runs(input);
+            assert_eq!(runs.as_slice(), expected, "mismatch for {input:?}");
+            assert!(
+                runs.iter().all(|(s, _)| !s.is_empty()),
+                "empty slice emitted for {input:?}"
+            );
+            let joined: String = runs.iter().map(|(s, _)| *s).collect();
+            assert_eq!(joined, input, "non-lossless split for {input:?}");
+        }
     }
 }

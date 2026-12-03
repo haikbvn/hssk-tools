@@ -1478,27 +1478,33 @@ async fn generate_template_async_syncs_caches_refreshes_and_falls_back_gracefull
     assert!(store.get_catalog(CATALOG_KEY_JOBS).unwrap().is_some());
     assert!(store.get_catalog(CATALOG_KEY_WARDS_NEW).unwrap().is_none());
 
-    // Verify embedded live values + sync timestamp in generated workbook
+    // Verify 4 clean sheets and embedded live catalog values in generated workbook
     let mut live_wb = open_workbook_auto(&live_tpl).unwrap();
+    assert_eq!(
+        live_wb.sheet_names(),
+        &[
+            "Dữ liệu",
+            "DM Mã đối tượng KSK",
+            "DM Địa chỉ",
+            "DM Nghề nghiệp",
+        ]
+    );
     let exam_rows: Vec<Vec<Data>> = live_wb
         .worksheet_range("DM Mã đối tượng KSK")
         .unwrap()
         .rows()
         .map(|r| r.to_vec())
         .collect();
-    assert!(exam_rows.iter().any(|r| {
+    assert_eq!(
+        exam_rows[0]
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        vec!["TT", "Mã đối tượng", "Tên đối tượng KSK", "Ghi chú"]
+    );
+    assert!(exam_rows[1..].iter().any(|r| {
         r.iter()
             .any(|c| c.to_string().contains("Khám sức khỏe trực tuyến"))
-    }));
-    let guide_rows: Vec<Vec<Data>> = live_wb
-        .worksheet_range("Hướng dẫn")
-        .unwrap()
-        .rows()
-        .map(|r| r.to_vec())
-        .collect();
-    assert!(guide_rows.iter().any(|r| {
-        r.iter()
-            .any(|c| c.to_string().contains("Đồng bộ danh mục:"))
     }));
 
     // (b) Second call within 24h returns CachedFresh with 0 HTTP requests
