@@ -335,10 +335,6 @@ fn parse_catalog_items(raw_json: &str) -> Vec<Map<String, Value>> {
     find_patient_list(&parsed, None)
 }
 
-fn has_ksk_prefix(s: &str) -> bool {
-    s.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("ksk:"))
-}
-
 fn parse_exam_objects(raw_cached: &HashMap<String, String>) -> Vec<ExamObjectCatalogRow> {
     let mut rows = Vec::new();
     let mut seen_codes = HashSet::new();
@@ -371,11 +367,7 @@ fn parse_exam_objects(raw_cached: &HashMap<String, String>) -> Vec<ExamObjectCat
                 continue;
             }
 
-            let description = if has_ksk_prefix(&raw_desc) {
-                raw_desc
-            } else {
-                format!("KSK: {raw_desc}")
-            };
+            let description = raw_desc;
             let note = first_str(&m, &["note", "ghiChu", "descriptionNote"]).unwrap_or_else(|| {
                 BUILTIN_EXAM_OBJECTS
                     .iter()
@@ -808,7 +800,12 @@ mod tests {
                 CATALOG_KEY_EXAM_OBJECTS.to_string(),
                 json!({
                     "items": [
+                        {
+                            "codeVi": "10",
+                            "nameVi": "KCB BHYT: Tự đến KCB tại cơ sở KCB cấp cơ bản đối với các bệnh thuộc Phụ lục II ban hành kèm theo Thông tư số 01/2025/TT-BYT"
+                        },
                         { "codeVi": "58", "nameVi": "Khám đối tượng chính sách" },
+                        { "codeVi": "59", "nameVi": "KSK: Khám sức khỏe an toàn thực phẩm" },
                         { "codeVi": "999", "nameVi": "Test object" }
                     ]
                 })
@@ -826,10 +823,18 @@ mod tests {
         ]);
 
         let data = build_template_catalogs(&cached, Some("2026-12-03 12:00".to_string()));
-        assert_eq!(data.exam_objects.len(), 1);
+        assert_eq!(data.exam_objects.len(), 3);
         assert_eq!(
             data.exam_objects[0].description,
-            "KSK: Khám đối tượng chính sách"
+            "KCB BHYT: Tự đến KCB tại cơ sở KCB cấp cơ bản đối với các bệnh thuộc Phụ lục II ban hành kèm theo Thông tư số 01/2025/TT-BYT"
+        );
+        assert_eq!(
+            data.exam_objects[1].description,
+            "Khám đối tượng chính sách"
+        );
+        assert_eq!(
+            data.exam_objects[2].description,
+            "KSK: Khám sức khỏe an toàn thực phẩm"
         );
         assert_eq!(data.jobs.len(), 2);
         assert_eq!(data.jobs[0].name, "04 - Công nhân");

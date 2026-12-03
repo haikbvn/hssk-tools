@@ -2228,7 +2228,10 @@ fn official_4row_template_generation_catalogs_validations_and_delete_fallback() 
             is_auto_seq: false,
             required: true,
             dropdown: OfficialColumnDropdown::ExamObjectRef,
-            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+            examples: [
+                ExampleVal::str("KSK: Khám sức khỏe cho đối tượng chính sách"),
+                ExampleVal::str("KSK: Khám sức khỏe theo yêu cầu"),
+            ],
         },
         OfficialColumnDef {
             header: "Nghề nghiệp",
@@ -2577,4 +2580,48 @@ columns:
     .unwrap();
     let del_wb = open_workbook_auto(&del_path).unwrap();
     assert_eq!(del_wb.sheet_names(), &["Dữ liệu", "Hướng dẫn"]);
+
+    // 6. Verify ExamObjectRef example rows adapt to live catalog entries lacking "KSK:" prefix
+    let live_like_catalogs = TemplateCatalogData {
+        exam_objects: vec![
+            ExamObjectCatalogRow {
+                code: "10".into(),
+                description: "KCB BHYT: Tự đến KCB tại cơ sở KCB cấp cơ bản đối với các bệnh thuộc Phụ lục II ban hành kèm theo Thông tư số 01/2025/TT-BYT".into(),
+                note: String::new(),
+            },
+            ExamObjectCatalogRow {
+                code: "58".into(),
+                description: "Khám sức khỏe cho đối tượng chính sách".into(),
+                note: String::new(),
+            },
+        ],
+        ..catalogs
+    };
+    let live_path = dir.path().join("official_live_exam_objs.xlsx");
+    make_template_with_catalogs(
+        &live_path,
+        &mapping,
+        &schema,
+        Some(&live_like_catalogs),
+        TemplateOptions {
+            mode: TemplateMode::Create,
+            examples: true,
+            protect: false,
+        },
+    )
+    .unwrap();
+    let live_rows = read_rows::<fn(Msg)>(&live_path, &mapping, None).unwrap();
+    assert_eq!(live_rows.len(), 2);
+    // Row 5 matches code 58 after stripping "KSK:" from the static example
+    assert_eq!(
+        live_rows[0].cell_str("Đối tượng Khám sức khỏe*"),
+        Some("Khám sức khỏe cho đối tượng chính sách")
+    );
+    // Row 6 falls back to the first live catalog entry verbatim when unmatched
+    assert_eq!(
+        live_rows[1].cell_str("Đối tượng Khám sức khỏe*"),
+        Some(
+            "KCB BHYT: Tự đến KCB tại cơ sở KCB cấp cơ bản đối với các bệnh thuộc Phụ lục II ban hành kèm theo Thông tư số 01/2025/TT-BYT"
+        )
+    );
 }

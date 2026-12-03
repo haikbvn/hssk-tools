@@ -1466,6 +1466,7 @@ fn other_labs_afp_cea_psa_and_default_other_names_emit_sequential_orders() {
 fn catalog_cache_resolves_ksk_prefix_and_job_code_name_formats() {
     let mut transport = MockTransport::with_json(vec![
         json!({ "data": [
+            { "objectId": 10, "codeVi": "10", "nameVi": "KCB BHYT: Tự đến KCB tại cơ sở KCB cấp cơ bản đối với các bệnh thuộc Phụ lục II ban hành kèm theo Thông tư số 01/2025/TT-BYT" },
             { "objectId": 580, "codeVi": "58", "nameVi": "Khám sức khỏe cho đối tượng chính sách" },
             { "objectId": 1040, "codeVi": "104", "nameVi": "KSK: Khám sức khỏe theo yêu cầu" }
         ] }),
@@ -1475,6 +1476,14 @@ fn catalog_cache_resolves_ksk_prefix_and_job_code_name_formats() {
         ] }),
     ]);
     let mut catalogs = CatalogCache::new();
+
+    // Exact non-KSK-prefixed KCB BHYT description resolves cleanly against live catalog
+    let obj_10 = block_on_ready(catalogs.resolve_exam_object(
+        &mut transport,
+        &json!("KCB BHYT: Tự đến KCB tại cơ sở KCB cấp cơ bản đối với các bệnh thuộc Phụ lục II ban hành kèm theo Thông tư số 01/2025/TT-BYT"),
+    ))
+    .unwrap();
+    assert_eq!(obj_10, json!(10));
 
     // KSK: prefix stripped against live catalog without KSK: prefix
     let obj_58 = block_on_ready(catalogs.resolve_exam_object(

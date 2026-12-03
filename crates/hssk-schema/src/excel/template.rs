@@ -1576,6 +1576,35 @@ fn apply_readonly_protection(ws: &mut Worksheet) {
     ws.protect_with_options(&options);
 }
 
+fn normalize_exam_object_label(raw: &str) -> String {
+    let collapsed: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let lower = collapsed.to_lowercase();
+    let stripped = lower
+        .strip_prefix("ksk:")
+        .or_else(|| lower.strip_prefix("ksk "))
+        .unwrap_or(&lower)
+        .trim();
+    stripped.to_string()
+}
+
+fn resolve_exam_object_example_text<'a>(
+    raw: &str,
+    exam_objects: &'a [ExamObjectCatalogRow],
+) -> &'a str {
+    if let Some(exact) = exam_objects.iter().find(|row| row.description == raw) {
+        return exact.description.as_str();
+    }
+    let norm = normalize_exam_object_label(raw);
+    if !norm.is_empty()
+        && let Some(matched) = exam_objects
+            .iter()
+            .find(|row| normalize_exam_object_label(&row.description) == norm)
+    {
+        return matched.description.as_str();
+    }
+    exam_objects[0].description.as_str()
+}
+
 fn write_official_example_cell(
     ws: &mut Worksheet,
     row: u32,
@@ -2628,7 +2657,16 @@ fn build_official_4row_workbook(
                         .map(|f| f.examples[ex_idx])
                         .unwrap_or(ExampleVal::EMPTY)
                 };
-                write_official_example_cell(ws, row, col, col_def, &ex_val, normal_text, fmt)?;
+                if col_def.dropdown == OfficialColumnDropdown::ExamObjectRef
+                    && let Some(cat) = catalogs
+                    && !cat.exam_objects.is_empty()
+                    && let ExampleValKind::Str(raw_ex) = ex_val.kind()
+                {
+                    let resolved = resolve_exam_object_example_text(raw_ex, &cat.exam_objects);
+                    ws.write_string_with_format(row, col, resolved, fmt)?;
+                } else {
+                    write_official_example_cell(ws, row, col, col_def, &ex_val, normal_text, fmt)?;
+                }
             } else {
                 ws.write_blank(row, col, fmt)?;
             }
