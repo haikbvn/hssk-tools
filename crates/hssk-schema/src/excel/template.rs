@@ -1462,6 +1462,60 @@ const OFFICIAL_CATALOG_HDR_BG: u32 = 0x1F4E79;
 const OFFICIAL_CATALOG_HDR_BORDER: u32 = 0x4F7AA6;
 const OFFICIAL_TAB_CATALOG: u32 = 0x8497B0;
 
+fn wrapped_line_count(text: &str, col_width: f64) -> usize {
+    let chars_per_line = ((col_width - 3.0) * 0.85).floor().max(8.0) as usize;
+    let mut total_lines = 0usize;
+
+    for para in text.split('\n') {
+        let mut para_lines = 1usize;
+        let mut line_len = 0usize;
+
+        for word in para.split_whitespace() {
+            let word_len = word.chars().count();
+            if line_len == 0 {
+                if word_len <= chars_per_line {
+                    line_len = word_len;
+                } else {
+                    para_lines += (word_len - 1) / chars_per_line;
+                    line_len = ((word_len - 1) % chars_per_line) + 1;
+                }
+            } else if line_len + 1 + word_len <= chars_per_line {
+                line_len += 1 + word_len;
+            } else {
+                para_lines += 1;
+                if word_len <= chars_per_line {
+                    line_len = word_len;
+                } else {
+                    para_lines += (word_len - 1) / chars_per_line;
+                    line_len = ((word_len - 1) % chars_per_line) + 1;
+                }
+            }
+        }
+
+        total_lines += para_lines;
+    }
+
+    total_lines.max(1)
+}
+
+fn estimate_wrapped_row_height(
+    cells: &[(&str, f64)],
+    min_height: f64,
+    line_height: f64,
+    vertical_padding: f64,
+) -> f64 {
+    let max_lines = cells
+        .iter()
+        .map(|(text, width)| wrapped_line_count(text, *width))
+        .max()
+        .unwrap_or(1);
+    if max_lines <= 1 {
+        min_height
+    } else {
+        ((max_lines as f64) * line_height + vertical_padding).max(min_height)
+    }
+}
+
 fn owning_section(sections: &[OfficialSectionSpan], col: u16) -> Option<&OfficialSectionSpan> {
     sections
         .iter()
@@ -1551,7 +1605,7 @@ fn official_data_cell_format(
 
     match col_def.align {
         OfficialCellAlign::LeftIndent => {
-            fmt = fmt.set_align(FormatAlign::Left).set_indent(1);
+            fmt = fmt.set_align(FormatAlign::Left);
         }
         OfficialCellAlign::Center => {
             fmt = fmt.set_align(FormatAlign::Center);
@@ -1603,6 +1657,39 @@ fn resolve_exam_object_example_text<'a>(
         return matched.description.as_str();
     }
     exam_objects[0].description.as_str()
+}
+
+fn rendered_official_example_text(
+    col_def: &OfficialColumnDef,
+    val: &ExampleVal,
+    normal_text: &str,
+) -> Option<String> {
+    match val.kind() {
+        ExampleValKind::Empty => None,
+        ExampleValKind::Str(s) => Some(s.to_string()),
+        ExampleValKind::Int(i) => Some(i.to_string()),
+        ExampleValKind::Float(f) => Some(f.to_string()),
+        ExampleValKind::Normal => Some(normal_text.to_string()),
+        ExampleValKind::DateTime {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+            ..
+        } => {
+            let uses_text_or_general = col_def
+                .num_format
+                .is_none_or(|nf| nf == style::FMT_TEXT || nf == "@");
+            if uses_text_or_general {
+                Some(format!("{day:02}/{month:02}/{year:04}"))
+            } else {
+                Some(format!(
+                    "{day:02}/{month:02}/{year:04} {hour:02}:{minute:02}"
+                ))
+            }
+        }
+    }
 }
 
 fn write_official_example_cell(
@@ -2011,7 +2098,7 @@ fn official_catalog_cell_format(
     if center {
         fmt = fmt.set_align(FormatAlign::Center);
     } else {
-        fmt = fmt.set_align(FormatAlign::Left).set_indent(1);
+        fmt = fmt.set_align(FormatAlign::Left);
     }
     if wrap {
         fmt = fmt.set_text_wrap();
@@ -2326,7 +2413,13 @@ fn build_exam_object_catalog_sheet(
     for (idx, item) in rows.iter().enumerate() {
         let r = 4 + idx as u32;
         let is_zebra = idx % 2 == 0;
-        ws.set_row_height(r, 26.0)?;
+        let row_height = estimate_wrapped_row_height(
+            &[(&item.description, 56.0), (&item.note, 56.0)],
+            26.0,
+            16.0,
+            8.0,
+        );
+        ws.set_row_height(r, row_height)?;
         ws.write_number_with_format(
             r,
             0,
@@ -2374,10 +2467,10 @@ fn build_address_catalog_sheet(
     ws.set_name("DM Địa chỉ")?;
     ws.set_tab_color(Color::RGB(OFFICIAL_TAB_CATALOG));
     ws.set_zoom(100);
-    ws.set_column_width(0, 26.0)?;
+    ws.set_column_width(0, 28.0)?;
     ws.set_column_width(1, 11.0)?;
-    ws.set_column_width(2, 26.0)?;
-    ws.set_column_width(3, 30.0)?;
+    ws.set_column_width(2, 28.0)?;
+    ws.set_column_width(3, 34.0)?;
     ws.set_column_width(4, 11.0)?;
     ws.set_column_width(5, 14.0)?;
 
@@ -2408,17 +2501,23 @@ fn build_address_catalog_sheet(
         let is_zebra = idx % 2 == 1;
         let left_fmt = if is_zebra { &fmt_left_z } else { &fmt_left_w };
         let code_fmt = if is_zebra { &fmt_code_z } else { &fmt_code_w };
+        let mut row_cells: Vec<(&str, f64)> = Vec::with_capacity(3);
 
         if let Some(prov) = provinces.get(idx) {
+            row_cells.push((prov.name.as_str(), 28.0));
             ws.write_string_with_format(r, 0, &prov.name, left_fmt)?;
             ws.write_string_with_format(r, 1, &prov.code, code_fmt)?;
         }
         if let Some(ward) = wards.get(idx) {
+            row_cells.push((ward.province_name.as_str(), 28.0));
+            row_cells.push((ward.ward_name.as_str(), 34.0));
             ws.write_string_with_format(r, 2, &ward.province_name, left_fmt)?;
             ws.write_string_with_format(r, 3, &ward.ward_name, left_fmt)?;
             ws.write_string_with_format(r, 4, &ward.province_code, code_fmt)?;
             ws.write_string_with_format(r, 5, &ward.ward_code, code_fmt)?;
         }
+
+        ws.set_row_height(r, estimate_wrapped_row_height(&row_cells, 22.0, 16.0, 6.0))?;
     }
 
     ws.set_freeze_panes(1, 0)?;
@@ -2453,7 +2552,8 @@ fn build_job_catalog_sheet(
     for (idx, job) in jobs.iter().enumerate() {
         let r = 1 + idx as u32;
         let is_zebra = idx % 2 == 1;
-        ws.set_row_height(r, 24.0)?;
+        let row_height = estimate_wrapped_row_height(&[(&job.name, 56.0)], 24.0, 16.0, 8.0);
+        ws.set_row_height(r, row_height)?;
         ws.write_string_with_format(
             r,
             0,
@@ -2621,7 +2721,12 @@ fn build_official_4row_workbook(
     let normal_text = mapping.defaults.normal_desc_value.as_str();
 
     for row in OFFICIAL_FIRST_DATA_ROW..=last_data_row {
-        ws.set_row_height(row, 26.0)?;
+        let is_example_row = options.examples && row < OFFICIAL_FIRST_DATA_ROW + 2;
+        let mut example_cells: Vec<(String, f64)> = if is_example_row {
+            Vec::with_capacity(layout.columns.len())
+        } else {
+            Vec::new()
+        };
         let zebra = (row % 2 == 1) as usize;
         let excel_row = row + 1;
 
@@ -2643,9 +2748,12 @@ fn build_official_4row_workbook(
                 } else {
                     ""
                 };
+                if is_example_row && !cached.is_empty() {
+                    example_cells.push((cached.to_string(), col_def.width));
+                }
                 let formula = Formula::new(formula_str).set_result(cached);
                 ws.write_formula_with_format(row, col, formula, fmt)?;
-            } else if options.examples && row < OFFICIAL_FIRST_DATA_ROW + 2 {
+            } else if is_example_row {
                 let ex_idx = (row - OFFICIAL_FIRST_DATA_ROW) as usize;
                 let ex_val = if !matches!(col_def.examples[ex_idx].kind(), ExampleValKind::Empty) {
                     col_def.examples[ex_idx]
@@ -2663,14 +2771,31 @@ fn build_official_4row_workbook(
                     && let ExampleValKind::Str(raw_ex) = ex_val.kind()
                 {
                     let resolved = resolve_exam_object_example_text(raw_ex, &cat.exam_objects);
+                    example_cells.push((resolved.to_string(), col_def.width));
                     ws.write_string_with_format(row, col, resolved, fmt)?;
                 } else {
+                    if let Some(rendered) =
+                        rendered_official_example_text(col_def, &ex_val, normal_text)
+                    {
+                        example_cells.push((rendered, col_def.width));
+                    }
                     write_official_example_cell(ws, row, col, col_def, &ex_val, normal_text, fmt)?;
                 }
             } else {
                 ws.write_blank(row, col, fmt)?;
             }
         }
+
+        let row_height = if is_example_row {
+            let cell_refs: Vec<(&str, f64)> = example_cells
+                .iter()
+                .map(|(text, width)| (text.as_str(), *width))
+                .collect();
+            estimate_wrapped_row_height(&cell_refs, 26.0, 16.0, 8.0)
+        } else {
+            26.0
+        };
+        ws.set_row_height(row, row_height)?;
     }
 
     let sel_row = if options.examples {
@@ -2933,6 +3058,34 @@ mod tests {
         assert_eq!(
             number_format_for(&dt_col, "Mã định danh"),
             Some(style::FMT_DATETIME)
+        );
+    }
+
+    #[test]
+    fn wrapped_line_count_handles_vietnamese_words_newlines_and_long_tokens() {
+        assert_eq!(wrapped_line_count("", 56.0), 1);
+        assert_eq!(
+            wrapped_line_count("Khám sức khỏe cho đối tượng chính sách", 56.0),
+            1
+        );
+        // 3-line circular text at width 56.0 (chars_per_line = 45)
+        let circular = "KCB BHYT: Tự đến KCB tại cơ sở KCB cấp cơ bản đối với các bệnh thuộc Phụ lục II ban hành kèm theo Thông tư số 01/2025/TT-BYT";
+        assert_eq!(wrapped_line_count(circular, 56.0), 3);
+        assert_eq!(
+            estimate_wrapped_row_height(&[(circular, 56.0)], 26.0, 16.0, 8.0),
+            56.0
+        );
+
+        // Explicit newlines including empty paragraph
+        assert_eq!(wrapped_line_count("Dòng 1\n\nDòng 3", 56.0), 3);
+
+        // Extra-long single token wraps across multiple lines (min chars_per_line = 8)
+        assert_eq!(wrapped_line_count("ABCDEFGHIJKLMNOPQ", 5.0), 3);
+
+        // 1-line row returns min_height verbatim
+        assert_eq!(
+            estimate_wrapped_row_height(&[("Ngắn", 56.0)], 26.0, 16.0, 8.0),
+            26.0
         );
     }
 }
