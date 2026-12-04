@@ -24,7 +24,7 @@ pub const PROVINCES_NEW_PATH: &str = "/api/v1/resource/provinces-new/get-all";
 pub const WARDS_NEW_PATH: &str = "/api/v1/resource/wards-new/get-all";
 pub const JOBS_PATH: &str = "/api/v1/resource/jobs/get-all";
 
-const FALLBACK_EXAM_TYPE_IDS: [i64; 3] = [15, 100, 16];
+const FALLBACK_EXAM_TYPE_IDS: [i64; 3] = [100, 15, 16];
 
 /// Static fallback catalog for `H01`–`H39` when `cats-healthcheck-details/get-all` returns empty.
 pub const STATIC_HEALTHCHECK_DETAILS: &[(i64, &str, &str, i64, Option<&str>)] = &[
@@ -392,7 +392,7 @@ impl CatalogCache {
         Ok(self.exam_types.as_deref().unwrap_or(&[]))
     }
 
-    /// Resolve `typeOfExamination` (`groupType == 3` preferred, fallback `{15, 100, 16}` when numeric).
+    /// Resolve `typeOfExamination` (`groupType == 3` preferred, fallback `{100, 15, 16}` when numeric).
     pub async fn resolve_exam_type(
         &mut self,
         transport: DynTransport<'_>,

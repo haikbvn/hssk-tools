@@ -51,6 +51,10 @@ pub use hssk_jobs::runner::{
 };
 
 // ── Re-exported module contracts (`hssk-modules`) ────────────────────────────
+pub use hssk_modules::catalogs::{
+    CATALOG_KEY_EXAM_TYPES, ExamTypeOption, builtin_exam_types, filter_exam_types_group3,
+    parse_exam_types_json,
+};
 pub use hssk_modules::health_checkup::HealthCheckupModule;
 pub use hssk_modules::medical_history::MedicalHistoryModule;
 pub use hssk_modules::traits::{

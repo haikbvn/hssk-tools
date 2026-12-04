@@ -9,18 +9,20 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use hssk_app::{
-    AutofillService, BatchMode, BatchOperation, BatchRunRequest, BatchService, Callbacks,
-    CatalogSyncStatus, ClinicalModule, DEFAULT_MODULE_ID, ExecutionMode, ExportPresetService,
-    FacilityReadiness, FacilitySource, HealthCheckupModule, HistoryService,
-    MEDICAL_RECORDS_GET_ALL_PATH, MappingConfig, MappingProfileService, MappingSource,
-    MedicalHistoryModule, ModuleCapabilities, ModuleRegistry, NavGroup, RecordSchema,
-    SessionService, SigninOutcome, TemplateCatalogOptions, TemplateMode, TemplateOptions,
-    ValidationService, default_autofilled_output_path, make_template, read_rows,
+    AutofillService, BatchMode, BatchOperation, BatchRunRequest, BatchService,
+    CATALOG_KEY_EXAM_TYPES, Callbacks, CatalogSyncStatus, ClinicalModule, DEFAULT_MODULE_ID,
+    ExecutionMode, ExportPresetService, FacilityReadiness, FacilitySource, HealthCheckupModule,
+    HistoryService, MEDICAL_RECORDS_GET_ALL_PATH, MappingConfig, MappingProfileService,
+    MappingSource, MedicalHistoryModule, ModuleCapabilities, ModuleRegistry, NavGroup,
+    RecordSchema, SessionService, SigninOutcome, TemplateCatalogOptions, TemplateMode,
+    TemplateOptions, ValidationService, default_autofilled_output_path, make_template, read_rows,
 };
 use hssk_modules::catalogs::{
     CATALOG_KEY_EXAM_OBJECTS, CATALOG_KEY_JOBS, CATALOG_KEY_PROVINCES_NEW, CATALOG_KEY_WARDS_NEW,
 };
-use hssk_modules::health_checkup::api::{EXAM_OBJECT_PATH, JOBS_PATH, PROVINCES_NEW_PATH};
+use hssk_modules::health_checkup::api::{
+    EXAM_OBJECT_PATH, JOBS_PATH, PROVINCES_NEW_PATH, TYPE_EXAM_PATH,
+};
 use hssk_modules::medical_history::api::SEARCH_PATH;
 use hssk_platform::api::client::ApiClient;
 use hssk_platform::auth::{Credentials, InMemorySecretStore, OtpCode, ProfileData, ProfileOutcome};
@@ -1650,4 +1652,110 @@ async fn generate_template_async_syncs_caches_refreshes_and_falls_back_gracefull
         .collect();
     // 1 header row + 3321 built-in 2025 ward rows
     assert_eq!(seed_prov_rows.len(), 3322);
+}
+
+#[tokio::test]
+async fn exam_types_sync_caches_filters_group3_and_falls_back_gracefully() {
+    let server = MockServer::start().await;
+    let dir = tempdir().unwrap();
+    let mut settings = Settings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+    settings.base_url = server.uri();
+    settings.request_delay = 0.0;
+    settings.jitter = 0.0;
+    settings.max_retries = 0;
+    settings.backoff_base = 0.0;
+    settings.backoff_cap = 0.0;
+
+    let store = Arc::new(SqliteStore::open_in_memory().unwrap());
+    let service = BatchService::with_store(
+        settings.clone(),
+        ModuleRegistry::with_builtin_modules(),
+        store.clone(),
+    );
+
+    // 1. Offline seed fallback when SQLite cache is empty
+    let seed = service.load_cached_exam_types();
+    assert_eq!(
+        seed.iter().map(|e| e.id).collect::<Vec<_>>(),
+        vec![100, 15, 16]
+    );
+    assert!(seed.iter().all(|e| e.group_type == Some(3)));
+
+    // 2. Live sync fetches TYPE_EXAM_PATH, filters out non-groupType: 3, persists raw JSON
+    Mock::given(method("GET"))
+        .and(path(TYPE_EXAM_PATH))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [
+                { "id": 100, "groupType": 3, "code": "KSK", "nameVi": "Khám sức khỏe" },
+                { "id": 15, "groupType": 3, "nameVi": "Khám sức khỏe định kỳ" },
+                { "id": 200, "groupType": 1, "nameVi": "Khám ngoại trú" },
+                { "id": 300, "groupType": 3, "nameVi": "Deleted type", "isDelete": true }
+            ]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mut client = ApiClient::new(
+        "test-token",
+        settings.clone(),
+        CancellationToken::new(),
+        None,
+    )
+    .unwrap();
+    let synced = service
+        .sync_exam_types_with_transport(Some(&mut client), false)
+        .await;
+    assert_eq!(
+        synced.iter().map(|e| e.id).collect::<Vec<_>>(),
+        vec![100, 15]
+    );
+    assert!(store.get_catalog(CATALOG_KEY_EXAM_TYPES).unwrap().is_some());
+    assert_eq!(
+        service
+            .load_cached_exam_types()
+            .iter()
+            .map(|e| e.id)
+            .collect::<Vec<_>>(),
+        vec![100, 15]
+    );
+
+    // 3. Subsequent call within 24h hits cache without hitting server
+    server.reset().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let cached_hit = service
+        .sync_exam_types_with_transport(Some(&mut client), false)
+        .await;
+    assert_eq!(cached_hit, synced);
+
+    // 4. force_refresh on server error gracefully falls back to cached items
+    server.reset().await;
+    Mock::given(method("GET"))
+        .and(path(TYPE_EXAM_PATH))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let err_fallback = service
+        .sync_exam_types_with_transport(Some(&mut client), true)
+        .await;
+    assert_eq!(err_fallback, synced);
+
+    // 5. Offline (None transport) on fresh store returns built-in seed
+    let fresh_store = Arc::new(SqliteStore::open_in_memory().unwrap());
+    let fresh_service = BatchService::with_store(
+        settings,
+        ModuleRegistry::with_builtin_modules(),
+        fresh_store,
+    );
+    let offline = fresh_service
+        .sync_exam_types_with_transport(None, false)
+        .await;
+    assert_eq!(offline, seed);
 }

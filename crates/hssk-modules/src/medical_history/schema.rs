@@ -190,7 +190,7 @@ pub static MEDICAL_HISTORY_FIELDS: [FieldMeta; 75] = [
         export_source: ExportSource::RequiresDetailFetch,
         label_vi: "Mã hình thức khám",
         label_en: "Exam Type Code",
-        hint_vi: "Mã loại khám. Mặc định: 100 (khám ngoại trú).",
+        hint_vi: "Mã loại khám. Mặc định: 100 (Khám sức khỏe).",
         range_label_vi: "",
         examples: [ExampleVal::int(100), ExampleVal::int(100)],
     },

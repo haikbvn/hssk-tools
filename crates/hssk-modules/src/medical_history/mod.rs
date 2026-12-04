@@ -39,7 +39,7 @@ const USER_GUIDE_VI: &[GuideSection] = &[
     },
     GuideSection {
         heading: "4 · Cấu hình mặc định hồ sơ & Ánh xạ cột (Cấu hình)",
-        body: "• Mở thẻ 'Cấu hình' ngay trong công cụ này để chỉnh giá trị mặc định defaults.medicalRecordInfo và normal_desc_value (giá trị từng ô trong Excel luôn được ưu tiên).\n• Bạn cũng có thể mở trực tiếp mapping.yaml hoặc mapping.update.yaml để chỉnh tên cột Excel của phòng khám, sau đó bấm tải lại mapping để áp dụng ngay.",
+        body: "• Mở thẻ 'Cấu hình' ngay trong công cụ này để chỉnh giá trị mặc định defaults.medicalRecordInfo (giá trị từng ô trong Excel luôn được ưu tiên).\n• Bạn cũng có thể mở trực tiếp mapping.yaml hoặc mapping.update.yaml để chỉnh tên cột Excel của phòng khám, sau đó bấm tải lại mapping để áp dụng ngay.",
     },
 ];
 
@@ -58,7 +58,7 @@ const USER_GUIDE_EN: &[GuideSection] = &[
     },
     GuideSection {
         heading: "4 · Record Defaults & Column Mapping (Config tab)",
-        body: "• Open this tool's 'Config' pill tab to edit defaults.medicalRecordInfo and normal_desc_value (per-row Excel values always take precedence).\n• Open mapping.yaml or mapping.update.yaml directly from the Config tab to adjust Excel column headers, then reload mappings after editing.",
+        body: "• Open this tool's 'Config' pill tab to edit defaults.medicalRecordInfo (per-row Excel values always take precedence).\n• Open mapping.yaml or mapping.update.yaml directly from the Config tab to adjust Excel column headers, then reload mappings after editing.",
     },
 ];
 
