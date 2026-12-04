@@ -21,7 +21,7 @@ use hssk_platform::events::{Language, MessageCode, RowStatus};
 use hssk_platform::storage::{LedgerState, SqliteStore, StateStore};
 use hssk_schema::excel::coerce::coerce_row;
 use hssk_schema::excel::failed_rows::{FailedRowEntry, write_failed_rows};
-use hssk_schema::excel::reader::{CellValue, RawRow, read_rows};
+use hssk_schema::excel::reader::{CellValue, OFFICIAL_FACILITY_COLUMN_HEADER, RawRow, read_rows};
 use hssk_schema::excel::template::{
     TemplateMode, TemplateOptions, make_template, make_template_with_catalogs,
 };
@@ -1534,4 +1534,114 @@ fn catalog_cache_resolves_ksk_prefix_and_job_code_name_formats() {
     let job_08 =
         block_on_ready(catalogs.resolve_job(&mut transport, "08 - Hành chính, sự nghiệp")).unwrap();
     assert_eq!(job_08, json!(80));
+}
+
+#[test]
+fn health_checkup_builder_and_op_enforce_account_locked_facility_mismatch_guard() {
+    let module = HealthCheckupModule;
+    let mapping = default_mapping();
+    let profile = test_profile(); // healthfacilities_id = "27084"
+    let mut catalogs = CatalogCache::new();
+    let existing = json!({
+        "patientId": 101,
+        "fullname": "Nguyễn Văn An",
+        "identification": "079099000123"
+    })
+    .as_object()
+    .unwrap()
+    .clone();
+
+    // 1. Blank Column DC -> passes builder, stamps profile CSYT
+    let mut blank_row = minimal_valid_row("079099000123");
+    blank_row.raw.insert(
+        OFFICIAL_FACILITY_COLUMN_HEADER.to_string(),
+        CellValue::Empty,
+    );
+    let mut t0 = MockTransport::with_json(vec![
+        json!({ "data": [{ "id": 100, "groupType": 3, "nameVi": "Khám sức khỏe" }] }),
+        json!({ "data": [{ "icd10Id": 10, "codeVi": "Z00.0", "nameVi": "Khám chung" }] }),
+        json!({ "data": [] }),
+    ]);
+    let built_blank = block_on_ready(builder::build(
+        &blank_row,
+        &mapping,
+        Some(&existing),
+        &[],
+        None,
+        Some(&profile),
+        &mut catalogs,
+        &mut t0,
+    ))
+    .unwrap();
+    assert_eq!(
+        built_blank.payload["medicalRecords"]["healthfacilitiesId"],
+        json!("27084")
+    );
+
+    // 2. Matching numeric/text Column DC -> passes builder (using cached catalogs), stamps profile CSYT
+    let mut match_row = minimal_valid_row("079099000123");
+    match_row.raw.insert(
+        OFFICIAL_FACILITY_COLUMN_HEADER.to_string(),
+        CellValue::Float(27084.0),
+    );
+    let built_match = block_on_ready(builder::build(
+        &match_row,
+        &mapping,
+        Some(&existing),
+        &[],
+        None,
+        Some(&profile),
+        &mut catalogs,
+        &mut t0,
+    ))
+    .unwrap();
+    assert_eq!(
+        built_match.payload["medicalRecords"]["healthfacilitiesId"],
+        json!("27084")
+    );
+
+    // 3. Mismatched Column DC -> builder returns PayloadInvalid with RowFacilityMismatch (0 extra calls)
+    let mut mismatch_row = minimal_valid_row("079099000123");
+    mismatch_row.raw.insert(
+        OFFICIAL_FACILITY_COLUMN_HEADER.to_string(),
+        CellValue::String("99999".to_string()),
+    );
+    let mut t_mismatch = MockTransport::with_json(vec![]);
+    let builder_err = block_on_ready(builder::build(
+        &mismatch_row,
+        &mapping,
+        Some(&existing),
+        &[],
+        None,
+        Some(&profile),
+        &mut catalogs,
+        &mut t_mismatch,
+    ))
+    .unwrap_err();
+    match builder_err {
+        HsskError::PayloadInvalid { msg, .. } => {
+            assert_eq!(msg.code, MessageCode::RowFacilityMismatch);
+            assert_eq!(msg.str_param("excel"), "99999");
+            assert_eq!(msg.str_param("account"), "27084");
+        }
+        other => panic!("expected PayloadInvalid, got {other:?}"),
+    }
+    assert!(t_mismatch.calls.is_empty());
+
+    // 4. HealthCheckupCreateOp::prepare_row fails before any search/API call
+    let mut op = module
+        .make_batch_op_with_profile(BatchMode::Create, mapping, Some(profile))
+        .unwrap();
+    let mut empty_transport = MockTransport::with_json(vec![]);
+    let prep = block_on_ready(op.prepare_row(&mismatch_row, &mut empty_transport)).unwrap();
+    let early = prep.early_outcome.expect("mismatched row must fail early");
+    assert_eq!(early.status, RowStatus::Invalid);
+    assert_eq!(early.msgs[0].code, MessageCode::RowFacilityMismatch);
+    assert_eq!(early.msgs[0].str_param("excel"), "99999");
+    assert_eq!(early.msgs[0].str_param("account"), "27084");
+    assert!(
+        empty_transport.calls.is_empty(),
+        "mismatched facility row must make 0 network calls: {:?}",
+        empty_transport.calls
+    );
 }

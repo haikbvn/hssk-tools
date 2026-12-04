@@ -389,6 +389,18 @@ fn render_parts(
             Language::Vi => format!("Dữ liệu gửi không hợp lệ: {d}"),
             Language::En => format!("Payload failed validation: {d}"),
         },
+        MessageCode::RowFacilityMismatch => {
+            let excel = param_text(params, "excel");
+            let account = param_text(params, "account");
+            match lang {
+                Language::Vi => format!(
+                    "Mã CSKCB trong Excel ('{excel}') không khớp với tài khoản đang đăng nhập ('{account}')"
+                ),
+                Language::En => format!(
+                    "Facility code in Excel ('{excel}') does not match signed-in account ('{account}')"
+                ),
+            }
+        }
         MessageCode::RowNoPatient => {
             let query = param_text(params, "query");
             match lang {
@@ -880,6 +892,18 @@ mod tests {
         assert_eq!(
             render_msg(&invalid_payload, Language::En),
             "Payload failed validation: medicalRecordInfo.symptomss: Extra inputs"
+        );
+
+        let facility_mismatch = Msg::new(MessageCode::RowFacilityMismatch)
+            .with("excel", "99999")
+            .with("account", "27084");
+        assert_eq!(
+            render_msg(&facility_mismatch, Language::Vi),
+            "Mã CSKCB trong Excel ('99999') không khớp với tài khoản đang đăng nhập ('27084')"
+        );
+        assert_eq!(
+            render_msg(&facility_mismatch, Language::En),
+            "Facility code in Excel ('99999') does not match signed-in account ('27084')"
         );
 
         let drift = LogEvent::new(Some(MessageCode::LogDrift))

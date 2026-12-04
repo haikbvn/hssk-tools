@@ -147,7 +147,7 @@ columns:
   # Các xét nghiệm khác (vertically merged Row 2..3 on Col CV)
   "Các xét nghiệm khác": { target: otherTestValue, type: str }
 
-  # --- V. Kết luận (cols CW..DB; col DC 'Mã Cơ sở KCB thực hiện khám*' is display-only) ---
+  # --- V. Kết luận (cols CW..DB; col DC 'Mã Cơ sở KCB thực hiện khám*' is account-locked and validated against signed-in CSYT if filled) ---
   "Phân loại sức khỏe*": { target: healthType, type: str, required: true }
   "Mô tả Các bệnh tật*": { target: preliminaryDiagnosis, type: str }
   "Mã bệnh theo ICD-10* (Ghi theo mã ICD-10)": { target: diseases, type: list, required: true }

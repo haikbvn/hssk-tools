@@ -566,3 +566,44 @@ fn create_op_isolates_api_error_and_propagates_auth_expired() {
     let err = block_on_ready(op.prepare_row(&coerced, &mut transport)).unwrap_err();
     assert!(matches!(err, HsskError::AuthExpired(_)));
 }
+
+#[test]
+fn medical_history_create_op_rejects_mismatched_facility_before_network() {
+    let module = MedicalHistoryModule;
+    let create_mapping = parse_mapping_for_schema(
+        module.default_mapping_yaml(),
+        None,
+        module.schema(),
+        "create",
+    )
+    .unwrap();
+    let profile = ProfileData {
+        display_name: "BS Test".to_string(),
+        username: "tyt_27084_user".to_string(),
+        healthfacilities_id: Some("27084".to_string()),
+        ..Default::default()
+    };
+    let mut op = module
+        .make_batch_op_with_profile(BatchMode::Create, create_mapping, Some(profile))
+        .unwrap();
+
+    let mut values = BTreeMap::new();
+    values.insert("medicalIdentifierCode".to_string(), json!("ID-1"));
+    values.insert("healthfacilitiesId".to_string(), json!("99999"));
+    let coerced = CoercedRow {
+        row_index: 2,
+        raw: IndexMap::new(),
+        values,
+        errors: Vec::new(),
+        warnings: Vec::new(),
+    };
+
+    let mut transport = MockTransport::with_replies(vec![]);
+    let prep = block_on_ready(op.prepare_row(&coerced, &mut transport)).unwrap();
+    let early = prep.early_outcome.expect("mismatched row must fail early");
+    assert_eq!(early.status, RowStatus::Invalid);
+    assert_eq!(early.msgs[0].code, MessageCode::RowFacilityMismatch);
+    assert_eq!(early.msgs[0].str_param("excel"), "99999");
+    assert_eq!(early.msgs[0].str_param("account"), "27084");
+    assert!(transport.calls.is_empty());
+}

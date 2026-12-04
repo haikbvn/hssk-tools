@@ -4,8 +4,8 @@ use serde_json::Value;
 
 use hssk_platform::auth::ProfileData;
 use hssk_platform::errors::HsskError;
-use hssk_platform::events::{MessageCode, Msg};
-use hssk_schema::excel::coerce::RowResult;
+use hssk_platform::events::{MessageCode, Msg, render_en};
+use hssk_schema::excel::coerce::{RowResult, check_row_facility_mismatch};
 use hssk_schema::mapping::MappingConfig;
 
 use crate::medical_history::{schema, templates};
@@ -52,6 +52,15 @@ pub fn build(
     medical_identifier_code: Option<&str>,
     profile: Option<&ProfileData>,
 ) -> Result<Value, HsskError> {
+    if let Some(mismatch_msg) =
+        check_row_facility_mismatch(row, profile.and_then(|p| p.healthfacilities_id.as_deref()))
+    {
+        return Err(HsskError::PayloadInvalid {
+            message: render_en(&mismatch_msg),
+            msg: mismatch_msg,
+        });
+    }
+
     let mut payload = base.clone();
     if !payload.is_object() {
         return Err(HsskError::Config(

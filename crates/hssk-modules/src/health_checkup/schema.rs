@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use serde_json::Value;
 
 use hssk_platform::errors::HsskError;
+use hssk_schema::excel::reader::OFFICIAL_FACILITY_COLUMN_HEADER;
 use hssk_schema::schema::{
     ExampleVal, ExportSource, ExtraColumnKind, FieldDefault, FieldGroup, FieldKind, FieldMeta,
     FieldSection, Official4RowLayout, OfficialCellAlign, OfficialColumnDef, OfficialColumnDropdown,
@@ -3042,8 +3043,8 @@ const OFFICIAL_COLUMNS: [OfficialColumnDef; 107] = [
         ],
     },
     OfficialColumnDef {
-        header: "Mã Cơ sở KCB thực hiện khám*",
-        hint: "Ghi mã cơ sở KBCB nơi người bệnh đến khám bệnh, điều trị do cơ quan có thẩm quyền cấp",
+        header: OFFICIAL_FACILITY_COLUMN_HEADER,
+        hint: "Để trống để tự lấy theo tài khoản đăng nhập. Nếu nhập, phải khớp mã CSYT của tài khoản đang đăng nhập.",
         canonical_key: None,
         width: 42.33203125,
         align: OfficialCellAlign::Center,

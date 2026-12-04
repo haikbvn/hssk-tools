@@ -669,12 +669,17 @@ fn cmd_validate(
     ensure_mode_supported(&*module, mode)?;
 
     let profile_service = MappingProfileService::new(settings.clone());
-    let report = ValidationService::validate_with_profile(
+    let cached_profile = hssk_platform::auth::load_profile(settings);
+    let expected_facility_id = cached_profile
+        .as_ref()
+        .and_then(|p| p.healthfacilities_id.as_deref());
+    let report = ValidationService::validate_with_profile_for_facility(
         &profile_service,
         &*module,
         mode,
         &input,
         mapping_path.as_deref(),
+        expected_facility_id,
     )?;
 
     for msg in &report.header_warnings {

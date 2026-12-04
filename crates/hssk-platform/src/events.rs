@@ -51,6 +51,7 @@ pub enum MessageCode {
     RowMultiMatch,
     RowMatchNoPatientId,
     RowPayloadInvalid,
+    RowFacilityMismatch,
     // -- per-cell coercion errors/warnings (RowResult.errors / .warnings) --
     CoerceCannotParse,
     CoerceMissingRequired,
@@ -270,6 +271,11 @@ pub fn render_en_parts(
             param_scalar(params.get("query"))
         ),
         MessageCode::RowPayloadInvalid => format!("payload failed validation: {d}"),
+        MessageCode::RowFacilityMismatch => format!(
+            "facility code in Excel ('{}') does not match signed-in account ('{}')",
+            param_scalar(params.get("excel")),
+            param_scalar(params.get("account")),
+        ),
         MessageCode::CoerceCannotParse => format!(
             "{}: cannot parse {} as {} ({d})",
             param_scalar(params.get("col")),

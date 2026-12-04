@@ -216,6 +216,9 @@ fn data_to_cell_value(cell: &Data) -> CellValue {
     }
 }
 
+/// Official Column DC display header for health checkup facility code (`Mã Cơ sở KCB thực hiện khám*`).
+pub const OFFICIAL_FACILITY_COLUMN_HEADER: &str = "Mã Cơ sở KCB thực hiện khám*";
+
 /// Non-mapped contextual columns commonly included in display-friendly templates.
 ///
 /// `check_headers` suppresses `LOG_UNMAPPED_COLUMNS` warnings for these headers so templates
@@ -228,7 +231,7 @@ pub const STANDARD_DISPLAY_COLUMNS: &[&str] = &[
     "TT",
     "Nơi công tác, học tập",
     "Ngày đo*",
-    "Mã Cơ sở KCB thực hiện khám*",
+    OFFICIAL_FACILITY_COLUMN_HEADER,
 ];
 
 const HINT_ROW_MARKERS: &[&str] = &[

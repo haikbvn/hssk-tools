@@ -16,8 +16,8 @@ use zeroize::Zeroizing;
 
 use hssk_app::{
     BatchMode, BatchRunRequest, BatchService, Callbacks, ExecutionMode, FAILED_ROWS_FILENAME,
-    HistoryService, LiveConfirmation, MappingProfileService, MedicalHistoryModule, ModuleRegistry,
-    TemplateMode,
+    HealthCheckupModule, HistoryService, LiveConfirmation, MappingProfileService,
+    MedicalHistoryModule, ModuleRegistry, OFFICIAL_FACILITY_COLUMN_HEADER, TemplateMode,
 };
 const TEST_MODULE_ID: &str = "medical-history";
 use hssk_modules::medical_history::api::{
@@ -1161,4 +1161,122 @@ async fn batch_service_run_batch_attaches_profile_context_headers() {
 
     assert!(!outcome.summary.aborted);
     assert_eq!(outcome.summary.created(), 1);
+}
+
+#[tokio::test]
+async fn health_checkup_mismatched_facility_fails_without_network_or_ledger_write() {
+    let server = MockServer::start().await;
+    let dir = tempdir().unwrap();
+    let settings = make_settings(&server.uri(), dir.path());
+
+    let profile = ProfileData {
+        display_name: "Trạm Y tế 27084".into(),
+        username: "tyt_27084_admin".into(),
+        healthfacilities_id: Some("27084".into()),
+        ..Default::default()
+    };
+    save_profile(&settings, &profile).unwrap();
+
+    // Expect zero outbound requests on any endpoint
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let module = HealthCheckupModule;
+    let mapping = MappingProfileService::new(settings.clone())
+        .with_workspace_config_dir(None)
+        .load_for_mode(&module, BatchMode::Create, None)
+        .unwrap();
+    let mut headers: Vec<String> = mapping.columns.keys().cloned().collect();
+    headers.push(OFFICIAL_FACILITY_COLUMN_HEADER.to_string());
+
+    let xlsx = dir.path().join("checkup_mismatch.xlsx");
+    let mut wb = rust_xlsxwriter::Workbook::new();
+    let ws = wb.add_worksheet();
+    ws.set_name("Dữ liệu").unwrap();
+    for (col_idx, hdr) in headers.iter().enumerate() {
+        ws.write_string(0, col_idx as u16, hdr).unwrap();
+    }
+    for (col_idx, hdr) in headers.iter().enumerate() {
+        let val = match hdr.as_str() {
+            "Họ và tên*" => Some("Nguyễn Văn An"),
+            "Ngày tháng năm sinh*" => Some("01/01/1990"),
+            "Giới tính*" => Some("Nam"),
+            "Số CCCD/Mã định danh công dân*" => Some("079099000123"),
+            "Tỉnh/Thành phố nơi ở hiện tại*" => Some("Thành phố Hà Nội"),
+            "Xã/Phường nơi ở hiện tại*" => Some("Phường Ba Đình"),
+            "Đối tượng Khám sức khỏe*" => {
+                Some("KSK: Khám sức khỏe để phân loại sức khỏe để đi học, đi làm việc")
+            }
+            "Cân nặng (kg)*" => Some("65"),
+            "Chiều cao (cm)*" => Some("170"),
+            "Phân loại thể lực*" => Some("1"),
+            "Ngày khám*" => Some("17/06/2026"),
+            "Phân loại sức khỏe*" => Some("1"),
+            "Mã bệnh theo ICD-10* (Ghi theo mã ICD-10)" => Some("Z00.0"),
+            "Ngày kết luận*" => Some("17/06/2026"),
+            "Bác sĩ kết luận*" => Some("BS. Nguyễn Thị Hoa"),
+            h if h == OFFICIAL_FACILITY_COLUMN_HEADER => Some("99999"),
+            _ => None,
+        };
+        if let Some(text) = val {
+            ws.write_string(1, col_idx as u16, text).unwrap();
+        }
+    }
+    wb.save(&xlsx).unwrap();
+
+    let store = Arc::new(SqliteStore::open_in_memory().unwrap());
+    let mapping_svc = MappingProfileService::new(settings.clone()).with_workspace_config_dir(None);
+    let svc = BatchService::with_store(
+        settings,
+        ModuleRegistry::with_builtin_modules(),
+        store.clone(),
+    )
+    .with_mapping_service(mapping_svc);
+    let req = BatchRunRequest {
+        module_id: "health-checkup".to_string(),
+        batch_mode: BatchMode::Create,
+        input_path: xlsx,
+        explicit_mapping: None,
+        execution_mode: ExecutionMode::Live(LiveConfirmation::from_cli_commit_confirmed()),
+        limit: None,
+        delay_override: Some(0.0),
+        reset_ledger: false,
+        retry_pending: false,
+        token: Some(Zeroizing::new("tok".to_string())),
+        token_exp_unix: None,
+        profile: Some(profile),
+        cancel: CancellationToken::new(),
+    };
+
+    let outcome = svc.run_batch(req, Callbacks::default()).await.unwrap();
+    assert_eq!(outcome.summary.count(RowStatus::Invalid), 1);
+    assert_eq!(
+        outcome.results[0].msgs[0].code,
+        MessageCode::RowFacilityMismatch
+    );
+    assert_eq!(outcome.results[0].msgs[0].str_param("excel"), "99999");
+    assert_eq!(outcome.results[0].msgs[0].str_param("account"), "27084");
+    assert!(outcome.has_failed_rows_xlsx);
+    assert!(outcome.run_dir.join(FAILED_ROWS_FILENAME).is_file());
+    assert_eq!(
+        store
+            .get_state("health-checkup", "079099000123|17/06/2026 07:00:00")
+            .unwrap(),
+        None
+    );
+
+    let received = server.received_requests().await.unwrap();
+    assert!(
+        received.is_empty(),
+        "expected 0 HTTP calls on facility mismatch, got {}",
+        received.len()
+    );
 }

@@ -15,7 +15,9 @@ use serde_json::{Number, Value};
 
 use hssk_platform::events::{MessageCode, Msg, format_py_repr_str};
 
-use crate::excel::reader::{CellValue, RawRow, make_dedup_key};
+use crate::excel::reader::{
+    CellValue, OFFICIAL_FACILITY_COLUMN_HEADER, RawRow, make_dedup_key, normalize_header_key,
+};
 use crate::mapping::{ColumnSpec, ColumnType, MappingConfig};
 use crate::schema::{FieldKind, FieldMeta, RecordSchema, find_field};
 
@@ -599,4 +601,52 @@ fn check_dates(result: &mut RowResult, mapping: &MappingConfig) {
                 .with("start", start),
         );
     }
+}
+
+/// Extract a declared facility code from a coerced row, checking either an explicitly mapped
+/// `healthfacilitiesId` value or the official display column `"Mã Cơ sở KCB thực hiện khám*"`.
+pub fn extract_row_facility_code(row: &RowResult) -> Option<String> {
+    if let Some(val) = row.values.get("healthfacilitiesId") {
+        let s = match val {
+            Value::String(s) => s.trim().to_string(),
+            Value::Number(n) => n.to_string(),
+            _ => String::new(),
+        };
+        if !s.is_empty() {
+            return Some(s);
+        }
+    }
+
+    let target_norm = normalize_header_key(OFFICIAL_FACILITY_COLUMN_HEADER);
+    for (col, cell) in &row.raw {
+        if normalize_header_key(col) == target_norm {
+            let s = cell.to_raw_string();
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+
+    None
+}
+
+/// Verify that any non-blank Excel facility code matches `expected_facility_id` (the signed-in
+/// account's CSYT). Blank cells, omitted columns, and `None` expected facility IDs pass.
+pub fn check_row_facility_mismatch(
+    row: &RowResult,
+    expected_facility_id: Option<&str>,
+) -> Option<Msg> {
+    let account_fid = expected_facility_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let excel_fid = extract_row_facility_code(row)?;
+    if excel_fid.eq_ignore_ascii_case(account_fid) {
+        return None;
+    }
+    Some(
+        Msg::new(MessageCode::RowFacilityMismatch)
+            .with("excel", excel_fid)
+            .with("account", account_fid.to_string()),
+    )
 }

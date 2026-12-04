@@ -14,8 +14,9 @@ use hssk_app::{
     ExecutionMode, ExportPresetService, FacilityReadiness, FacilitySource, HealthCheckupModule,
     HistoryService, MEDICAL_RECORDS_GET_ALL_PATH, MappingConfig, MappingProfileService,
     MappingSource, MedicalHistoryModule, ModuleCapabilities, ModuleRegistry, NavGroup,
-    RecordSchema, SessionService, SigninOutcome, TemplateCatalogOptions, TemplateMode,
-    TemplateOptions, ValidationService, default_autofilled_output_path, make_template, read_rows,
+    OFFICIAL_FACILITY_COLUMN_HEADER, RecordSchema, SessionService, SigninOutcome,
+    TemplateCatalogOptions, TemplateMode, TemplateOptions, ValidationService,
+    default_autofilled_output_path, make_template, read_rows,
 };
 use hssk_modules::catalogs::{
     CATALOG_KEY_EXAM_OBJECTS, CATALOG_KEY_JOBS, CATALOG_KEY_PROVINCES_NEW, CATALOG_KEY_WARDS_NEW,
@@ -1770,4 +1771,125 @@ async fn exam_types_sync_caches_filters_group3_and_falls_back_gracefully() {
         .sync_exam_types_with_transport(None, false)
         .await;
     assert_eq!(offline, seed);
+}
+
+fn write_health_checkup_facility_workbook(path: &Path, facility_cells: &[Option<&str>]) {
+    let module = HealthCheckupModule;
+    let mapping = MappingProfileService::new(Settings::default())
+        .with_workspace_config_dir(None)
+        .load_for_mode(&module, BatchMode::Create, None)
+        .unwrap();
+
+    let mut headers: Vec<String> = mapping.columns.keys().cloned().collect();
+    headers.push(OFFICIAL_FACILITY_COLUMN_HEADER.to_string());
+
+    let mut wb = rust_xlsxwriter::Workbook::new();
+    let ws = wb.add_worksheet();
+    ws.set_name("Dữ liệu").unwrap();
+    for (col_idx, hdr) in headers.iter().enumerate() {
+        ws.write_string(0, col_idx as u16, hdr).unwrap();
+    }
+
+    for (idx, facility_opt) in facility_cells.iter().enumerate() {
+        let r = (idx + 1) as u32;
+        for (col_idx, hdr) in headers.iter().enumerate() {
+            let val = match hdr.as_str() {
+                "Họ và tên*" => Some("Nguyễn Văn An"),
+                "Ngày tháng năm sinh*" => Some("01/01/1990"),
+                "Giới tính*" => Some("Nam"),
+                "Số CCCD/Mã định danh công dân*" => Some("079099000123"),
+                "Tỉnh/Thành phố nơi ở hiện tại*" => Some("Thành phố Hà Nội"),
+                "Xã/Phường nơi ở hiện tại*" => Some("Phường Ba Đình"),
+                "Đối tượng Khám sức khỏe*" => {
+                    Some("KSK: Khám sức khỏe để phân loại sức khỏe để đi học, đi làm việc")
+                }
+                "Cân nặng (kg)*" => Some("65"),
+                "Chiều cao (cm)*" => Some("170"),
+                "Phân loại thể lực*" => Some("1"),
+                "Ngày khám*" => Some("17/06/2026"),
+                "Phân loại sức khỏe*" => Some("1"),
+                "Mã bệnh theo ICD-10* (Ghi theo mã ICD-10)" => Some("Z00.0"),
+                "Ngày kết luận*" => Some("17/06/2026"),
+                "Bác sĩ kết luận*" => Some("BS. Nguyễn Thị Hoa"),
+                h if h == OFFICIAL_FACILITY_COLUMN_HEADER => *facility_opt,
+                _ => None,
+            };
+            if let Some(text) = val {
+                ws.write_string(r, col_idx as u16, text).unwrap();
+            }
+        }
+    }
+    wb.save(path).unwrap();
+}
+
+#[test]
+fn validation_service_enforces_facility_mismatch_guard_in_create_mode() {
+    let dir = tempdir().unwrap();
+    let settings = Settings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+    let profile_svc = MappingProfileService::new(settings).with_workspace_config_dir(None);
+    let module = HealthCheckupModule;
+
+    let xlsx = dir.path().join("checkup_fac.xlsx");
+    write_health_checkup_facility_workbook(&xlsx, &[None, Some("27084"), Some("99999")]);
+
+    // Create mode with account CSYT = "27084": blank + matching pass, mismatched fails
+    let report = ValidationService::validate_with_profile_for_facility(
+        &profile_svc,
+        &module,
+        BatchMode::Create,
+        &xlsx,
+        None,
+        Some("27084"),
+    )
+    .unwrap();
+    assert_eq!(report.total_rows, 3);
+    assert_eq!(report.valid_rows, 2);
+    assert_eq!(report.invalid_rows, 1);
+    assert_eq!(report.rows[2].row_index, 4);
+    assert_eq!(
+        report.rows[2].errors[0].code,
+        MessageCode::RowFacilityMismatch
+    );
+    assert_eq!(report.rows[2].errors[0].str_param("excel"), "99999");
+    assert_eq!(report.rows[2].errors[0].str_param("account"), "27084");
+
+    // Offline without signed-in account facility -> guard is skipped
+    let offline_report = ValidationService::validate_with_profile_for_facility(
+        &profile_svc,
+        &module,
+        BatchMode::Create,
+        &xlsx,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(offline_report.is_ok());
+    assert_eq!(offline_report.valid_rows, 3);
+
+    // Delete mode with "99999" in Column DC -> Delete skips Create facility guard
+    let del_xlsx = dir.path().join("del_fac.xlsx");
+    let mut wb = rust_xlsxwriter::Workbook::new();
+    let ws = wb.add_worksheet();
+    ws.set_name("Dữ liệu").unwrap();
+    ws.write_string(0, 0, "Số CCCD/Mã định danh công dân*")
+        .unwrap();
+    ws.write_string(0, 1, "Mã hồ sơ").unwrap();
+    ws.write_string(0, 2, OFFICIAL_FACILITY_COLUMN_HEADER)
+        .unwrap();
+    ws.write_string(1, 0, "079099000123").unwrap();
+    ws.write_string(1, 1, "55501").unwrap();
+    ws.write_string(1, 2, "99999").unwrap();
+    wb.save(&del_xlsx).unwrap();
+
+    let del_report = ValidationService::validate_with_profile_for_facility(
+        &profile_svc,
+        &module,
+        BatchMode::Delete,
+        &del_xlsx,
+        None,
+        Some("27084"),
+    )
+    .unwrap();
+    assert!(del_report.is_ok());
+    assert_eq!(del_report.valid_rows, 1);
 }

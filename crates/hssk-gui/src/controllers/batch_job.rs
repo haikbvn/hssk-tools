@@ -180,6 +180,8 @@ fn clamp_batch_mode(mode: BatchMode, caps: ModuleCapabilities) -> BatchMode {
     if supported { mode } else { BatchMode::Create }
 }
 
+type ValidationCtxKey = (String, BatchMode, PathBuf, Option<String>);
+
 /// GPUI entity controller driving workbook validation, offline/online `Mã hồ sơ` autofill,
 /// and throttled batch execution via `hssk-app`.
 pub struct BatchJobController {
@@ -193,10 +195,10 @@ pub struct BatchJobController {
     reset_ledger: bool,
     safety: ContextSafetyState,
     validating_epoch: Option<u64>,
-    validating_ctx: Option<(String, BatchMode, PathBuf)>,
+    validating_ctx: Option<ValidationCtxKey>,
     validation_indicator_visible: bool,
     stale_validation_display: ValidationDisplayCache,
-    last_applied_validation_ctx: Option<(String, BatchMode, PathBuf)>,
+    last_applied_validation_ctx: Option<ValidationCtxKey>,
     autofilling: bool,
     running: bool,
     progress_done: usize,
@@ -344,12 +346,20 @@ impl BatchJobController {
         true
     }
 
-    fn begin_validation(&mut self) -> Option<(u64, (String, BatchMode, PathBuf), PathBuf)> {
+    fn begin_validation(
+        &mut self,
+        expected_facility_id: Option<String>,
+    ) -> Option<(u64, ValidationCtxKey, PathBuf)> {
         if self.is_busy() {
             return None;
         }
         let input_path = self.input_path.clone()?;
-        let ctx_key = (self.module_id.clone(), self.batch_mode, input_path.clone());
+        let ctx_key = (
+            self.module_id.clone(),
+            self.batch_mode,
+            input_path.clone(),
+            expected_facility_id,
+        );
         if self.validating_ctx.as_ref() == Some(&ctx_key) {
             return None;
         }
@@ -528,8 +538,14 @@ impl BatchJobController {
     }
 
     /// Run offline Excel + mapping validation via [`ValidationService`].
-    pub fn validate_current(&mut self, cx: &mut Context<Self>) {
-        let Some((epoch, ctx_key, input_path)) = self.begin_validation() else {
+    pub fn validate_current(
+        &mut self,
+        expected_facility_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((epoch, ctx_key, input_path)) =
+            self.begin_validation(expected_facility_id.clone())
+        else {
             return;
         };
 
@@ -555,12 +571,13 @@ impl BatchJobController {
             self.services.tokio_rt.clone(),
             cx,
             async move {
-                ValidationService::validate_with_profile(
+                ValidationService::validate_with_profile_for_facility(
                     &mapping_svc,
                     module.as_ref(),
                     mode,
                     &input_path,
                     explicit.as_deref(),
+                    expected_facility_id.as_deref(),
                 )
             },
             move |this, res, cx| {
@@ -1086,13 +1103,17 @@ mod tests {
         };
 
         assert!(ctrl.apply_input_path_change(Some(path.clone())));
-        let (epoch1, _, _) = ctrl.begin_validation().expect("first validation starts");
+        let (epoch1, _, _) = ctrl
+            .begin_validation(None)
+            .expect("first validation starts");
         assert!(ctrl.try_begin_validation_finish(epoch1));
         ctrl.safety.validated_for_current_input = true;
         ctrl.safety.last_validation = Some(summary);
 
         // Start a new validation, then re-drop the exact same file while it is still in-flight.
-        let (epoch2, _, _) = ctrl.begin_validation().expect("second validation starts");
+        let (epoch2, _, _) = ctrl
+            .begin_validation(None)
+            .expect("second validation starts");
         ctrl.validation_indicator_visible = true;
         assert!(ctrl.apply_input_path_change(Some(path.clone())));
 
@@ -1102,7 +1123,7 @@ mod tests {
 
         // Re-validating the same path must not be blocked by stale validating_ctx.
         let (epoch3, _, _) = ctrl
-            .begin_validation()
+            .begin_validation(None)
             .expect("re-validation after re-selecting same path must launch");
         assert_ne!(epoch3, epoch2);
         assert!(ctrl.is_validating());
@@ -1141,7 +1162,9 @@ mod tests {
         ctrl.safety.validated_for_current_input = false;
         ctrl.safety.last_validation = Some(summary);
 
-        let (epoch1, _, _) = ctrl.begin_validation().expect("initial validation starts");
+        let (epoch1, _, _) = ctrl
+            .begin_validation(None)
+            .expect("initial validation starts");
         ctrl.validation_indicator_visible = true;
 
         // Switching mode without immediately launching validation must still clear in-flight state.
@@ -1151,13 +1174,17 @@ mod tests {
         assert!(!ctrl.try_begin_validation_finish(epoch1));
 
         // Launching validation for Delete surfaces the pre-switch display snapshot, not safety state.
-        let (epoch2, _, _) = ctrl.begin_validation().expect("delete validation starts");
+        let (epoch2, _, _) = ctrl
+            .begin_validation(None)
+            .expect("delete validation starts");
         assert_eq!(ctrl.display_validation(), Some(summary));
         assert_eq!(ctrl.last_validation(), None);
 
         // Rapid consecutive switch back to Create preserves the first snapshot and supersedes epoch2.
         assert!(ctrl.apply_batch_mode_change(BatchMode::Create));
-        let (epoch3, _, _) = ctrl.begin_validation().expect("create validation starts");
+        let (epoch3, _, _) = ctrl
+            .begin_validation(None)
+            .expect("create validation starts");
         assert_eq!(ctrl.display_validation(), Some(summary));
         assert!(!ctrl.try_begin_validation_finish(epoch2));
         assert_eq!(ctrl.validating_epoch, Some(epoch3));

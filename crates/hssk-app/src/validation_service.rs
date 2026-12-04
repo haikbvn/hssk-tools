@@ -6,7 +6,9 @@ use hssk_jobs::operation::BatchMode;
 use hssk_modules::traits::ClinicalModule;
 use hssk_platform::errors::HsskError;
 use hssk_platform::events::Msg;
-use hssk_schema::excel::coerce::{RowResult as CoercedRow, coerce_row};
+use hssk_schema::excel::coerce::{
+    RowResult as CoercedRow, check_row_facility_mismatch, coerce_row,
+};
 use hssk_schema::excel::reader;
 use hssk_schema::mapping::{MappingConfig, validate_mapping};
 
@@ -54,6 +56,17 @@ impl ValidationService {
         input_path: &Path,
         mapping: &MappingConfig,
     ) -> Result<ValidationReport, HsskError> {
+        Self::validate_workbook_for_facility(module, input_path, mapping, None)
+    }
+
+    /// Validate `mapping` against `module.schema()`, read `input_path`, coerce every row, and
+    /// enforce the row-level facility mismatch guard when `expected_facility_id` is provided.
+    pub fn validate_workbook_for_facility(
+        module: &dyn ClinicalModule,
+        input_path: &Path,
+        mapping: &MappingConfig,
+        expected_facility_id: Option<&str>,
+    ) -> Result<ValidationReport, HsskError> {
         validate_mapping(mapping, module.schema())?;
 
         let mut header_warnings = Vec::new();
@@ -71,7 +84,11 @@ impl ValidationService {
         let mut rows = Vec::with_capacity(raw_rows.len());
 
         for raw in &raw_rows {
-            let coerced = coerce_row(raw, mapping, module.schema());
+            let mut coerced = coerce_row(raw, mapping, module.schema());
+            if let Some(mismatch_msg) = check_row_facility_mismatch(&coerced, expected_facility_id)
+            {
+                coerced.errors.push(mismatch_msg);
+            }
             if coerced.ok() {
                 valid_rows += 1;
             } else {
@@ -106,7 +123,32 @@ impl ValidationService {
         input_path: &Path,
         explicit_mapping: Option<&Path>,
     ) -> Result<ValidationReport, HsskError> {
+        Self::validate_with_profile_for_facility(
+            profile_service,
+            module,
+            mode,
+            input_path,
+            explicit_mapping,
+            None,
+        )
+    }
+
+    /// Resolve active mapping for `(module, mode, explicit_mapping)`, validate `input_path`, and
+    /// apply the facility mismatch guard in `Create` mode when `expected_facility_id` is set.
+    pub fn validate_with_profile_for_facility(
+        profile_service: &MappingProfileService,
+        module: &dyn ClinicalModule,
+        mode: BatchMode,
+        input_path: &Path,
+        explicit_mapping: Option<&Path>,
+        expected_facility_id: Option<&str>,
+    ) -> Result<ValidationReport, HsskError> {
         let mapping = profile_service.load_for_mode(module, mode, explicit_mapping)?;
-        Self::validate_workbook(module, input_path, &mapping)
+        let expected = if mode == BatchMode::Create {
+            expected_facility_id
+        } else {
+            None
+        };
+        Self::validate_workbook_for_facility(module, input_path, &mapping, expected)
     }
 }

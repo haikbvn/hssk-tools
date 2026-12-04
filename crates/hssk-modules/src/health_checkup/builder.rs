@@ -5,7 +5,8 @@ use serde_json::{Map, Number, Value, json};
 use hssk_platform::api::transport::DynTransport;
 use hssk_platform::auth::ProfileData;
 use hssk_platform::errors::HsskError;
-use hssk_schema::excel::coerce::RowResult;
+use hssk_platform::events::render_en;
+use hssk_schema::excel::coerce::{RowResult, check_row_facility_mismatch};
 use hssk_schema::mapping::MappingConfig;
 use hssk_schema::schema::payload_invalid_error;
 
@@ -1140,6 +1141,15 @@ pub async fn build(
     catalogs: &mut CatalogCache,
     transport: DynTransport<'_>,
 ) -> Result<BuiltCheckup, HsskError> {
+    if let Some(mismatch_msg) =
+        check_row_facility_mismatch(row, profile.and_then(|p| p.healthfacilities_id.as_deref()))
+    {
+        return Err(HsskError::PayloadInvalid {
+            message: render_en(&mismatch_msg),
+            msg: mismatch_msg,
+        });
+    }
+
     // 1. Weight / height / BMI (<= 0.0 -> null)
     let weight_val = effective_val(row, mapping, "weight")
         .and_then(|v| value_as_f64(&v))

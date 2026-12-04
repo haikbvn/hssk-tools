@@ -8,6 +8,7 @@ use hssk_platform::api::transport::DynTransport;
 use hssk_platform::auth::ProfileData;
 use hssk_platform::errors::HsskError;
 use hssk_platform::events::{LogEvent, MessageCode, Msg, RowStatus};
+use hssk_schema::excel::coerce::check_row_facility_mismatch;
 use hssk_schema::excel::reader::{RawRow, make_dedup_key};
 use hssk_schema::mapping::MappingConfig;
 
@@ -119,6 +120,21 @@ impl BatchOperation for MedicalHistoryCreateOp {
                 vec![Msg::new(MessageCode::RowIdBlank)],
             ));
         };
+
+        if let Some(mismatch_msg) = check_row_facility_mismatch(
+            row,
+            self.profile
+                .as_ref()
+                .and_then(|p| p.healthfacilities_id.as_deref()),
+        ) {
+            return Ok(PreparedRow::early(
+                row.row_index,
+                identifier,
+                dedup_key,
+                RowStatus::Invalid,
+                vec![mismatch_msg],
+            ));
+        }
 
         let mut logs: Vec<LogEvent> = Vec::new();
         let mut drift_logs: Vec<LogEvent> = Vec::new();

@@ -11,14 +11,16 @@ use tempfile::tempdir;
 
 use hssk_platform::errors::HsskError;
 use hssk_platform::events::{Language, MessageCode, Msg, render_en};
-use hssk_schema::excel::coerce::{RowResult, coerce_cells, coerce_row};
+use hssk_schema::excel::coerce::{
+    RowResult, check_row_facility_mismatch, coerce_cells, coerce_row, extract_row_facility_code,
+};
 use hssk_schema::excel::export_writer::{ExportFormat, ExportWriter, write_export};
 use hssk_schema::excel::failed_rows::{
     ERROR_COLUMN_HEADER, FailedRowEntry, write_failed_rows_in_dir,
 };
 use hssk_schema::excel::reader::{
-    CellValue, RawRow, STANDARD_DISPLAY_COLUMNS, check_headers, make_dedup_key,
-    normalize_header_key, read_rows, resolve_header_row,
+    CellValue, OFFICIAL_FACILITY_COLUMN_HEADER, RawRow, STANDARD_DISPLAY_COLUMNS, check_headers,
+    make_dedup_key, normalize_header_key, read_rows, resolve_header_row,
 };
 use hssk_schema::excel::template::{
     ExamObjectCatalogRow, JobCatalogRow, ProvinceCatalogRow, TemplateCatalogData, TemplateMode,
@@ -3554,4 +3556,125 @@ columns:
         Some("Z00")
     );
     assert_eq!(rows[1].cell_str("Họ và tên*"), Some("Trần Thị Bình"));
+}
+
+#[test]
+fn facility_code_extraction_and_mismatch_guard_cases() {
+    let make_row = |values: BTreeMap<String, Value>, raw: IndexMap<String, CellValue>| RowResult {
+        row_index: 5,
+        raw,
+        values,
+        errors: Vec::new(),
+        warnings: Vec::new(),
+    };
+
+    // 1. Blank cell / absent column -> None extracted, passes any account facility
+    let blank_row = make_row(
+        BTreeMap::new(),
+        IndexMap::from([(
+            OFFICIAL_FACILITY_COLUMN_HEADER.to_string(),
+            CellValue::Empty,
+        )]),
+    );
+    assert_eq!(extract_row_facility_code(&blank_row), None);
+    assert_eq!(check_row_facility_mismatch(&blank_row, Some("27084")), None);
+
+    let absent_row = make_row(BTreeMap::new(), IndexMap::new());
+    assert_eq!(extract_row_facility_code(&absent_row), None);
+    assert_eq!(
+        check_row_facility_mismatch(&absent_row, Some("27084")),
+        None
+    );
+
+    // 2. Matching string (whitespace-trimmed), integer, and `.0` float from Excel
+    let str_match = make_row(
+        BTreeMap::new(),
+        IndexMap::from([(
+            OFFICIAL_FACILITY_COLUMN_HEADER.to_string(),
+            CellValue::String(" 27084 ".to_string()),
+        )]),
+    );
+    assert_eq!(
+        extract_row_facility_code(&str_match),
+        Some("27084".to_string())
+    );
+    assert_eq!(check_row_facility_mismatch(&str_match, Some("27084")), None);
+
+    let int_match = make_row(
+        BTreeMap::new(),
+        IndexMap::from([(
+            OFFICIAL_FACILITY_COLUMN_HEADER.to_string(),
+            CellValue::Int(27084),
+        )]),
+    );
+    assert_eq!(
+        extract_row_facility_code(&int_match),
+        Some("27084".to_string())
+    );
+    assert_eq!(check_row_facility_mismatch(&int_match, Some("27084")), None);
+
+    let float_match = make_row(
+        BTreeMap::new(),
+        IndexMap::from([(
+            OFFICIAL_FACILITY_COLUMN_HEADER.to_string(),
+            CellValue::Float(27084.0),
+        )]),
+    );
+    assert_eq!(
+        extract_row_facility_code(&float_match),
+        Some("27084".to_string())
+    );
+    assert_eq!(
+        check_row_facility_mismatch(&float_match, Some("27084")),
+        None
+    );
+
+    // 3. Leading zeros preserved ("01001" matches "01001" and rejects "1001")
+    let leading_zero = make_row(
+        BTreeMap::new(),
+        IndexMap::from([(
+            OFFICIAL_FACILITY_COLUMN_HEADER.to_string(),
+            CellValue::String("01001".to_string()),
+        )]),
+    );
+    assert_eq!(
+        check_row_facility_mismatch(&leading_zero, Some("01001")),
+        None
+    );
+    let zero_mismatch = check_row_facility_mismatch(&leading_zero, Some("1001")).unwrap();
+    assert_eq!(zero_mismatch.code, MessageCode::RowFacilityMismatch);
+    assert_eq!(zero_mismatch.str_param("excel"), "01001");
+    assert_eq!(zero_mismatch.str_param("account"), "1001");
+
+    // 4. Header normalization (extra spaces in display header) + explicitly mapped healthfacilitiesId
+    let spaced_header = make_row(
+        BTreeMap::new(),
+        IndexMap::from([(
+            "Mã Cơ sở KCB  thực hiện khám*".to_string(),
+            CellValue::String("99999".to_string()),
+        )]),
+    );
+    assert_eq!(
+        extract_row_facility_code(&spaced_header),
+        Some("99999".to_string())
+    );
+    let mismatch = check_row_facility_mismatch(&spaced_header, Some("27084")).unwrap();
+    assert_eq!(mismatch.code, MessageCode::RowFacilityMismatch);
+    assert_eq!(mismatch.str_param("excel"), "99999");
+    assert_eq!(mismatch.str_param("account"), "27084");
+
+    // 5. Explicitly mapped healthfacilitiesId in row.values + None expected facility passes
+    let mapped_row = make_row(
+        BTreeMap::from([("healthfacilitiesId".to_string(), json!("88888"))]),
+        IndexMap::new(),
+    );
+    assert_eq!(
+        extract_row_facility_code(&mapped_row),
+        Some("88888".to_string())
+    );
+    assert_eq!(check_row_facility_mismatch(&mapped_row, None), None);
+    let mapped_mismatch = check_row_facility_mismatch(&mapped_row, Some("27084")).unwrap();
+    assert_eq!(mapped_mismatch.code, MessageCode::RowFacilityMismatch);
+    assert_eq!(mapped_mismatch.str_param("excel"), "88888");
+    assert_eq!(mapped_mismatch.str_param("account"), "27084");
 }

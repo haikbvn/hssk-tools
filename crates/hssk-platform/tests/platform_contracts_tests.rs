@@ -636,6 +636,15 @@ fn events_render_en_matches_33_kept_golden_messages_and_pruned_login_codes() {
         "server response from /api/v1/report/patient/search was not recognised — the site's API may have changed; dry-run and check the results before committing"
     );
 
+    assert_eq!(
+        render_en(
+            &Msg::new(MessageCode::RowFacilityMismatch)
+                .with("excel", "99999")
+                .with("account", "27084")
+        ),
+        "facility code in Excel ('99999') does not match signed-in account ('27084')"
+    );
+
     // Param helper sanity checks
     let m = Msg::new(MessageCode::LogUnmappedColumns)
         .with("cols", json!(["A", "B"]))

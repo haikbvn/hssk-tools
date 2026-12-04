@@ -451,13 +451,16 @@ impl BatchWorkspaceView {
 
         let obs_batch = cx.observe(&batch, |_, _, cx| cx.notify());
         let obs_session = cx.observe(&session, |_, _, cx| cx.notify());
-        let sub_session = cx.subscribe(&session, |_, _, ev: &SessionEvent, cx| {
+        let sub_session = cx.subscribe(&session, |this, _, ev: &SessionEvent, cx| {
             if matches!(
                 ev,
                 SessionEvent::Authenticated { .. }
                     | SessionEvent::ProfileRefreshed(_)
                     | SessionEvent::SignedOut
             ) {
+                if this.has_file(cx) && !this.is_busy(cx) {
+                    this.start_validate(cx);
+                }
                 cx.notify();
             }
         });
@@ -864,7 +867,13 @@ impl BatchWorkspaceView {
             return;
         }
         self.mapping_changed_in_config = false;
-        self.batch.update(cx, |b, cx| b.validate_current(cx));
+        let expected_facility_id = self
+            .session
+            .read(cx)
+            .profile()
+            .and_then(|p| p.healthfacilities_id.clone());
+        self.batch
+            .update(cx, |b, cx| b.validate_current(expected_facility_id, cx));
     }
 
     fn run_autofill(&mut self, cx: &mut Context<Self>) {

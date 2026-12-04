@@ -65,7 +65,9 @@ pub use hssk_modules::traits::{
 pub use hssk_schema::excel::coerce::{RowResult as CoercedRowResult, coerce_row};
 pub use hssk_schema::excel::export_writer::ExportFormat;
 pub use hssk_schema::excel::failed_rows::{ERROR_COLUMN_HEADER, FAILED_ROWS_FILENAME};
-pub use hssk_schema::excel::reader::{CellValue, RawRow, make_dedup_key, read_rows};
+pub use hssk_schema::excel::reader::{
+    CellValue, OFFICIAL_FACILITY_COLUMN_HEADER, RawRow, make_dedup_key, read_rows,
+};
 pub use hssk_schema::excel::template::{TemplateMode, TemplateOptions, make_template};
 pub use hssk_schema::mapping::{
     ColumnSpec, ColumnType, ComputedBmi, ComputedSpec, DefaultsSpec, IdentifierSpec, MappingConfig,
