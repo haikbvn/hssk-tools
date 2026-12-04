@@ -422,48 +422,74 @@ struct ParsedDateTime {
     time: Option<(u32, u32, u32)>,
 }
 
-fn parse_ymd_hms(raw: &str) -> Option<ParsedDateTime> {
+pub(crate) fn parse_date_dmy(raw: &str) -> Option<(u32, u32, u32)> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
-    let (date_part, time_part) = if let Some((d, t)) = trimmed.split_once([' ', 'T']) {
-        (d, Some(t.trim_end_matches('Z')))
-    } else {
-        (trimmed, None)
-    };
+    let date_part = trimmed
+        .split_once([' ', 'T'])
+        .map(|(d, _)| d)
+        .unwrap_or(trimmed);
 
-    let (day, month, year) = if date_part.contains('/') {
-        let mut p = date_part.split('/');
-        let a: u32 = p.next()?.parse().ok()?;
-        let b: u32 = p.next()?.parse().ok()?;
-        let c: u32 = p.next()?.parse().ok()?;
-        if a > 31 { (c, b, a) } else { (a, b, c) }
+    let sep = if date_part.contains('/') {
+        '/'
     } else if date_part.contains('-') {
-        let mut p = date_part.split('-');
-        let a: u32 = p.next()?.parse().ok()?;
-        let b: u32 = p.next()?.parse().ok()?;
-        let c: u32 = p.next()?.parse().ok()?;
-        if a > 31 { (c, b, a) } else { (a, b, c) }
+        '-'
     } else {
         return None;
     };
-
-    if !(1..=12).contains(&month) || !(1..=days_in_month(year, month)).contains(&day) {
+    let mut p = date_part.split(sep);
+    let a: u32 = p.next()?.parse().ok()?;
+    let b: u32 = p.next()?.parse().ok()?;
+    let c: u32 = p.next()?.parse().ok()?;
+    if p.next().is_some() {
         return None;
     }
+    let (day, month, year) = if a > 31 { (c, b, a) } else { (a, b, c) };
+    if year == 0 || !(1..=12).contains(&month) || !(1..=days_in_month(year, month)).contains(&day) {
+        return None;
+    }
+    Some((day, month, year))
+}
+
+fn parse_hour_hms(raw: &str) -> Option<(u32, u32, u32)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut parts = trimmed.split(':');
+    let hh: u32 = parts.next()?.parse().ok()?;
+    let mm: u32 = parts.next()?.parse().ok()?;
+    let ss: u32 = match parts.next() {
+        None => 0,
+        Some(s) => s.parse().ok()?,
+    };
+    if hh < 24 && mm < 60 && ss < 60 && parts.next().is_none() {
+        Some((hh, mm, ss))
+    } else {
+        None
+    }
+}
+
+fn format_hour_display(hh: u32, mm: u32, ss: u32) -> String {
+    if ss == 0 {
+        format!("{hh:02}:{mm:02}")
+    } else {
+        format!("{hh:02}:{mm:02}:{ss:02}")
+    }
+}
+
+fn parse_ymd_hms(raw: &str) -> Option<ParsedDateTime> {
+    let trimmed = raw.trim();
+    let (day, month, year) = parse_date_dmy(trimmed)?;
+    let time_part = trimmed
+        .split_once([' ', 'T'])
+        .map(|(_, t)| t.trim_end_matches('Z'));
 
     let time = time_part.and_then(|t| {
         let core = t.split('.').next().unwrap_or(t);
-        let mut parts = core.split(':');
-        let hh: u32 = parts.next()?.parse().ok()?;
-        let mm: u32 = parts.next()?.parse().ok()?;
-        let ss: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-        if hh < 24 && mm < 60 && ss < 60 {
-            Some((hh, mm, ss))
-        } else {
-            None
-        }
+        parse_hour_hms(core)
     });
 
     Some(ParsedDateTime {
@@ -472,22 +498,6 @@ fn parse_ymd_hms(raw: &str) -> Option<ParsedDateTime> {
         day,
         time,
     })
-}
-
-fn normalize_hour_hms(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let mut parts = trimmed.split(':');
-    let hh: u32 = parts.next()?.parse().ok()?;
-    let mm: u32 = parts.next()?.parse().ok()?;
-    let ss: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-    if hh < 24 && mm < 60 && ss < 60 && parts.next().is_none() {
-        Some(format!("{hh:02}:{mm:02}:{ss:02}"))
-    } else {
-        None
-    }
 }
 
 fn format_examination_date(
@@ -507,17 +517,16 @@ fn format_examination_date(
     };
 
     if let Some(hour_raw) = exam_hour.map(str::trim).filter(|s| !s.is_empty()) {
-        let hms = normalize_hour_hms(hour_raw).ok_or_else(|| {
+        let (hh, mm, ss) = parse_hour_hms(hour_raw).ok_or_else(|| {
             payload_invalid_error("medicalRecords.examinationHour: invalid HH:mm format")
         })?;
-        let formatted = format!("{day:02}/{month:02}/{year:04} {hms}");
-        Ok((formatted, Value::String(hour_raw.to_string())))
+        let formatted = format!("{day:02}/{month:02}/{year:04} {hh:02}:{mm:02}:{ss:02}");
+        Ok((formatted, Value::String(format_hour_display(hh, mm, ss))))
     } else if let Some((hh, mm, ss)) = inline_time
         && (hh, mm, ss) != (0, 0, 0)
     {
-        let hms = format!("{hh:02}:{mm:02}:{ss:02}");
-        let formatted = format!("{day:02}/{month:02}/{year:04} {hms}");
-        Ok((formatted, Value::String(format!("{hh:02}:{mm:02}"))))
+        let formatted = format!("{day:02}/{month:02}/{year:04} {hh:02}:{mm:02}:{ss:02}");
+        Ok((formatted, Value::String(format_hour_display(hh, mm, ss))))
     } else {
         let formatted = format!("{day:02}-{month:02}-{year:04}");
         Ok((formatted, Value::Null))
@@ -674,7 +683,12 @@ fn build_form_kham_can_lam_sang(
     let other_img_name = effective_str(row, mapping, "otherImageName");
     let other_img_val = effective_str(row, mapping, "otherImageValue");
     if other_img_name.is_some() || other_img_val.is_some() {
-        let next_order = (service_images.len() as i64) + 1;
+        let next_order = service_images
+            .iter()
+            .filter_map(|entry| entry.get("orderNumber").and_then(Value::as_i64))
+            .max()
+            .unwrap_or(0)
+            + 1;
         let index_name =
             other_img_name.unwrap_or_else(|| "Các chẩn đoán hình ảnh khác".to_string());
         service_images.push(json!({
@@ -759,6 +773,63 @@ fn detail_date_to_iso(detail: &Map<String, Value>, keys: &[&str]) -> Option<Valu
 }
 
 #[allow(clippy::too_many_arguments)]
+async fn resolve_detail_address_pair(
+    row: &RowResult,
+    mapping: &MappingConfig,
+    detail: &Map<String, Value>,
+    detail_prov_keys: &[&str],
+    detail_ward_keys: &[&str],
+    excel_prov_target: &str,
+    excel_ward_target: &str,
+    catalogs: &mut CatalogCache,
+    transport: DynTransport<'_>,
+) -> Result<(Value, Value), HsskError> {
+    let detail_prov = detail_non_null(detail, detail_prov_keys);
+    let detail_ward = detail_non_null(detail, detail_ward_keys);
+    let excel_prov = effective_str(row, mapping, excel_prov_target);
+    let excel_ward = effective_str(row, mapping, excel_ward_target);
+
+    let prov = if detail_ward.is_none()
+        && let (Some(pq), Some(_)) = (excel_prov.as_deref(), excel_ward.as_deref())
+    {
+        catalogs
+            .resolve_province(transport, pq, excel_prov_target)
+            .await?
+    } else {
+        match detail_prov {
+            Some(v) => v,
+            None => match excel_prov {
+                Some(q) => {
+                    catalogs
+                        .resolve_province(transport, &q, excel_prov_target)
+                        .await?
+                }
+                None => Value::Null,
+            },
+        }
+    };
+
+    let ward = match detail_ward {
+        Some(v) => v,
+        None => match excel_ward {
+            Some(q) if !prov.is_null() => {
+                catalogs
+                    .resolve_ward(transport, &prov, &q, excel_ward_target)
+                    .await?
+            }
+            Some(_) => {
+                return Err(payload_invalid_error(format!(
+                    "patientInfo.{excel_ward_target}: {excel_prov_target} is required to resolve ward"
+                )));
+            }
+            None => Value::Null,
+        },
+    };
+
+    Ok((prov, ward))
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn build_patient_info(
     row: &RowResult,
     mapping: &MappingConfig,
@@ -810,60 +881,30 @@ async fn build_patient_info(
         .or_else(|| effective_val(row, mapping, "citizenIdentificationPlace"))
         .unwrap_or(Value::Null);
 
-        let cur_prov = match detail_non_null(detail, &["newCurrentProvinceId"]) {
-            Some(v) => v,
-            None => match effective_str(row, mapping, "newCurrentProvinceId") {
-                Some(q) => {
-                    catalogs
-                        .resolve_province(transport, &q, "newCurrentProvinceId")
-                        .await?
-                }
-                None => Value::Null,
-            },
-        };
-        let cur_ward = match detail_non_null(detail, &["newCurrentWardId"]) {
-            Some(v) => v,
-            None => match effective_str(row, mapping, "newCurrentWardId") {
-                Some(q) if !cur_prov.is_null() => {
-                    catalogs
-                        .resolve_ward(transport, &cur_prov, &q, "newCurrentWardId")
-                        .await?
-                }
-                Some(_) => {
-                    return Err(payload_invalid_error(
-                        "patientInfo.newCurrentWardId: newCurrentProvinceId is required to resolve ward",
-                    ));
-                }
-                None => Value::Null,
-            },
-        };
-        let res_prov = match detail_non_null(detail, &["newProvinceId", "newResidentProvinceId"]) {
-            Some(v) => v,
-            None => match effective_str(row, mapping, "newResidentProvinceId") {
-                Some(q) => {
-                    catalogs
-                        .resolve_province(transport, &q, "newResidentProvinceId")
-                        .await?
-                }
-                None => Value::Null,
-            },
-        };
-        let res_ward = match detail_non_null(detail, &["newWardId", "newResidentWardId"]) {
-            Some(v) => v,
-            None => match effective_str(row, mapping, "newResidentWardId") {
-                Some(q) if !res_prov.is_null() => {
-                    catalogs
-                        .resolve_ward(transport, &res_prov, &q, "newResidentWardId")
-                        .await?
-                }
-                Some(_) => {
-                    return Err(payload_invalid_error(
-                        "patientInfo.newResidentWardId: newResidentProvinceId is required to resolve ward",
-                    ));
-                }
-                None => Value::Null,
-            },
-        };
+        let (cur_prov, cur_ward) = resolve_detail_address_pair(
+            row,
+            mapping,
+            detail,
+            &["newCurrentProvinceId"],
+            &["newCurrentWardId"],
+            "newCurrentProvinceId",
+            "newCurrentWardId",
+            catalogs,
+            transport,
+        )
+        .await?;
+        let (res_prov, res_ward) = resolve_detail_address_pair(
+            row,
+            mapping,
+            detail,
+            &["newProvinceId", "newResidentProvinceId"],
+            &["newWardId", "newResidentWardId"],
+            "newResidentProvinceId",
+            "newResidentWardId",
+            catalogs,
+            transport,
+        )
+        .await?;
         let job_id = match detail_non_null(detail, &["jobId"]) {
             Some(v) => v,
             None => match effective_str(row, mapping, "jobId") {

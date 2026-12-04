@@ -153,9 +153,10 @@ fn first_val(map: &Map<String, Value>, keys: &[&str]) -> Option<Value> {
 
 /// Normalize Vietnamese text to lowercase ASCII with collapsed whitespace (`đ`/`Đ` -> `d`).
 pub fn normalize_vi(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
+    let composed = hssk_schema::excel::reader::normalize_header_key(input);
+    let mut out = String::with_capacity(composed.len());
     let mut prev_space = true;
-    for ch in input.chars() {
+    for ch in composed.chars() {
         let mapped = match ch {
             'à' | 'á' | 'ả' | 'ã' | 'ạ' | 'ă' | 'ằ' | 'ắ' | 'ẳ' | 'ẵ' | 'ặ' | 'â' | 'ầ' | 'ấ'
             | 'ẩ' | 'ẫ' | 'ậ' | 'À' | 'Á' | 'Ả' | 'Ã' | 'Ạ' | 'Ă' | 'Ằ' | 'Ắ' | 'Ẳ' | 'Ẵ' | 'Ặ'
@@ -267,6 +268,10 @@ pub fn unwrap_detail_object(data: &Value) -> Map<String, Value> {
     Map::new()
 }
 
+fn is_deleted(map: &Map<String, Value>) -> bool {
+    map.get("isDelete").and_then(Value::as_bool) == Some(true)
+}
+
 /// GET `/api/v1/patient/patients/get-detail-new?patientId=<id>&healthFacilityId=0000`.
 pub async fn fetch_patient_detail(
     transport: DynTransport<'_>,
@@ -277,6 +282,7 @@ pub async fn fetch_patient_detail(
         ("healthFacilityId", "0000".to_string()),
     ];
     let resp = transport.get_json(PATIENT_DETAIL_PATH, &query).await?;
+    check_code_10000(&resp, "HSSK patient detail API returned error code 10000")?;
     Ok(unwrap_detail_object(&resp))
 }
 
@@ -290,6 +296,10 @@ pub async fn fetch_patient_insurance(
         ("healthFacilityId", "0000".to_string()),
     ];
     let resp = transport.get_json(PATIENT_INSURANCE_PATH, &query).await?;
+    check_code_10000(
+        &resp,
+        "HSSK patient insurance API returned error code 10000",
+    )?;
     Ok(find_patient_list(&resp, None))
 }
 
@@ -371,8 +381,10 @@ impl CatalogCache {
     ) -> Result<&[ExamTypeItem], HsskError> {
         if self.exam_types.is_none() {
             let resp = transport.get_json(TYPE_EXAM_PATH, &[]).await?;
+            check_code_10000(&resp, "HSSK exam types API returned error code 10000")?;
             let items = find_patient_list(&resp, None)
                 .into_iter()
+                .filter(|m| !is_deleted(m))
                 .filter_map(|m| {
                     let id = first_val(&m, &["typeOfExaminationId", "id", "typeId"])
                         .and_then(|v| value_as_i64(&v))?;
@@ -450,6 +462,15 @@ impl CatalogCache {
         }) {
             return Ok(found.id);
         }
+        if let Some(&(id, _, _)) =
+            crate::catalogs::BUILTIN_EXAM_TYPES
+                .iter()
+                .find(|&&(id, _, name)| {
+                    id.to_string() == text || (!norm.is_empty() && normalize_vi(name) == norm)
+                })
+        {
+            return Ok(id);
+        }
 
         Err(payload_invalid_error(
             "medicalRecords.typeOfExamination: exam type not found in catalog",
@@ -462,8 +483,10 @@ impl CatalogCache {
     ) -> Result<&[ExamObjectItem], HsskError> {
         if self.exam_objects.is_none() {
             let resp = transport.get_json(EXAM_OBJECT_PATH, &[]).await?;
+            check_code_10000(&resp, "HSSK exam objects API returned error code 10000")?;
             let items = find_patient_list(&resp, None)
                 .into_iter()
+                .filter(|m| !is_deleted(m))
                 .filter_map(|m| {
                     let object_id = first_val(&m, &["objectId", "id"])?;
                     let code_vi = first_str(&m, &["codeVi", "code"]);
@@ -542,9 +565,13 @@ impl CatalogCache {
     ) -> Result<&[HealthcheckDetailItem], HsskError> {
         if self.healthcheck_details.is_none() {
             let resp = transport.get_json(HEALTHCHECK_DETAILS_PATH, &[]).await?;
+            check_code_10000(
+                &resp,
+                "HSSK healthcheck details API returned error code 10000",
+            )?;
             let mut items: Vec<HealthcheckDetailItem> = find_patient_list(&resp, None)
                 .into_iter()
-                .filter(|m| m.get("isDelete").and_then(Value::as_bool) != Some(true))
+                .filter(|m| !is_deleted(m))
                 .filter_map(|m| {
                     let service_id = m.get("serviceId").and_then(value_as_i64)?;
                     let service_code = first_str(&m, &["serviceCode", "code", "codeVi"])?;
@@ -610,19 +637,23 @@ impl CatalogCache {
             ("getAll", "false".to_string()),
         ];
         let resp = transport.get_json(ICD10_PATH, &query).await?;
-        let found = find_patient_list(&resp, None).into_iter().find_map(|m| {
-            let code_vi = first_str(&m, &["codeVi", "code"])?;
-            if !code_vi.eq_ignore_ascii_case(trimmed) {
-                return None;
-            }
-            let icd10_id = first_val(&m, &["icd10Id", "id"])?;
-            let name_vi = first_str(&m, &["nameVi", "name"]).unwrap_or_default();
-            Some(Icd10Item {
-                icd10_id,
-                code_vi,
-                name_vi,
-            })
-        });
+        check_code_10000(&resp, "HSSK ICD-10 API returned error code 10000")?;
+        let found = find_patient_list(&resp, None)
+            .into_iter()
+            .filter(|m| !is_deleted(m))
+            .find_map(|m| {
+                let code_vi = first_str(&m, &["codeVi", "code"])?;
+                if !code_vi.eq_ignore_ascii_case(trimmed) {
+                    return None;
+                }
+                let icd10_id = first_val(&m, &["icd10Id", "id"])?;
+                let name_vi = first_str(&m, &["nameVi", "name"]).unwrap_or_default();
+                Some(Icd10Item {
+                    icd10_id,
+                    code_vi,
+                    name_vi,
+                })
+            });
 
         self.icd10.insert(key, found.clone());
         found.ok_or_else(|| payload_invalid_error("diseases: ICD-10 code not found in catalog"))
@@ -635,8 +666,10 @@ impl CatalogCache {
         if self.provinces.is_none() {
             let query = [("page", "1".to_string()), ("size", "500".to_string())];
             let resp = transport.get_json(PROVINCES_NEW_PATH, &query).await?;
+            check_code_10000(&resp, "HSSK provinces API returned error code 10000")?;
             let items = find_patient_list(&resp, None)
                 .into_iter()
+                .filter(|m| !is_deleted(m))
                 .filter_map(|m| {
                     let id = first_val(&m, &["provinceId", "id", "newProvinceId"])?;
                     let code = first_str(&m, &["code", "provinceCode", "codeVi"]);
@@ -674,8 +707,10 @@ impl CatalogCache {
                 ("provinceId", pid_str.clone()),
             ];
             let resp = transport.get_json(WARDS_NEW_PATH, &query).await?;
+            check_code_10000(&resp, "HSSK wards API returned error code 10000")?;
             let items = find_patient_list(&resp, None)
                 .into_iter()
+                .filter(|m| !is_deleted(m))
                 .filter_map(|m| {
                     let id = first_val(&m, &["wardId", "id", "newWardId"])?;
                     let code = first_str(&m, &["code", "wardCode", "codeVi"]);
@@ -707,8 +742,10 @@ impl CatalogCache {
         if self.jobs.is_none() {
             let query = [("page", "1".to_string()), ("size", "500".to_string())];
             let resp = transport.get_json(JOBS_PATH, &query).await?;
+            check_code_10000(&resp, "HSSK jobs API returned error code 10000")?;
             let items = find_patient_list(&resp, None)
                 .into_iter()
+                .filter(|m| !is_deleted(m))
                 .filter_map(|m| {
                     let id = first_val(&m, &["jobId", "id"])?;
                     let code = first_str(&m, &["code", "jobCode", "codeVi"]);

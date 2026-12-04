@@ -9,11 +9,37 @@ use hssk_platform::auth::ProfileData;
 use hssk_platform::errors::HsskError;
 use hssk_platform::events::{LogEvent, MessageCode, Msg, RowStatus};
 use hssk_schema::excel::coerce::check_row_facility_mismatch;
-use hssk_schema::excel::reader::{RawRow, make_dedup_key};
+use hssk_schema::excel::reader::{CellValue, RawRow, make_dedup_key};
 use hssk_schema::mapping::MappingConfig;
 
 use crate::health_checkup::api::{self, CatalogCache};
 use crate::health_checkup::builder;
+
+fn examination_date_column(mapping: &MappingConfig) -> Option<&str> {
+    mapping
+        .columns
+        .iter()
+        .find_map(|(col, spec)| (spec.target == "examinationDate").then_some(col.as_str()))
+}
+
+fn normalize_exam_date_str(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some((day, month, year)) = builder::parse_date_dmy(trimmed) {
+        return Some(format!("{day:02}/{month:02}/{year:04}"));
+    }
+    Some(trimmed.to_string())
+}
+
+fn normalize_exam_date_cell(cell: &CellValue) -> Option<String> {
+    match cell {
+        CellValue::Empty => None,
+        CellValue::DateTime(dt) => Some(dt.format("%d/%m/%Y").to_string()),
+        other => normalize_exam_date_str(&other.to_raw_string()),
+    }
+}
 
 fn raw_cell_trimmed(row: &CoercedRow, col: &str) -> Option<String> {
     row.raw
@@ -24,13 +50,10 @@ fn raw_cell_trimmed(row: &CoercedRow, col: &str) -> Option<String> {
 
 fn dedup_key_from_coerced(mapping: &MappingConfig, row: &CoercedRow) -> String {
     let id = raw_cell_trimmed(row, &mapping.identifier.column).or_else(|| row.identifier());
-    let date_col = mapping
-        .columns
-        .iter()
-        .find_map(|(col, spec)| (spec.target == "examinationDate").then_some(col.as_str()));
+    let date_col = examination_date_column(mapping);
     let dt = date_col
-        .and_then(|c| raw_cell_trimmed(row, c))
-        .or_else(|| row.exam_date());
+        .and_then(|col| row.raw.get(col).and_then(normalize_exam_date_cell))
+        .or_else(|| row.exam_date().as_deref().and_then(normalize_exam_date_str));
     make_dedup_key(id.as_deref(), dt.as_deref())
 }
 
@@ -77,7 +100,14 @@ impl BatchOperation for HealthCheckupCreateOp {
     }
 
     fn dedup_key(&self, row: &RawRow) -> String {
-        row.dedup_key(&self.mapping)
+        let id = row.cell_str(&self.mapping.identifier.column);
+        let dt = examination_date_column(&self.mapping).and_then(|col| {
+            row.raw
+                .get(col)
+                .and_then(normalize_exam_date_cell)
+                .or_else(|| row.cell_str(col).and_then(normalize_exam_date_str))
+        });
+        make_dedup_key(id, dt.as_deref())
     }
 
     async fn prepare_row(
@@ -372,7 +402,14 @@ impl BatchOperation for HealthCheckupDeleteOp {
     }
 
     fn dedup_key(&self, row: &RawRow) -> String {
-        row.dedup_key(&self.mapping)
+        let id = row.cell_str(&self.mapping.identifier.column);
+        let dt = examination_date_column(&self.mapping).and_then(|col| {
+            row.raw
+                .get(col)
+                .and_then(normalize_exam_date_cell)
+                .or_else(|| row.cell_str(col).and_then(normalize_exam_date_str))
+        });
+        make_dedup_key(id, dt.as_deref())
     }
 
     async fn prepare_row(
