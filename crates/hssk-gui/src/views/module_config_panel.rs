@@ -1104,9 +1104,12 @@ impl ModuleConfigPanel {
                                                             {
                                                                 *enabled = *val;
                                                                 if *val {
-                                                                    state_for_toggle
-                                                                        .read(cx)
-                                                                        .focus(window, cx);
+                                                                    state_for_toggle.update(
+                                                                        cx,
+                                                                        |st, cx| {
+                                                                            st.focus(window, cx);
+                                                                        },
+                                                                    );
                                                                 }
                                                                 this.feedback = None;
                                                                 cx.notify();

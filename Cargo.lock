@@ -3495,6 +3495,7 @@ dependencies = [
  "gpui-kit",
  "hssk-app",
  "hssk-platform",
+ "jiff",
  "open",
  "rfd",
  "serde_json",
