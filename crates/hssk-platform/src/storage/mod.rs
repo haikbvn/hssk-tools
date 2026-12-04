@@ -113,6 +113,11 @@ pub trait StateStore: Send + Sync {
         module_id: &str,
         dedup_key: &str,
     ) -> Result<Option<String>, StorageError>;
+    fn lookup_unique_record_id_by_prefix(
+        &self,
+        module_id: &str,
+        dedup_key_prefix: &str,
+    ) -> Result<Option<String>, StorageError>;
     fn reset_module(&self, module_id: &str) -> Result<(), StorageError>;
 
     // -- History ops --

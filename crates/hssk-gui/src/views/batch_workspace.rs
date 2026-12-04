@@ -242,6 +242,7 @@ pub struct BatchWorkspaceView {
     limit_input: Entity<InputState>,
     mapping_default_facility: Option<String>,
     mapping_changed_in_config: bool,
+    session_changed_in_config: bool,
     notice: Option<(ErrorBannerKind, String)>,
     autofill_summary: Option<AutofillSummary>,
     advanced_open: bool,
@@ -458,7 +459,9 @@ impl BatchWorkspaceView {
                     | SessionEvent::ProfileRefreshed(_)
                     | SessionEvent::SignedOut
             ) {
-                if this.has_file(cx) && !this.is_busy(cx) {
+                if this.active_tab == WorkspaceTab::Config {
+                    this.session_changed_in_config = true;
+                } else if this.has_file(cx) && !this.is_busy(cx) {
                     this.start_validate(cx);
                 }
                 cx.notify();
@@ -484,6 +487,7 @@ impl BatchWorkspaceView {
             limit_input,
             mapping_default_facility,
             mapping_changed_in_config: false,
+            session_changed_in_config: false,
             notice: None,
             autofill_summary: None,
             advanced_open: false,
@@ -849,7 +853,8 @@ impl BatchWorkspaceView {
             return;
         }
         let mode_changed = self.batch.read(cx).batch_mode() != target;
-        let should_validate = mode_changed || self.mapping_changed_in_config;
+        let should_validate =
+            mode_changed || self.mapping_changed_in_config || self.session_changed_in_config;
         self.active_tab = WorkspaceTab::Mode(target);
         if mode_changed {
             self.batch.update(cx, |b, cx| b.set_batch_mode(target, cx));
@@ -867,6 +872,7 @@ impl BatchWorkspaceView {
             return;
         }
         self.mapping_changed_in_config = false;
+        self.session_changed_in_config = false;
         let expected_facility_id = self
             .session
             .read(cx)

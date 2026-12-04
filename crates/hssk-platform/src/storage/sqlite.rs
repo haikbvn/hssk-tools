@@ -238,6 +238,38 @@ impl StateStore for SqliteStore {
         Ok(rid)
     }
 
+    fn lookup_unique_record_id_by_prefix(
+        &self,
+        module_id: &str,
+        dedup_key_prefix: &str,
+    ) -> Result<Option<String>, StorageError> {
+        let escaped = dedup_key_prefix
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        let pattern = format!("{escaped}%");
+
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT record_id FROM ledger_entries
+             WHERE module_id = ?1
+               AND state = 'done'
+               AND record_id IS NOT NULL AND record_id != ''
+               AND dedup_key LIKE ?2 ESCAPE '\\'
+             LIMIT 2",
+        )?;
+        let rows = stmt.query_map(params![module_id, pattern], |row| row.get::<_, String>(0))?;
+        let mut matches = Vec::with_capacity(2);
+        for item in rows {
+            matches.push(item?);
+        }
+        if matches.len() == 1 {
+            Ok(matches.into_iter().next())
+        } else {
+            Ok(None)
+        }
+    }
+
     fn reset_module(&self, module_id: &str) -> Result<(), StorageError> {
         let conn = self.lock_conn()?;
         conn.execute(

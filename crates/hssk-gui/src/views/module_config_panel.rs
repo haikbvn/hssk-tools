@@ -21,10 +21,12 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, relative, rems,
 };
 use hssk_app::{
-    BatchMode, ClinicalModule, ExamTypeOption, MappingConfig, parse_mapping_for_schema,
+    BatchMode, ClinicalModule, ExamTypeOption, MappingConfig, MappingProfileService,
+    parse_mapping_for_schema,
 };
-use hssk_platform::auth::load_profile;
-use hssk_platform::errors::HsskError;
+use hssk_platform::auth::{ProfileData, load_profile};
+use hssk_platform::config::write_atomic;
+use hssk_platform::errors::{HsskError, MappingResolveError};
 use hssk_platform::events::Language;
 use serde_json::{Map, Number, Value};
 
@@ -32,7 +34,7 @@ use crate::app::async_bridge::spawn_tokio_once_in;
 use crate::app::root::{AppServices, NavTarget};
 use crate::app::theme::{recessed_bg, strong_border, surface_tint};
 use crate::components::{BannerAction, ErrorBanner, ErrorBannerKind};
-use crate::controllers::SessionController;
+use crate::controllers::{SessionController, SessionEvent};
 use crate::i18n::{TextKey, format_mapping_error, record_field_label, tr};
 
 /// Pending switch/navigation target held while prompting to discard unsaved config edits.
@@ -148,6 +150,56 @@ pub fn build_exam_type_select_items(
         });
     }
     items
+}
+
+/// Resolve a saved `typeOfExamination` value (numeric id or non-numeric name/code string)
+/// against `options` before falling back to `i64` parsing.
+pub fn resolve_exam_type_code(val: &Value, options: &[ExamTypeOption]) -> Option<i64> {
+    match val {
+        Value::Number(n) => n
+            .as_i64()
+            .or_else(|| n.as_u64().and_then(|u| i64::try_from(u).ok())),
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let needle = trimmed.to_lowercase();
+            if let Some(opt) = options.iter().find(|opt| {
+                opt.name.trim().to_lowercase() == needle
+                    || opt
+                        .code
+                        .as_deref()
+                        .is_some_and(|c| c.trim().to_lowercase() == needle)
+                    || opt.id.to_string() == trimmed
+            }) {
+                return Some(opt.id);
+            }
+            trimmed.parse::<i64>().ok()
+        }
+        _ => None,
+    }
+}
+
+/// Save `defaults.medicalRecordInfo`, rewriting `<module_config_dir>/mapping.yaml` from
+/// `module.default_mapping_yaml()` first when `restored_from_defaults` is `true` so saving
+/// after restoring defaults over a corrupt file on disk recovers cleanly.
+pub fn save_restored_record_defaults(
+    mapping_service: &MappingProfileService,
+    module: &dyn ClinicalModule,
+    record_info: &Map<String, Value>,
+    restored_from_defaults: bool,
+) -> Result<std::path::PathBuf, MappingResolveError> {
+    if restored_from_defaults {
+        let path = mapping_service.active_mapping_path(module.id())?;
+        write_atomic(&path, module.default_mapping_yaml().as_bytes(), false).map_err(|err| {
+            MappingResolveError::Io {
+                module_id: module.id().to_string(),
+                detail: format!("{}: {err}", path.display()),
+            }
+        })?;
+    }
+    mapping_service.save_record_defaults(module, record_info)
 }
 
 /// Parse `"HH:mm"` or `"HH:mm:ss"` into a valid [`jiff::civil::Time`] with seconds truncated to `0`.
@@ -309,7 +361,9 @@ pub struct ModuleConfigPanel {
 
     tracker: RecordDirtyTracker,
     discard_guard: ConfigDiscardGuard,
+    restored_from_defaults: bool,
     feedback: Option<FeedbackBanner>,
+    _session_sub: Subscription,
     _record_subs: Vec<Subscription>,
 }
 
@@ -329,6 +383,18 @@ impl ModuleConfigPanel {
             .get(module_id)
             .unwrap_or_else(|| services.registry.default_module());
         let exam_type_options = services.batch_service.load_cached_exam_types();
+        let session_sub = cx.subscribe(&session, |this, _, ev: &SessionEvent, cx| {
+            if matches!(
+                ev,
+                SessionEvent::Authenticated { .. }
+                    | SessionEvent::ProfileRefreshed(_)
+                    | SessionEvent::SignedOut
+            ) {
+                let profile = this.session.read(cx).profile().cloned();
+                this.refresh_facility_label_from(profile.as_ref());
+                cx.notify();
+            }
+        });
 
         let mut panel = Self {
             services,
@@ -344,7 +410,9 @@ impl ModuleConfigPanel {
             yaml_expanded: false,
             tracker: RecordDirtyTracker::default(),
             discard_guard: ConfigDiscardGuard::default(),
+            restored_from_defaults: false,
             feedback: None,
+            _session_sub: session_sub,
             _record_subs: Vec::new(),
         };
         panel.load_record_tab_from_disk(true, window, cx);
@@ -452,9 +520,19 @@ impl ModuleConfigPanel {
     }
 
     fn refresh_facility_label(&mut self) {
-        let profile = load_profile(&self.services.settings);
+        self.refresh_facility_label_from(None);
+    }
+
+    fn refresh_facility_label_from(&mut self, session_profile: Option<&ProfileData>) {
+        let disk_profile;
+        let profile = match session_profile {
+            Some(p) => Some(p),
+            None => {
+                disk_profile = load_profile(&self.services.settings);
+                disk_profile.as_ref()
+            }
+        };
         self.facility_label = profile
-            .as_ref()
             .map(|p| p.identity_label())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| tr(self.lang, TextKey::PhNotLoggedIn).to_string());
@@ -522,6 +600,7 @@ impl ModuleConfigPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.restored_from_defaults = false;
         let loaded = self
             .services
             .mapping_service
@@ -541,6 +620,7 @@ impl ModuleConfigPanel {
             "<default>",
         )
         .map_err(|e: HsskError| e.to_string());
+        self.restored_from_defaults = parsed.is_ok();
         self.populate_record_widgets(parsed, false, window, cx);
         cx.notify();
     }
@@ -583,13 +663,7 @@ impl ModuleConfigPanel {
                 continue;
             }
             let control = if key == "typeOfExamination" {
-                let current_code = match val {
-                    Value::Number(n) => n
-                        .as_i64()
-                        .or_else(|| n.as_u64().and_then(|u| i64::try_from(u).ok())),
-                    Value::String(s) => s.trim().parse::<i64>().ok(),
-                    _ => None,
-                };
+                let current_code = resolve_exam_type_code(val, &self.exam_type_options);
                 let items = build_exam_type_select_items(&self.exam_type_options, current_code);
                 let selected_index = current_code.and_then(|code| {
                     items
@@ -776,12 +850,14 @@ impl ModuleConfigPanel {
                 raw_map.insert(key.clone(), json_val);
             }
             let coerced = coerce_record_values(&raw_map, &mapping.defaults.medical_record_info);
-            match self
-                .services
-                .mapping_service
-                .save_record_defaults(self.module.as_ref(), &coerced)
-            {
+            match save_restored_record_defaults(
+                &self.services.mapping_service,
+                self.module.as_ref(),
+                &coerced,
+                self.restored_from_defaults,
+            ) {
                 Ok(_path) => {
+                    self.restored_from_defaults = false;
                     if let Ok(resolved) = self
                         .services
                         .mapping_service
@@ -1602,5 +1678,94 @@ mod tests {
         assert!(should_show_yaml_section(true, false));
         assert!(should_show_yaml_section(false, true));
         assert!(should_show_yaml_section(true, true));
+    }
+
+    #[test]
+    fn resolve_exam_type_code_resolves_names_codes_ids_and_numeric_strings() {
+        let options = vec![
+            ExamTypeOption {
+                id: 100,
+                group_type: Some(3),
+                code: Some("KSK".to_string()),
+                name: "Khám sức khỏe".to_string(),
+            },
+            ExamTypeOption {
+                id: 15,
+                group_type: Some(3),
+                code: Some("KSK_DK".to_string()),
+                name: "Khám sức khỏe định kỳ".to_string(),
+            },
+        ];
+
+        assert_eq!(
+            resolve_exam_type_code(&json!("Khám sức khỏe"), &options),
+            Some(100)
+        );
+        assert_eq!(
+            resolve_exam_type_code(&json!("  khám sức khỏe định kỳ "), &options),
+            Some(15)
+        );
+        assert_eq!(resolve_exam_type_code(&json!(" ksk "), &options), Some(100));
+        assert_eq!(resolve_exam_type_code(&json!("15"), &options), Some(15));
+        assert_eq!(resolve_exam_type_code(&json!("999"), &options), Some(999));
+        assert_eq!(resolve_exam_type_code(&json!(100), &options), Some(100));
+        assert_eq!(resolve_exam_type_code(&json!(""), &options), None);
+        assert_eq!(resolve_exam_type_code(&json!("unknown"), &options), None);
+        assert_eq!(resolve_exam_type_code(&Value::Null, &options), None);
+    }
+
+    #[test]
+    fn save_restored_record_defaults_recovers_from_corrupt_mapping_file() {
+        use hssk_app::HealthCheckupModule;
+        use hssk_platform::config::Settings;
+        use tempfile::tempdir;
+
+        let dir = tempdir().unwrap();
+        let settings = Settings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+        let mapping_svc = MappingProfileService::new(settings).with_workspace_config_dir(None);
+        let module = HealthCheckupModule;
+
+        let active_path = mapping_svc.active_mapping_path(module.id()).unwrap();
+        std::fs::create_dir_all(active_path.parent().unwrap()).unwrap();
+        std::fs::write(&active_path, ":::corrupt [yaml: content").unwrap();
+
+        assert!(mapping_svc.resolve_base_mapping(&module, None).is_err());
+
+        let mut rec_info = Map::new();
+        rec_info.insert("typeOfExamination".to_string(), json!(15));
+        rec_info.insert(
+            "reasonsMedicalexamination".to_string(),
+            json!("Khám định kỳ"),
+        );
+
+        // Saving without restored_from_defaults still fails on the corrupt file
+        assert!(
+            mapping_svc
+                .save_record_defaults(&module, &rec_info)
+                .is_err()
+        );
+
+        // Saving with restored_from_defaults rewrites defaults and applies edits cleanly
+        let saved_path =
+            save_restored_record_defaults(&mapping_svc, &module, &rec_info, true).unwrap();
+        assert_eq!(saved_path, active_path);
+
+        let resolved = mapping_svc.resolve_base_mapping(&module, None).unwrap();
+        assert_eq!(
+            resolved
+                .config
+                .defaults
+                .medical_record_info
+                .get("typeOfExamination"),
+            Some(&json!(15))
+        );
+        assert_eq!(
+            resolved
+                .config
+                .defaults
+                .medical_record_info
+                .get("reasonsMedicalexamination"),
+            Some(&json!("Khám định kỳ"))
+        );
     }
 }

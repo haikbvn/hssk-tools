@@ -29,7 +29,9 @@ use hssk_platform::auth::ProfileData;
 use hssk_platform::errors::HsskError;
 use hssk_platform::storage::StateStore;
 use hssk_schema::excel::coerce::coerce_row;
-use hssk_schema::excel::reader::{self, RawRow, is_template_hint_row, resolve_header_row};
+use hssk_schema::excel::reader::{
+    self, RawRow, is_template_hint_row, normalize_header_key, resolve_header_row,
+};
 use hssk_schema::excel::style;
 use hssk_schema::mapping::{ColumnSpec, MappingConfig, filter_update_mapping};
 use hssk_schema::schema::TemplateSection;
@@ -336,6 +338,11 @@ impl AutofillService {
             raw_rows.retain(|row| row.row_index != hint_row_1based);
         }
 
+        let date_col = slim_mapping
+            .columns
+            .iter()
+            .find_map(|(col, spec)| (spec.target == "examinationDate").then(|| col.clone()));
+
         let mut matched_offline = 0usize;
         let mut already_filled = 0usize;
         let mut fills_by_row: HashMap<usize, String> = HashMap::new();
@@ -350,11 +357,32 @@ impl AutofillService {
             let raw_key = row.dedup_key(&slim_mapping);
             let mut found = self.store.lookup_record_id(module.id(), &raw_key)?;
 
+            let mut coerced_key_opt = None;
             if found.is_none() {
                 let coerced = coerce_row(row, &slim_mapping, module.schema());
                 let coerced_key = coerced.dedup_key();
                 if coerced_key != raw_key {
                     found = self.store.lookup_record_id(module.id(), &coerced_key)?;
+                    coerced_key_opt = Some(coerced_key);
+                }
+            }
+
+            let has_non_blank_date = date_col
+                .as_deref()
+                .is_some_and(|col| row.cell_str(col).is_some());
+            if found.is_none()
+                && !has_non_blank_date
+                && row.cell_str(&slim_mapping.identifier.column).is_some()
+            {
+                found = self
+                    .store
+                    .lookup_unique_record_id_by_prefix(module.id(), &raw_key)?;
+                if found.is_none()
+                    && let Some(ref coerced_key) = coerced_key_opt
+                {
+                    found = self
+                        .store
+                        .lookup_unique_record_id_by_prefix(module.id(), coerced_key)?;
                 }
             }
 
@@ -451,6 +479,9 @@ fn normalize_exam_date_str(raw: &str) -> Option<String> {
         return Some(d.format("%Y-%m-%d").to_string());
     }
     if let Ok(d) = NaiveDate::parse_from_str(date_token, "%d/%m/%Y") {
+        return Some(d.format("%Y-%m-%d").to_string());
+    }
+    if let Ok(d) = NaiveDate::parse_from_str(date_token, "%d-%m-%Y") {
         return Some(d.format("%Y-%m-%d").to_string());
     }
 
@@ -598,9 +629,10 @@ fn inspect_target_sheet(
     };
 
     let raw_headers: Vec<String> = row_cells.iter().map(clean_header_cell).collect();
+    let norm_record_id_col = normalize_header_key(record_id_col);
     let col_pos = raw_headers
         .iter()
-        .position(|h| h == record_id_col)
+        .position(|h| normalize_header_key(h) == norm_record_id_col)
         .ok_or_else(|| {
             HsskError::Config(format!(
                 "Required column '{record_id_col}' not found in header row of {}",
@@ -623,12 +655,17 @@ fn inspect_target_sheet(
     };
     let has_hint_row = hint_cells.is_some();
 
+    let norm_id_col = normalize_header_key(&mapping.identifier.column);
     let required_cols = raw_headers
         .iter()
         .enumerate()
         .map(|(idx, h)| {
-            let mapped_req = *h == mapping.identifier.column
-                || mapping.columns.get(h).is_some_and(|spec| spec.required);
+            let norm_h = normalize_header_key(h);
+            let mapped_req = norm_h == norm_id_col
+                || mapping
+                    .columns
+                    .iter()
+                    .any(|(col, spec)| spec.required && normalize_header_key(col) == norm_h);
             let hint_req = hint_cells
                 .and_then(|cells| cells.get(idx))
                 .map(clean_header_cell)
@@ -661,11 +698,11 @@ fn build_autofill_read_mapping(
     if let Some(spec) = mapping.columns.get(id_col) {
         kept.insert(id_col.clone(), spec.clone());
     }
-    if let Some((date_col, date_spec)) = mapping
-        .columns
-        .iter()
-        .find(|(col, spec)| spec.target == "examinationDate" && headers.iter().any(|h| h == *col))
-    {
+    if let Some((date_col, date_spec)) = mapping.columns.iter().find(|(col, spec)| {
+        let norm_col = normalize_header_key(col);
+        spec.target == "examinationDate"
+            && headers.iter().any(|h| normalize_header_key(h) == norm_col)
+    }) {
         kept.insert(date_col.clone(), date_spec.clone());
     }
     if let Some(rid_spec) = mapping.columns.get(record_id_col) {
