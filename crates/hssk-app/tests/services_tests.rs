@@ -13,11 +13,10 @@ use hssk_app::{
     CATALOG_KEY_EXAM_TYPES, Callbacks, CatalogSyncStatus, ClinicalModule, DEFAULT_MODULE_ID,
     ExecutionMode, ExportPresetService, FacilityReadiness, FacilitySource, HealthCheckupModule,
     HistoryService, MEDICAL_RECORDS_GET_ALL_PATH, MappingConfig, MappingProfileService,
-    MappingSource, MedicalHistoryModule, ModuleCapabilities, ModuleRegistry, NavGroup,
-    OFFICIAL_FACILITY_COLUMN_HEADER, RecordSchema, SessionService, SigninOutcome,
-    TemplateCatalogOptions, TemplateMode, TemplateOptions, ValidationService,
-    check_facility_readiness, default_autofilled_output_path, make_template, read_rows,
-    resolve_facility_id,
+    MappingSource, ModuleCapabilities, ModuleRegistry, NavGroup, OFFICIAL_FACILITY_COLUMN_HEADER,
+    RecordSchema, SessionService, SigninOutcome, TemplateCatalogOptions, TemplateMode,
+    TemplateOptions, ValidationService, check_facility_readiness, default_autofilled_output_path,
+    make_template, read_rows, resolve_facility_id,
 };
 use hssk_modules::catalogs::{
     CATALOG_KEY_EXAM_OBJECTS, CATALOG_KEY_JOBS, CATALOG_KEY_PROVINCES_NEW, CATALOG_KEY_WARDS_NEW,
@@ -25,7 +24,7 @@ use hssk_modules::catalogs::{
 use hssk_modules::health_checkup::api::{
     EXAM_OBJECT_PATH, JOBS_PATH, PROVINCES_NEW_PATH, TYPE_EXAM_PATH,
 };
-use hssk_modules::medical_history::api::SEARCH_PATH;
+use hssk_modules::patient::SEARCH_PATH;
 use hssk_platform::api::client::ApiClient;
 use hssk_platform::auth::{Credentials, InMemorySecretStore, OtpCode, ProfileData, ProfileOutcome};
 use hssk_platform::config::Settings;
@@ -38,9 +37,10 @@ fn write_autofill_xlsx(path: &Path, rows: &[(&str, &str, Option<i64>, Option<&st
     let mut wb = rust_xlsxwriter::Workbook::new();
     let ws = wb.add_worksheet();
     ws.set_name("Dữ liệu").unwrap();
-    ws.write_string(0, 0, "Mã định danh").unwrap();
-    ws.write_string(0, 1, "Ngày khám").unwrap();
-    ws.write_string(0, 2, "Mạch").unwrap();
+    ws.write_string(0, 0, "Số CCCD/Mã định danh công dân*")
+        .unwrap();
+    ws.write_string(0, 1, "Ngày khám*").unwrap();
+    ws.write_string(0, 2, "Mạch (lần/phút)").unwrap();
     ws.write_string(0, 3, "Mã hồ sơ").unwrap();
 
     for (idx, (id, date, pulse, rid)) in rows.iter().enumerate() {
@@ -67,87 +67,80 @@ fn write_autofill_xlsx(path: &Path, rows: &[(&str, &str, Option<i64>, Option<&st
 }
 
 fn write_validation_xlsx(path: &Path) {
+    let module = HealthCheckupModule;
+    let mapping = MappingProfileService::new(Settings::default())
+        .with_workspace_config_dir(None)
+        .load_for_mode(&module, BatchMode::Create, None)
+        .unwrap();
+
+    let mut headers: Vec<String> = mapping.columns.keys().cloned().collect();
+    headers.push("ExtraIgnoredColumn".to_string());
+
     let mut wb = rust_xlsxwriter::Workbook::new();
     let ws = wb.add_worksheet();
-    let headers = [
-        "Mã định danh",
-        "Ngày khám",
-        "Giờ kết thúc",
-        "Mã hình thức khám",
-        "Mã đối tượng khám",
-        "Lý do khám",
-        "Bệnh sử",
-        "Da niêm mạc",
-        "Toàn thân khác",
-        "Tim mạch",
-        "Hô hấp",
-        "Tiêu hoá",
-        "Thận, tiết niệu",
-        "Tâm thần - Thần kinh",
-        "Cơ xương khớp",
-        "Nội tiết",
-        "Bệnh máu",
-        "Ngoại khoa",
-        "Sản phụ khoa",
-        "Tai mũi họng",
-        "Răng hàm mặt",
-        "Mắt",
-        "Da liễu",
-        "Dinh dưỡng",
-        "Vận động",
-        "Đánh giá phát triển thể chất",
-        "Cơ quan khác",
-        "Chẩn đoán",
-        "Bệnh kèm theo",
-        "Bệnh theo dõi",
-        "Tư vấn điều trị",
-        "Mã kết quả khám",
-        "Mã tình trạng ra viện",
-        "Bác sĩ",
-        "Mạch",
-        "Nhiệt độ",
-        "HA tối đa",
-        "HA tối thiểu",
-        "Nhịp thở",
-        "Cân nặng",
-        "Chiều cao",
-        "BMI",
-        "Vòng bụng",
-        "Vòng ngực",
-        "Mắt trái (kính)",
-        "Mắt trái (không kính)",
-        "Mắt phải (kính)",
-        "Mắt phải (không kính)",
-        "ExtraIgnoredColumn",
-    ];
     for (c, h) in headers.iter().enumerate() {
-        ws.write_string(0, c as u16, *h).unwrap();
+        ws.write_string(0, c as u16, h).unwrap();
     }
 
-    // Row 2: valid, pulse=250 (triggers range warning)
-    ws.write_string(1, 0, "2700020596A").unwrap();
-    ws.write_string(1, 1, "17/06/2026").unwrap();
-    ws.write_string(1, 2, "17/06/2026").unwrap();
-    ws.write_number(1, 3, 100.0).unwrap();
-    ws.write_number(1, 4, 93.0).unwrap();
-    ws.write_string(1, 27, "0000 - Bình thường").unwrap();
-    ws.write_number(1, 31, 3.0).unwrap();
-    ws.write_number(1, 32, 1.0).unwrap();
-    ws.write_string(1, 33, "Nguyễn Thị Hoa").unwrap();
-    ws.write_number(1, 34, 250.0).unwrap();
-    ws.write_number(1, 39, 55.0).unwrap();
-    ws.write_number(1, 40, 165.0).unwrap();
-    ws.write_string(1, 48, "ignored").unwrap();
+    let write_row = |ws: &mut rust_xlsxwriter::Worksheet, r: u32, is_valid: bool| {
+        for (c, h) in headers.iter().enumerate() {
+            let col = c as u16;
+            match h.as_str() {
+                "Họ và tên*" => {
+                    ws.write_string(
+                        r,
+                        col,
+                        if is_valid {
+                            "Nguyễn Văn An"
+                        } else {
+                            "Trần Thị Bình"
+                        },
+                    )
+                    .unwrap();
+                }
+                "Số CCCD/Mã định danh công dân*" => {
+                    if is_valid {
+                        ws.write_string(r, col, "079099000123").unwrap();
+                    }
+                }
+                "Ngày khám*" => {
+                    ws.write_string(r, col, if is_valid { "17/06/2026" } else { "18/06/2026" })
+                        .unwrap();
+                }
+                "Mạch (lần/phút)" if is_valid => {
+                    ws.write_number(r, col, 250.0).unwrap();
+                }
+                "Cân nặng (kg)*" if is_valid => {
+                    ws.write_number(r, col, 55.0).unwrap();
+                }
+                "Chiều cao (cm)*" if is_valid => {
+                    ws.write_number(r, col, 165.0).unwrap();
+                }
+                "Phân loại sức khỏe*" => {
+                    ws.write_string(r, col, "1").unwrap();
+                }
+                "Mã bệnh theo ICD-10* (Ghi theo mã ICD-10)" => {
+                    ws.write_string(r, col, "Z00.0").unwrap();
+                }
+                "Ngày kết luận*" => {
+                    ws.write_string(r, col, if is_valid { "17/06/2026" } else { "18/06/2026" })
+                        .unwrap();
+                }
+                "Bác sĩ kết luận*" => {
+                    ws.write_string(r, col, "BS. Nguyễn Thị Hoa").unwrap();
+                }
+                "ExtraIgnoredColumn" if is_valid => {
+                    ws.write_string(r, col, "ignored").unwrap();
+                }
+                _ => {}
+            }
+        }
+    };
 
-    // Row 3: invalid (missing required Mã định danh)
-    ws.write_string(2, 1, "18/06/2026").unwrap();
-    ws.write_string(2, 2, "18/06/2026").unwrap();
-    ws.write_number(2, 3, 100.0).unwrap();
-    ws.write_number(2, 4, 93.0).unwrap();
-    ws.write_string(2, 27, "0000 - Bình thường").unwrap();
-    ws.write_number(2, 31, 3.0).unwrap();
-    ws.write_number(2, 32, 1.0).unwrap();
-    ws.write_string(2, 33, "Nguyễn Thị Hoa").unwrap();
+    // Row 2: valid, pulse=250 (triggers range warning)
+    write_row(ws, 1, true);
+    // Row 3: invalid (missing required Số CCCD/Mã định danh công dân*)
+    write_row(ws, 2, false);
 
     wb.save(path).unwrap();
 }
@@ -174,7 +167,7 @@ fn module_registry_lookup_and_builtin_health_checkup() {
 
     let by_get = reg.get("health-checkup").expect("builtin module");
     assert_eq!(by_get.id(), "health-checkup");
-    assert!(reg.get("medical-history").is_none());
+    assert!(reg.get("nonexistent-module").is_none());
 
     let list = reg.list();
     assert_eq!(list.len(), 1);
@@ -196,7 +189,7 @@ fn mapping_profile_service_fallback_order_errors_and_defaults() {
     let ws_cfg = dir.path().join("workspace_config");
     fs::create_dir_all(&ws_cfg).unwrap();
 
-    let module = MedicalHistoryModule;
+    let module = HealthCheckupModule;
 
     // 1. Neither module_config_dir nor workspace config has files -> ModuleDefault
     let svc_no_ws = MappingProfileService::new(settings.clone()).with_workspace_config_dir(None);
@@ -205,15 +198,25 @@ fn mapping_profile_service_fallback_order_errors_and_defaults() {
         .expect("module default");
     assert_eq!(resolved_default.source, MappingSource::ModuleDefault);
 
-    // 2. Workspace config/ fallback wins over ModuleDefault (for medical-history only)
+    // Critical guard: root workspace_config/mapping.yaml is NEVER loaded for health-checkup
     let svc = MappingProfileService::new(settings.clone())
         .with_workspace_config_dir(Some(ws_cfg.clone()));
-    let mut ws_yaml = module.default_mapping_yaml().to_string();
-    ws_yaml = ws_yaml.replace(
-        "reasonsMedicalexamination: \"Khám sức khoẻ\"",
+    let root_ws_yaml = module.default_mapping_yaml().replace(
+        "reasonsMedicalexamination: \"\"",
+        "reasonsMedicalexamination: \"ROOT_IGNORED\"",
+    );
+    fs::write(ws_cfg.join("mapping.yaml"), &root_ws_yaml).unwrap();
+    let resolved_root_ignored = svc.resolve_base_mapping(&module, None).unwrap();
+    assert_eq!(resolved_root_ignored.source, MappingSource::ModuleDefault);
+
+    // 2. Per-module workspace config (ws_cfg/health-checkup/mapping.yaml) wins over ModuleDefault
+    let hc_ws_dir = ws_cfg.join("health-checkup");
+    fs::create_dir_all(&hc_ws_dir).unwrap();
+    let ws_mapping_path = hc_ws_dir.join("mapping.yaml");
+    let ws_yaml = module.default_mapping_yaml().replace(
+        "reasonsMedicalexamination: \"\"",
         "reasonsMedicalexamination: \"WS_REASON\"",
     );
-    let ws_mapping_path = ws_cfg.join("mapping.yaml");
     fs::write(&ws_mapping_path, &ws_yaml).unwrap();
 
     let resolved_ws = svc.resolve_base_mapping(&module, None).unwrap();
@@ -230,11 +233,11 @@ fn mapping_profile_service_fallback_order_errors_and_defaults() {
         Some(&json!("WS_REASON"))
     );
 
-    // 3. Per-module module_config_dir(id) wins over workspace config/
+    // 3. Per-module module_config_dir(id) wins over workspace config
     let mod_mapping_path = svc.active_mapping_path(module.id()).unwrap();
     fs::create_dir_all(mod_mapping_path.parent().unwrap()).unwrap();
     let mod_yaml = module.default_mapping_yaml().replace(
-        "reasonsMedicalexamination: \"Khám sức khoẻ\"",
+        "reasonsMedicalexamination: \"\"",
         "reasonsMedicalexamination: \"MOD_REASON\"",
     );
     fs::write(&mod_mapping_path, &mod_yaml).unwrap();
@@ -283,30 +286,14 @@ fn mapping_profile_service_fallback_order_errors_and_defaults() {
         Some("27084")
     );
 
-    // 7. Update & Delete overlay resolution
-    let upd_cfg = svc.load_for_mode(&module, BatchMode::Update, None).unwrap();
+    // 7. Delete overlay resolution
+    let del_cfg = svc.load_for_mode(&module, BatchMode::Delete, None).unwrap();
+    assert_eq!(del_cfg.columns.len(), 2);
     assert!(
-        upd_cfg
+        del_cfg
             .columns
             .values()
             .any(|c| c.target == "medicalRecordId")
-    );
-    let del_cfg = svc.load_for_mode(&module, BatchMode::Delete, None).unwrap();
-    assert_eq!(del_cfg.columns.len(), 2);
-
-    // 8. Critical guard: health-checkup NEVER falls back to root workspace_config/mapping.yaml
-    let hc = HealthCheckupModule;
-    let hc_no_per_module = svc.resolve_base_mapping(&hc, None).unwrap();
-    assert_eq!(hc_no_per_module.source, MappingSource::ModuleDefault);
-
-    let hc_ws_dir = ws_cfg.join("health-checkup");
-    fs::create_dir_all(&hc_ws_dir).unwrap();
-    let hc_ws_path = hc_ws_dir.join("mapping.example.yaml");
-    fs::write(&hc_ws_path, hc.default_mapping_yaml()).unwrap();
-    let hc_resolved = svc.resolve_base_mapping(&hc, None).unwrap();
-    assert_eq!(
-        hc_resolved.source,
-        MappingSource::WorkspaceConfig(hc_ws_path)
     );
 }
 
@@ -315,13 +302,13 @@ fn autofill_service_matches_sqlite_preserves_existing_and_never_mutates_input() 
     let dir = tempdir().unwrap();
     let settings = Settings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
     let mapping_svc = MappingProfileService::new(settings).with_workspace_config_dir(None);
-    let module = MedicalHistoryModule;
+    let module = HealthCheckupModule;
 
     let store = Arc::new(SqliteStore::open_in_memory().unwrap());
     // Row 2 key: 2700020596A|17/06/2026 -> 9001
     store
         .mark_done(
-            "medical-history",
+            "health-checkup",
             "2700020596A|17/06/2026",
             Some("101"),
             Some("9001"),
@@ -331,7 +318,7 @@ fn autofill_service_matches_sqlite_preserves_existing_and_never_mutates_input() 
     // Row 3 key: 2700020597B|17/06/2026 -> 9002 (but row 3 already has 77777 in Excel -> must NOT overwrite)
     store
         .mark_done(
-            "medical-history",
+            "health-checkup",
             "2700020597B|17/06/2026",
             Some("102"),
             Some("9002"),
@@ -350,7 +337,7 @@ fn autofill_service_matches_sqlite_preserves_existing_and_never_mutates_input() 
         .unwrap();
     // Pending entry must NOT match
     store
-        .mark_pending("medical-history", "2700020599D|19/06/2026", 103.0)
+        .mark_pending("health-checkup", "2700020599D|19/06/2026", 103.0)
         .unwrap();
 
     let input_path = dir.path().join("patients_update.xlsx");
@@ -413,7 +400,7 @@ fn autofill_service_handles_three_row_update_template_and_round_trips_via_read_r
     let dir = tempdir().unwrap();
     let settings = Settings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
     let mapping_svc = MappingProfileService::new(settings).with_workspace_config_dir(None);
-    let module = MedicalHistoryModule;
+    let module = HealthCheckupModule;
     let upd_mapping = mapping_svc
         .load_for_mode(&module, BatchMode::Update, None)
         .unwrap();
@@ -421,7 +408,7 @@ fn autofill_service_handles_three_row_update_template_and_round_trips_via_read_r
     let store = Arc::new(SqliteStore::open_in_memory().unwrap());
     store
         .mark_done(
-            "medical-history",
+            "health-checkup",
             "2700020596A|17/06/2026",
             Some("101"),
             Some("9001"),
@@ -430,7 +417,7 @@ fn autofill_service_handles_three_row_update_template_and_round_trips_via_read_r
         .unwrap();
     store
         .mark_done(
-            "medical-history",
+            "health-checkup",
             "2700020597B|17/06/2026",
             Some("102"),
             Some("9002"),
@@ -456,10 +443,13 @@ fn autofill_service_handles_three_row_update_template_and_round_trips_via_read_r
     let tpl_rows: Vec<Vec<Data>> = tpl_range.rows().take(3).map(|r| r.to_vec()).collect();
     assert_eq!(tpl_rows.len(), 3);
     let headers: Vec<String> = tpl_rows[1].iter().map(|c| c.to_string()).collect();
-    let id_col = headers.iter().position(|h| h == "Mã định danh").unwrap() as u16;
+    let id_col = headers
+        .iter()
+        .position(|h| h == "Số CCCD/Mã định danh công dân*")
+        .unwrap() as u16;
     let rid_col = headers.iter().position(|h| h == "Mã hồ sơ").unwrap() as u16;
-    let date_col = headers.iter().position(|h| h == "Ngày khám").unwrap() as u16;
-    let name_col = headers.iter().position(|h| h == "Họ và tên").unwrap() as u16;
+    let date_col = headers.iter().position(|h| h == "Ngày khám*").unwrap() as u16;
+    let name_col = headers.iter().position(|h| h == "Họ và tên*").unwrap() as u16;
 
     let input_path = dir.path().join("update_three_row_input.xlsx");
     let mut in_wb = rust_xlsxwriter::Workbook::new();
@@ -561,7 +551,10 @@ fn autofill_service_handles_three_row_update_template_and_round_trips_via_read_r
     assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
     assert_eq!(read_back.len(), 3);
     assert_eq!(read_back[0].row_index, 4);
-    assert_eq!(read_back[0].cell_str("Mã định danh"), Some("2700020596A"));
+    assert_eq!(
+        read_back[0].cell_str("Số CCCD/Mã định danh công dân*"),
+        Some("2700020596A")
+    );
     assert_eq!(read_back[0].cell_str("Mã hồ sơ"), Some("9001"));
     assert_eq!(read_back[1].row_index, 5);
     assert_eq!(read_back[1].cell_str("Mã hồ sơ"), Some("77777"));
@@ -585,7 +578,7 @@ fn history_service_and_export_preset_service_crud() {
     store
         .record_run(&RunRecord {
             id: "run-1".into(),
-            module_id: "medical-history".into(),
+            module_id: "health-checkup".into(),
             kind: "create".into(),
             dry_run: true,
             started_at: "2026-11-28T09:00:00".into(),
@@ -605,7 +598,7 @@ fn history_service_and_export_preset_service_crud() {
     store
         .record_run(&RunRecord {
             id: "run-2".into(),
-            module_id: "medical-history".into(),
+            module_id: "health-checkup".into(),
             kind: "update".into(),
             dry_run: false,
             started_at: "2026-11-28T10:00:00".into(),
@@ -626,7 +619,7 @@ fn history_service_and_export_preset_service_crud() {
     let history = HistoryService::new(store.clone());
     let live_entries = history
         .list_runs_with_artifacts(&RunFilter {
-            module_id: Some("medical-history".into()),
+            module_id: Some("health-checkup".into()),
             dry_run: Some(false),
             ..RunFilter::default()
         })
@@ -683,7 +676,7 @@ fn validation_service_reports_counts_errors_and_warnings() {
     let dir = tempdir().unwrap();
     let settings = Settings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
     let mapping_svc = MappingProfileService::new(settings).with_workspace_config_dir(None);
-    let module = MedicalHistoryModule;
+    let module = HealthCheckupModule;
 
     let xlsx = dir.path().join("validate.xlsx");
     write_validation_xlsx(&xlsx);
@@ -697,7 +690,7 @@ fn validation_service_reports_counts_errors_and_warnings() {
     )
     .unwrap();
 
-    assert_eq!(report.module_id, "medical-history");
+    assert_eq!(report.module_id, "health-checkup");
     assert_eq!(report.total_rows, 2);
     assert_eq!(report.valid_rows, 1);
     assert_eq!(report.invalid_rows, 1);
@@ -831,15 +824,15 @@ impl ClinicalModule for CreateOnlyStubModule {
     }
 
     fn schema(&self) -> &dyn RecordSchema {
-        MedicalHistoryModule.schema()
+        HealthCheckupModule.schema()
     }
 
     fn default_mapping_yaml(&self) -> &'static str {
-        MedicalHistoryModule.default_mapping_yaml()
+        HealthCheckupModule.default_mapping_yaml()
     }
 
     fn default_update_overlay_yaml(&self) -> &'static str {
-        MedicalHistoryModule.default_update_overlay_yaml()
+        HealthCheckupModule.default_update_overlay_yaml()
     }
 
     fn make_batch_op(
@@ -847,7 +840,7 @@ impl ClinicalModule for CreateOnlyStubModule {
         mode: BatchMode,
         mapping: MappingConfig,
     ) -> Result<Box<dyn BatchOperation>, HsskError> {
-        MedicalHistoryModule.make_batch_op(mode, mapping)
+        HealthCheckupModule.make_batch_op(mode, mapping)
     }
 }
 
@@ -1102,7 +1095,7 @@ async fn autofill_with_mapping_online_resolves_dates_single_record_and_cancellat
     settings.jitter = 0.0;
 
     let mapping_svc = MappingProfileService::new(settings.clone()).with_workspace_config_dir(None);
-    let module = MedicalHistoryModule;
+    let module = HealthCheckupModule;
     let upd_mapping = mapping_svc
         .load_for_mode(&module, BatchMode::Update, None)
         .unwrap();
@@ -1110,7 +1103,7 @@ async fn autofill_with_mapping_online_resolves_dates_single_record_and_cancellat
     let store = Arc::new(SqliteStore::open_in_memory().unwrap());
     store
         .mark_done(
-            "medical-history",
+            "health-checkup",
             "2700020596A|17/06/2026",
             Some("101"),
             Some("9001"),
@@ -1284,7 +1277,8 @@ async fn autofill_with_mapping_online_resolves_dates_single_record_and_cancellat
         let mut wb = rust_xlsxwriter::Workbook::new();
         let ws = wb.add_worksheet();
         ws.set_name("Dữ liệu").unwrap();
-        ws.write_string(0, 0, "Mã định danh").unwrap();
+        ws.write_string(0, 0, "Số CCCD/Mã định danh công dân*")
+            .unwrap();
         ws.write_string(0, 1, "Mã hồ sơ").unwrap();
         ws.write_string(1, 0, "2700020600E").unwrap();
         ws.write_string(2, 0, "2700020601F").unwrap();
