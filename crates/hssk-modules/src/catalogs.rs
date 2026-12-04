@@ -542,11 +542,12 @@ fn parse_wards(
     provinces: &[ProvinceCatalogRow],
     builtin_wards: &[SeedWard],
 ) -> Vec<WardCatalogRow> {
+    let code_to_name: HashMap<&str, &str> = provinces
+        .iter()
+        .map(|p| (p.code.as_str(), p.name.as_str()))
+        .collect();
+
     if let Some(raw) = raw_cached.get(CATALOG_KEY_WARDS_NEW) {
-        let code_to_name: HashMap<&str, &str> = provinces
-            .iter()
-            .map(|p| (p.code.as_str(), p.name.as_str()))
-            .collect();
         let name_to_code: HashMap<&str, &str> = provinces
             .iter()
             .map(|p| (p.name.as_str(), p.code.as_str()))
@@ -651,15 +652,27 @@ fn parse_wards(
         }
     }
 
-    builtin_wards
-        .iter()
-        .map(|w| WardCatalogRow {
-            province_name: w.province_name.clone(),
-            ward_name: w.ward_name.clone(),
-            province_code: w.province_code.clone(),
-            ward_code: w.ward_code.clone(),
-        })
-        .collect()
+    let mut grouped: IndexMap<&str, Vec<WardCatalogRow>> = IndexMap::new();
+    for p in provinces {
+        grouped.entry(p.code.as_str()).or_default();
+    }
+    for w in builtin_wards {
+        let province_name = code_to_name
+            .get(w.province_code.as_str())
+            .copied()
+            .unwrap_or(w.province_name.as_str())
+            .to_string();
+        grouped
+            .entry(w.province_code.as_str())
+            .or_default()
+            .push(WardCatalogRow {
+                province_name,
+                ward_name: w.ward_name.clone(),
+                province_code: w.province_code.clone(),
+                ward_code: w.ward_code.clone(),
+            });
+    }
+    grouped.into_values().flatten().collect()
 }
 
 fn parse_jobs(raw_cached: &HashMap<String, String>) -> Vec<JobCatalogRow> {
@@ -1068,5 +1081,74 @@ mod tests {
         }];
         assert_eq!(filter_exam_types_group3(&non_g3), builtin);
         assert_eq!(filter_exam_types_group3(&[]), builtin);
+    }
+
+    #[test]
+    fn parse_wards_fallback_remaps_live_province_names_and_groups_contiguously_in_province_order() {
+        let provinces = vec![
+            ProvinceCatalogRow {
+                name: "TP Hà Nội (Live)".to_string(),
+                code: "01".to_string(),
+            },
+            ProvinceCatalogRow {
+                name: "Tỉnh Bắc Ninh (Live)".to_string(),
+                code: "24".to_string(),
+            },
+        ];
+        // Intentionally interleaved and using different seed province names
+        let builtin_wards = vec![
+            SeedWard {
+                province_name: "Thành phố Bắc Ninh".to_string(),
+                ward_name: "Xã Liên Bão".to_string(),
+                province_code: "24".to_string(),
+                ward_code: "08001".to_string(),
+            },
+            SeedWard {
+                province_name: "Thành phố Hà Nội".to_string(),
+                ward_name: "Phường Hoàn Kiếm".to_string(),
+                province_code: "01".to_string(),
+                ward_code: "00001".to_string(),
+            },
+            SeedWard {
+                province_name: "Tỉnh Khác".to_string(),
+                ward_name: "Xã Ngoài Live".to_string(),
+                province_code: "99".to_string(),
+                ward_code: "99001".to_string(),
+            },
+            SeedWard {
+                province_name: "Thành phố Bắc Ninh".to_string(),
+                ward_name: "Phường Bắc Giang".to_string(),
+                province_code: "24".to_string(),
+                ward_code: "07210".to_string(),
+            },
+            SeedWard {
+                province_name: "Thành phố Hà Nội".to_string(),
+                ward_name: "Phường Ba Đình".to_string(),
+                province_code: "01".to_string(),
+                ward_code: "00004".to_string(),
+            },
+        ];
+
+        let wards = parse_wards(&HashMap::new(), &provinces, &builtin_wards);
+        let summary: Vec<(&str, &str, &str)> = wards
+            .iter()
+            .map(|w| {
+                (
+                    w.province_code.as_str(),
+                    w.province_name.as_str(),
+                    w.ward_name.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("01", "TP Hà Nội (Live)", "Phường Hoàn Kiếm"),
+                ("01", "TP Hà Nội (Live)", "Phường Ba Đình"),
+                ("24", "Tỉnh Bắc Ninh (Live)", "Xã Liên Bão"),
+                ("24", "Tỉnh Bắc Ninh (Live)", "Phường Bắc Giang"),
+                ("99", "Tỉnh Khác", "Xã Ngoài Live"),
+            ]
+        );
     }
 }

@@ -36,13 +36,14 @@ use hssk_modules::health_checkup::HealthCheckupModule;
 use hssk_modules::health_checkup::api::{
     CREATE_PATH, CatalogCache, DELETE_4210_PATH, EXAM_OBJECT_PATH, HEALTHCHECK_DETAILS_PATH,
     ICD10_PATH, JOBS_PATH, PATIENT_DETAIL_PATH, PATIENT_INSURANCE_PATH, PROVINCES_NEW_PATH,
-    SEARCH_PATH, TYPE_EXAM_PATH, WARDS_NEW_PATH,
+    SEARCH_PATH, TYPE_EXAM_PATH, WARDS_NEW_PATH, fetch_patient_detail, fetch_patient_insurance,
+    normalize_vi,
 };
 use hssk_modules::health_checkup::builder::{
     self, parse_blood_abo, parse_blood_rh, parse_gender_id, parse_grade, vn_date_to_utc_iso,
 };
 use hssk_modules::health_checkup::ops::HealthCheckupDeleteOp;
-use hssk_modules::health_checkup::schema::HEALTH_CHECKUP_SCHEMA;
+use hssk_modules::health_checkup::schema::{HEALTH_CHECKUP_FIELDS, HEALTH_CHECKUP_SCHEMA};
 use hssk_modules::traits::{ClinicalModule, NavGroup};
 
 fn block_on_ready<F: Future>(fut: F) -> F::Output {
@@ -886,8 +887,13 @@ fn batch_runner_dry_run_live_code_10000_failure_and_isolated_ledger() {
     .unwrap();
     let raw_rows =
         read_rows::<fn(hssk_platform::events::Msg)>(&input_path, &mapping, None).unwrap();
-    let key1 = raw_rows[0].dedup_key(&mapping);
-    let key2 = raw_rows[1].dedup_key(&mapping);
+    let mut dry_op = module
+        .make_batch_op_with_profile(BatchMode::Create, mapping.clone(), Some(test_profile()))
+        .unwrap();
+    let key1 = dry_op.dedup_key(&raw_rows[0]);
+    let key2 = dry_op.dedup_key(&raw_rows[1]);
+    assert_eq!(key1, "001090012345|17/06/2026");
+    assert_eq!(key2, "001188054321|17/06/2026");
 
     // Pre-mark medical-history ledger for key1 -> MUST NOT skip health-checkup!
     store
@@ -895,9 +901,6 @@ fn batch_runner_dry_run_live_code_10000_failure_and_isolated_ledger() {
         .unwrap();
 
     // 1. Dry-run (Limit = 1): writes 9-key payload JSON, does NOT POST create
-    let mut dry_op = module
-        .make_batch_op_with_profile(BatchMode::Create, mapping.clone(), Some(test_profile()))
-        .unwrap();
     let mut dry_transport = MockTransport::with_json(vec![
         json!({ "content": [{ "patientId": 101, "identification": "001090012345", "fullname": "Nguyễn Văn An" }] }),
         json!({ "data": {
@@ -1644,4 +1647,470 @@ fn health_checkup_builder_and_op_enforce_account_locked_facility_mismatch_guard(
         "mismatched facility row must make 0 network calls: {:?}",
         empty_transport.calls
     );
+}
+
+#[test]
+fn dedup_key_normalizes_excel_datetime_and_string_dates_identically() {
+    let mapping = default_mapping();
+    let op = HealthCheckupModule
+        .make_batch_op_with_profile(BatchMode::Create, mapping.clone(), Some(test_profile()))
+        .unwrap();
+
+    let dir = tempdir().unwrap();
+    let tpl_path = dir.path().join("native_dt.xlsx");
+    make_template(
+        &HEALTH_CHECKUP_SCHEMA,
+        &mapping,
+        TemplateMode::Create,
+        &tpl_path,
+        true,
+        false,
+    )
+    .unwrap();
+    let tpl_rows = read_rows::<fn(hssk_platform::events::Msg)>(&tpl_path, &mapping, None).unwrap();
+    let native_dt_cell = tpl_rows[0]
+        .raw
+        .get("Ngày khám*")
+        .expect("template must include Ngày khám*")
+        .clone();
+    assert!(
+        matches!(native_dt_cell, CellValue::DateTime(_)),
+        "expected Excel native CellValue::DateTime, got {native_dt_cell:?}"
+    );
+
+    let date_cells = [
+        native_dt_cell,
+        CellValue::String("2026-06-17 08:30:00".to_string()),
+        CellValue::String("2026-06-17".to_string()),
+        CellValue::String("17/06/2026".to_string()),
+        CellValue::String("17-06-2026".to_string()),
+    ];
+
+    for cell in date_cells {
+        let mut cells = IndexMap::new();
+        for header in mapping.columns.keys() {
+            cells.insert(header.clone(), CellValue::Empty);
+        }
+        cells.insert(
+            "Số CCCD/Mã định danh công dân*".to_string(),
+            CellValue::String("001090012345".to_string()),
+        );
+        cells.insert(
+            "Họ và tên*".to_string(),
+            CellValue::String("Test".to_string()),
+        );
+        cells.insert("Ngày khám*".to_string(), cell);
+        cells.insert("Cân nặng (kg)*".to_string(), CellValue::Float(60.0));
+        cells.insert("Chiều cao (cm)*".to_string(), CellValue::Float(170.0));
+        cells.insert(
+            "Phân loại thể lực*".to_string(),
+            CellValue::String("1".to_string()),
+        );
+        cells.insert(
+            "Mã bệnh theo ICD-10* (Ghi theo mã ICD-10)".to_string(),
+            CellValue::String("Z00.0".to_string()),
+        );
+        cells.insert(
+            "Phân loại sức khỏe*".to_string(),
+            CellValue::String("1".to_string()),
+        );
+        cells.insert(
+            "Bác sĩ kết luận*".to_string(),
+            CellValue::String("BS".to_string()),
+        );
+        cells.insert(
+            "Ngày kết luận*".to_string(),
+            CellValue::String("17/06/2026".to_string()),
+        );
+        let raw = RawRow::new(5, mapping.columns.keys().cloned().collect(), cells);
+        assert_eq!(op.dedup_key(&raw), "001090012345|17/06/2026");
+
+        let coerced = coerce_row(&raw, &mapping, &HEALTH_CHECKUP_SCHEMA);
+        assert!(coerced.ok(), "errors: {:?}", coerced.errors);
+        let mut op_prep = HealthCheckupModule
+            .make_batch_op_with_profile(BatchMode::Create, mapping.clone(), Some(test_profile()))
+            .unwrap();
+        let mut t = MockTransport::with_json(vec![json!({ "content": [] })]);
+        let prep = block_on_ready(op_prep.prepare_row(&coerced, &mut t)).unwrap();
+        assert_eq!(
+            prep.early_outcome.as_ref().unwrap().status,
+            RowStatus::NoPatient
+        );
+        assert_eq!(prep.dedup_key, "001090012345|17/06/2026");
+    }
+
+    // Also verify dedup_key_from_coerced when raw is empty and values["examinationDate"] is a string date
+    for s in [
+        "2026-06-17",
+        "2026-06-17 00:00:00",
+        "17-06-2026",
+        "17/06/2026",
+    ] {
+        let mut row = minimal_valid_row("001090012345");
+        row.values.insert("examinationDate".into(), json!(s));
+        let mut op_prep = HealthCheckupModule
+            .make_batch_op_with_profile(BatchMode::Create, mapping.clone(), Some(test_profile()))
+            .unwrap();
+        let mut t = MockTransport::with_json(vec![json!({ "content": [] })]);
+        let prep = block_on_ready(op_prep.prepare_row(&row, &mut t)).unwrap();
+        assert_eq!(prep.dedup_key, "001090012345|17/06/2026");
+    }
+}
+
+#[test]
+fn api_nfd_normalization_is_delete_filtering_code_10000_and_exam_type_fallback() {
+    // 1. macOS NFD Vietnamese text normalizes identically to NFC
+    assert_eq!(
+        normalize_vi("Xa\u{0303} Lie\u{0302}n Ba\u{0303}o"),
+        "xa lien bao"
+    );
+    assert_eq!(
+        normalize_vi("Tha\u{0300}nh pho\u{0302}\u{0301} Ha\u{0300} No\u{0323}\u{0302}i"),
+        "thanh pho ha noi"
+    );
+    assert_eq!(
+        normalize_vi("Phu\u{031B}o\u{031B}\u{0300}ng Hoa\u{0300}n Kie\u{0302}\u{0301}m"),
+        "phuong hoan kiem"
+    );
+
+    // 2. isDelete == true items are excluded across all CatalogCache getters
+    let mut t = MockTransport::with_json(vec![
+        json!({ "data": [
+            { "id": 999, "groupType": 3, "code": "DEL", "nameVi": "Deleted Type", "isDelete": true },
+            { "id": 100, "groupType": 3, "code": "KSK", "nameVi": "Khám sức khỏe", "isDelete": false }
+        ] }),
+        json!({ "data": [
+            { "objectId": 580, "codeVi": "58", "nameVi": "Khám chính sách", "isDelete": true },
+            { "objectId": 581, "codeVi": "58B", "nameVi": "Khám chính sách", "isDelete": false }
+        ] }),
+        json!({ "data": [
+            { "icd10Id": 1, "codeVi": "Z00.0", "nameVi": "Deleted", "isDelete": true },
+            { "icd10Id": 2, "codeVi": "Z00.0", "nameVi": "Active", "isDelete": false }
+        ] }),
+        json!({ "data": [
+            { "provinceId": "01", "nameVi": "Thành phố Hà Nội", "isDelete": true },
+            { "provinceId": "02", "nameVi": "Thành phố Hà Nội", "isDelete": false }
+        ] }),
+        json!({ "data": [
+            { "wardId": "00001", "nameVi": "Phường Hoàn Kiếm", "isDelete": true },
+            { "wardId": "00002", "nameVi": "Phường Hoàn Kiếm", "isDelete": false }
+        ] }),
+        json!({ "data": [
+            { "jobId": 4, "code": "04", "nameVi": "Công nhân", "isDelete": true },
+            { "jobId": 40, "code": "04", "nameVi": "Công nhân", "isDelete": false }
+        ] }),
+    ]);
+    let mut cache = CatalogCache::new();
+    assert!(
+        block_on_ready(cache.resolve_exam_type(&mut t, &json!(999))).is_err(),
+        "deleted exam type must not resolve"
+    );
+    assert_eq!(
+        block_on_ready(cache.resolve_exam_object(&mut t, &json!("Khám chính sách"))).unwrap(),
+        json!(581)
+    );
+    assert_eq!(
+        block_on_ready(cache.resolve_icd10(&mut t, "Z00.0"))
+            .unwrap()
+            .icd10_id,
+        json!(2)
+    );
+    assert_eq!(
+        block_on_ready(cache.resolve_province(
+            &mut t,
+            "Tha\u{0300}nh pho\u{0302}\u{0301} Ha\u{0300} No\u{0323}\u{0302}i",
+            "p"
+        ))
+        .unwrap(),
+        json!("02")
+    );
+    assert_eq!(
+        block_on_ready(cache.resolve_ward(
+            &mut t,
+            &json!("02"),
+            "Phu\u{031B}o\u{031B}\u{0300}ng Hoa\u{0300}n Kie\u{0302}\u{0301}m",
+            "w"
+        ))
+        .unwrap(),
+        json!("00002")
+    );
+    assert_eq!(
+        block_on_ready(cache.resolve_job(&mut t, "04 - Công nhân")).unwrap(),
+        json!(40)
+    );
+
+    // 3. BUILTIN_EXAM_TYPES name fallback when live catalog returns empty or misses
+    let mut t_empty = MockTransport::with_json(vec![json!({ "data": [] })]);
+    let mut cache_empty = CatalogCache::new();
+    assert_eq!(
+        block_on_ready(cache_empty.resolve_exam_type(
+            &mut t_empty,
+            &json!("Kha\u{0301}m su\u{031B}\u{0301}c kho\u{0309}e đi\u{0323}nh ky\u{0300}")
+        ))
+        .unwrap(),
+        15
+    );
+    assert_eq!(
+        block_on_ready(cache_empty.resolve_exam_type(&mut t_empty, &json!("Khám sàng lọc")))
+            .unwrap(),
+        16
+    );
+
+    // 4. code == 10000 rejected on detail, insurance, and all CatalogCache GETs
+    let err_body = json!({ "code": 10000, "message": "Session error" });
+    let mut t_detail = MockTransport::with_json(vec![err_body.clone()]);
+    assert!(matches!(
+        block_on_ready(fetch_patient_detail(&mut t_detail, &json!(1))),
+        Err(HsskError::ApiError { .. })
+    ));
+    let mut t_ins = MockTransport::with_json(vec![err_body.clone()]);
+    assert!(matches!(
+        block_on_ready(fetch_patient_insurance(&mut t_ins, &json!(1))),
+        Err(HsskError::ApiError { .. })
+    ));
+
+    for idx in 0..7 {
+        let mut t_err = MockTransport::with_json(vec![err_body.clone()]);
+        let mut c = CatalogCache::new();
+        let res = match idx {
+            0 => block_on_ready(c.resolve_exam_type(&mut t_err, &json!(100))).map(|_| ()),
+            1 => block_on_ready(c.resolve_exam_object(&mut t_err, &json!("100"))).map(|_| ()),
+            2 => block_on_ready(c.get_healthcheck_details(&mut t_err)).map(|_| ()),
+            3 => block_on_ready(c.resolve_icd10(&mut t_err, "Z00.0")).map(|_| ()),
+            4 => block_on_ready(c.resolve_province(&mut t_err, "Hà Nội", "p")).map(|_| ()),
+            5 => block_on_ready(c.resolve_ward(&mut t_err, &json!("01"), "Hoàn Kiếm", "w"))
+                .map(|_| ()),
+            _ => block_on_ready(c.resolve_job(&mut t_err, "04")).map(|_| ()),
+        };
+        assert!(
+            matches!(res, Err(HsskError::ApiError { .. })),
+            "catalog getter #{idx} must reject code 10000"
+        );
+    }
+}
+
+#[test]
+fn builder_date_year_zero_hour_validation_other_image_order_and_partial_address() {
+    // 1. Year 0 returns None without underflow
+    assert_eq!(vn_date_to_utc_iso("01/01/0000"), None);
+    assert_eq!(vn_date_to_utc_iso("0000-01-01"), None);
+
+    let mapping = default_mapping();
+    let existing = json!({
+        "patientId": 101,
+        "fullname": "Nguyễn Văn An",
+        "identification": "001090012345",
+        "newCurrentProvinceId": 24,
+        "newCurrentWardId": null,
+        "newProvinceId": 24,
+        "newWardId": null
+    })
+    .as_object()
+    .unwrap()
+    .clone();
+
+    // 2. Invalid seconds in examinationHour must fail
+    let mut bad_hr_mapping = mapping.clone();
+    bad_hr_mapping
+        .defaults
+        .medical_record_info
+        .insert("examinationHour".to_string(), json!("08:30:abc"));
+    let row = minimal_valid_row("001090012345");
+    let mut t_bad = MockTransport::with_json(vec![]);
+    let mut c_bad = CatalogCache::new();
+    let err = block_on_ready(builder::build(
+        &row,
+        &bad_hr_mapping,
+        Some(&existing),
+        &[],
+        None,
+        Some(&test_profile()),
+        &mut c_bad,
+        &mut t_bad,
+    ))
+    .unwrap_err();
+    assert!(matches!(err, HsskError::PayloadInvalid { .. }));
+
+    // 3. Normalized examinationHour ("8:5" -> "08:05", "08:30:15" -> "08:30:15"),
+    //    otherImageValue orderNumber == 40 over STATIC_HEALTHCHECK_DETAILS (max 39 + 1),
+    //    and partial detail province + Excel province & ward resolves Excel's province first!
+    let mut row_full = minimal_valid_row("001090012345");
+    row_full
+        .values
+        .insert("examinationDate".into(), json!("17/06/2026 09:05:12"));
+    row_full
+        .values
+        .insert("otherImageValue".into(), json!("Siêu âm tuyến giáp"));
+    row_full
+        .values
+        .insert("newCurrentProvinceId".into(), json!("Thành phố Hà Nội"));
+    row_full
+        .values
+        .insert("newCurrentWardId".into(), json!("Phường Hoàn Kiếm"));
+    row_full
+        .values
+        .insert("newResidentProvinceId".into(), json!("Thành phố Hải Phòng"));
+    row_full
+        .values
+        .insert("newResidentWardId".into(), json!("Phường Hồng Bàng"));
+
+    let mut t_full = MockTransport::with_json(vec![
+        json!({ "data": [{ "id": 100, "groupType": 3, "nameVi": "Khám sức khỏe" }] }),
+        json!({ "data": [{ "icd10Id": 10, "codeVi": "Z00.0", "nameVi": "Khám chung" }] }),
+        json!({ "data": [] }), // healthcheck-details -> STATIC_HEALTHCHECK_DETAILS (H37=37, H38=38, H39=39)
+        json!({ "data": [
+            { "provinceId": "01", "nameVi": "Thành phố Hà Nội" },
+            { "provinceId": "31", "nameVi": "Thành phố Hải Phòng" }
+        ] }),
+        json!({ "data": [{ "wardId": "00001", "nameVi": "Phường Hoàn Kiếm" }] }),
+        json!({ "data": [{ "wardId": "11300", "nameVi": "Phường Hồng Bàng" }] }),
+    ]);
+    let mut c_full = CatalogCache::new();
+    let built = block_on_ready(builder::build(
+        &row_full,
+        &mapping,
+        Some(&existing),
+        &[],
+        None,
+        Some(&test_profile()),
+        &mut c_full,
+        &mut t_full,
+    ))
+    .unwrap();
+
+    assert_eq!(
+        built.payload["medicalRecords"]["examinationDate"],
+        json!("17/06/2026 09:05:12")
+    );
+    assert_eq!(
+        built.payload["medicalRecords"]["examinationHour"],
+        json!("09:05:12")
+    );
+    let imgs = built.payload["formKhamCanLamSang"]["serviceImages"]
+        .as_array()
+        .unwrap();
+    assert_eq!(imgs.len(), 4);
+    assert_eq!(imgs[3]["orderNumber"], json!(40));
+
+    assert_eq!(
+        built.payload["patientInfo"]["newCurrentProvinceId"],
+        json!("01")
+    );
+    assert_eq!(
+        built.payload["patientInfo"]["newCurrentWardId"],
+        json!("00001")
+    );
+    assert_eq!(
+        built.payload["patientInfo"]["newResidentProvinceId"],
+        json!("31")
+    );
+    assert_eq!(
+        built.payload["patientInfo"]["newResidentWardId"],
+        json!("11300")
+    );
+    let ward_queries: Vec<Vec<(String, String)>> = t_full
+        .calls
+        .iter()
+        .filter_map(|c| match c {
+            RecordedCall::Get { path, query } if path == WARDS_NEW_PATH => Some(query.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ward_queries.len(), 2);
+    assert!(
+        ward_queries[0].contains(&("provinceId".to_string(), "01".to_string())),
+        "current ward must query Excel province 01, not detail province 24"
+    );
+    assert!(
+        ward_queries[1].contains(&("provinceId".to_string(), "31".to_string())),
+        "resident ward must query Excel province 31, not detail province 24"
+    );
+
+    // Also test explicit "8:5" normalization -> "08:05"
+    let mut m_short = mapping;
+    m_short
+        .defaults
+        .medical_record_info
+        .insert("examinationHour".to_string(), json!("8:5"));
+    let row_plain = minimal_valid_row("001090012345");
+    let built_short = block_on_ready(builder::build(
+        &row_plain,
+        &m_short,
+        Some(&existing),
+        &[],
+        None,
+        Some(&test_profile()),
+        &mut c_full,
+        &mut t_full,
+    ))
+    .unwrap();
+    assert_eq!(
+        built_short.payload["medicalRecords"]["examinationDate"],
+        json!("17/06/2026 08:05:00")
+    );
+    assert_eq!(
+        built_short.payload["medicalRecords"]["examinationHour"],
+        json!("08:05")
+    );
+}
+
+#[test]
+fn schema_hints_labels_and_user_guide_reflect_official_template() {
+    let layout = HEALTH_CHECKUP_SCHEMA.official_4row_layout().unwrap();
+    let ngay_do = layout
+        .columns
+        .iter()
+        .find(|c| c.header == "Ngày đo*")
+        .unwrap();
+    assert!(ngay_do.hint.contains("không gửi lên cổng"));
+    for col in layout.columns {
+        assert!(
+            !col.hint.contains("  "),
+            "double space in hint for {:?}: {:?}",
+            col.header,
+            col.hint
+        );
+        assert!(
+            !col.hint.contains("thầm(Ví"),
+            "missing space before paren in hint: {:?}",
+            col.hint
+        );
+    }
+
+    let find_field = |api_path: &str| {
+        HEALTH_CHECKUP_FIELDS
+            .iter()
+            .find(|f| f.api_path == api_path)
+            .unwrap()
+    };
+    assert_eq!(find_field("labH32").label_vi, "XN Bilirubin TP (H32)");
+    assert_eq!(find_field("labH33").label_vi, "XN Protein TP (H33)");
+    assert_eq!(find_field("labH34").label_vi, "XN Albumin (H34)");
+    assert_eq!(find_field("labH35").label_vi, "XN CRP (H35)");
+    assert_eq!(find_field("labH36").label_vi, "XN TSH (H36)");
+
+    let vi_text: String = HealthCheckupModule
+        .user_guide(Language::Vi)
+        .iter()
+        .map(|g| format!("{}\n{}", g.heading, g.body))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(vi_text.contains("107 cột"));
+    assert!(vi_text.contains("4 hàng"));
+    assert!(vi_text.contains("DM Mã đối tượng KSK"));
+    assert!(vi_text.contains("Số CCCD/Mã định danh công dân*"));
+    assert!(vi_text.contains("Cột DC"));
+    assert!(!vi_text.contains("nền vàng"));
+
+    let en_text: String = HealthCheckupModule
+        .user_guide(Language::En)
+        .iter()
+        .map(|g| format!("{}\n{}", g.heading, g.body))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(en_text.contains("107-column"));
+    assert!(en_text.contains("4-row"));
+    assert!(en_text.contains("Column DC"));
+    assert!(en_text.contains("offline") && en_text.contains("online"));
+    assert!(!en_text.contains("yellow"));
 }

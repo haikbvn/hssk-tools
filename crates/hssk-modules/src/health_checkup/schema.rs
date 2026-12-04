@@ -430,7 +430,10 @@ pub static HEALTH_CHECKUP_FIELDS: [FieldMeta; 153] = [
         "Nghề nghiệp",
         "Occupation",
         "Tên hoặc mã nghề nghiệp theo danh mục HSSK.",
-        [ExampleVal::str("Công chức"), ExampleVal::str("Kỹ sư")],
+        [
+            ExampleVal::str("04 - Công nhân"),
+            ExampleVal::str("08 - Hành chính, sự nghiệp"),
+        ],
     ),
     str_field(
         "insurance.healthInsuranceNumber",
@@ -641,8 +644,8 @@ pub static HEALTH_CHECKUP_FIELDS: [FieldMeta; 153] = [
         FieldDefault::None,
         "Thị lực mắt phải (không kính)",
         "Right Eye (No Glasses)",
-        "Thị lực mắt phải không kính (VD: 10/10).",
-        [ExampleVal::str("10/10"), ExampleVal::str("10/10")],
+        "Thị lực mắt phải không kính (VD: 10).",
+        [ExampleVal::str("10"), ExampleVal::str("10")],
     ),
     str_field(
         "patientDetail.leftEyeNoGlasses",
@@ -652,8 +655,8 @@ pub static HEALTH_CHECKUP_FIELDS: [FieldMeta; 153] = [
         FieldDefault::None,
         "Thị lực mắt trái (không kính)",
         "Left Eye (No Glasses)",
-        "Thị lực mắt trái không kính (VD: 10/10).",
-        [ExampleVal::str("10/10"), ExampleVal::str("10/10")],
+        "Thị lực mắt trái không kính (VD: 10).",
+        [ExampleVal::str("10"), ExampleVal::str("10")],
     ),
     str_field(
         "patientDetail.rightEyeGlasses",
@@ -663,8 +666,8 @@ pub static HEALTH_CHECKUP_FIELDS: [FieldMeta; 153] = [
         FieldDefault::None,
         "Thị lực mắt phải (có kính)",
         "Right Eye (Glasses)",
-        "Thị lực mắt phải có kính (VD: 10/10).",
-        [ExampleVal::str("10/10"), ExampleVal::str("10/10")],
+        "Thị lực mắt phải có kính (VD: 10).",
+        [ExampleVal::str("10"), ExampleVal::str("10")],
     ),
     str_field(
         "patientDetail.leftEyeGlasses",
@@ -674,8 +677,8 @@ pub static HEALTH_CHECKUP_FIELDS: [FieldMeta; 153] = [
         FieldDefault::None,
         "Thị lực mắt trái (có kính)",
         "Left Eye (Glasses)",
-        "Thị lực mắt trái có kính (VD: 10/10).",
-        [ExampleVal::str("10/10"), ExampleVal::str("10/10")],
+        "Thị lực mắt trái có kính (VD: 10).",
+        [ExampleVal::str("10"), ExampleVal::str("10")],
     ),
     str_field(
         "patientDetail.leftEarSpeakDis",
@@ -685,8 +688,8 @@ pub static HEALTH_CHECKUP_FIELDS: [FieldMeta; 153] = [
         FieldDefault::None,
         "Thính lực tai trái (nói thường)",
         "Left Ear (Normal Speech)",
-        "Khoảng cách nghe nói thường tai trái (VD: 5m).",
-        [ExampleVal::str("5m"), ExampleVal::str("5m")],
+        "Khoảng cách nghe nói thường tai trái tính theo mét (VD: 5).",
+        [ExampleVal::str("5"), ExampleVal::str("5")],
     ),
     str_field(
         "patientDetail.leftEarWhisperDis",
@@ -696,8 +699,8 @@ pub static HEALTH_CHECKUP_FIELDS: [FieldMeta; 153] = [
         FieldDefault::None,
         "Thính lực tai trái (nói thầm)",
         "Left Ear (Whisper)",
-        "Khoảng cách nghe nói thầm tai trái (VD: 5m).",
-        [ExampleVal::str("5m"), ExampleVal::str("5m")],
+        "Khoảng cách nghe nói thầm tai trái tính theo mét (VD: 5).",
+        [ExampleVal::str("5"), ExampleVal::str("5")],
     ),
     str_field(
         "patientDetail.rightEarSpeakDis",
@@ -707,8 +710,8 @@ pub static HEALTH_CHECKUP_FIELDS: [FieldMeta; 153] = [
         FieldDefault::None,
         "Thính lực tai phải (nói thường)",
         "Right Ear (Normal Speech)",
-        "Khoảng cách nghe nói thường tai phải (VD: 5m).",
-        [ExampleVal::str("5m"), ExampleVal::str("5m")],
+        "Khoảng cách nghe nói thường tai phải tính theo mét (VD: 5).",
+        [ExampleVal::str("5"), ExampleVal::str("5")],
     ),
     str_field(
         "patientDetail.rightEarWhisperDis",
@@ -718,8 +721,8 @@ pub static HEALTH_CHECKUP_FIELDS: [FieldMeta; 153] = [
         FieldDefault::None,
         "Thính lực tai phải (nói thầm)",
         "Right Ear (Whisper)",
-        "Khoảng cách nghe nói thầm tai phải (VD: 5m).",
-        [ExampleVal::str("5m"), ExampleVal::str("5m")],
+        "Khoảng cách nghe nói thầm tai phải tính theo mét (VD: 5).",
+        [ExampleVal::str("5"), ExampleVal::str("5")],
     ),
     // ── ClinicalExam: History & 15 Organ Systems (50) ────────────────────────
     str_field(
@@ -1047,32 +1050,32 @@ pub static HEALTH_CHECKUP_FIELDS: [FieldMeta; 153] = [
     ),
     lab_field(
         "labH32",
-        "XN khác (H32)",
-        "Lab H32",
+        "XN Bilirubin TP (H32)",
+        "Total Bilirubin (H32)",
         [ExampleVal::EMPTY, ExampleVal::EMPTY],
     ),
     lab_field(
         "labH33",
-        "XN khác (H33)",
-        "Lab H33",
+        "XN Protein TP (H33)",
+        "Total Protein (H33)",
         [ExampleVal::EMPTY, ExampleVal::EMPTY],
     ),
     lab_field(
         "labH34",
-        "XN khác (H34)",
-        "Lab H34",
+        "XN Albumin (H34)",
+        "Albumin (H34)",
         [ExampleVal::EMPTY, ExampleVal::EMPTY],
     ),
     lab_field(
         "labH35",
-        "XN khác (H35)",
-        "Lab H35",
+        "XN CRP (H35)",
+        "CRP (H35)",
         [ExampleVal::EMPTY, ExampleVal::EMPTY],
     ),
     lab_field(
         "labH36",
-        "XN khác (H36)",
-        "Lab H36",
+        "XN TSH (H36)",
+        "TSH (H36)",
         [ExampleVal::EMPTY, ExampleVal::EMPTY],
     ),
     lab_field(
@@ -1922,7 +1925,7 @@ const OFFICIAL_COLUMNS: [OfficialColumnDef; 107] = [
     },
     OfficialColumnDef {
         header: "Ngày đo*",
-        hint: "Nhập theo định dạng: DD/MM/YYYY \nVí dụ: 31/12/1998",
+        hint: "Tùy chọn (chỉ hiển thị trong Excel, không gửi lên cổng). Định dạng: DD/MM/YYYY",
         canonical_key: None,
         width: 22.0,
         align: OfficialCellAlign::Center,
@@ -1961,7 +1964,7 @@ const OFFICIAL_COLUMNS: [OfficialColumnDef; 107] = [
     },
     OfficialColumnDef {
         header: "Mạch (lần/phút)",
-        hint: "Nhập chỉ số  Mạch đập",
+        hint: "Nhập chỉ số Mạch đập",
         canonical_key: Some("Mạch (lần/phút)"),
         width: 24.0,
         align: OfficialCellAlign::Center,
@@ -2387,7 +2390,7 @@ const OFFICIAL_COLUMNS: [OfficialColumnDef; 107] = [
     },
     OfficialColumnDef {
         header: "Khám Tai phải - Nói thường\n(m)",
-        hint: "Nhập kết quả Khám  Tai phải - Nói thường (Ví dụ nghe được 9m thì ghi số 9)",
+        hint: "Nhập kết quả Khám Tai phải - Nói thường (Ví dụ nghe được 9m thì ghi số 9)",
         canonical_key: Some("Khám Tai phải - Nói thường (m)"),
         width: 21.5,
         align: OfficialCellAlign::Center,
@@ -2399,7 +2402,7 @@ const OFFICIAL_COLUMNS: [OfficialColumnDef; 107] = [
     },
     OfficialColumnDef {
         header: "Khám Tai phải - Nói thầm\n(m)",
-        hint: "Nhập kết quả Khám Tai phải - Nói thầm(Ví dụ nghe được 9m thì ghi số 9)",
+        hint: "Nhập kết quả Khám Tai phải - Nói thầm (Ví dụ nghe được 9m thì ghi số 9)",
         canonical_key: Some("Khám Tai phải - Nói thầm (m)"),
         width: 21.33203125,
         align: OfficialCellAlign::Center,
@@ -2459,7 +2462,7 @@ const OFFICIAL_COLUMNS: [OfficialColumnDef; 107] = [
     },
     OfficialColumnDef {
         header: "Khám Hàm dưới",
-        hint: "Nhập kết quả Khám  Hàm dưới",
+        hint: "Nhập kết quả Khám Hàm dưới",
         canonical_key: Some("Khám Hàm dưới"),
         width: 25.33203125,
         align: OfficialCellAlign::LeftIndent,
@@ -2939,7 +2942,7 @@ const OFFICIAL_COLUMNS: [OfficialColumnDef; 107] = [
     },
     OfficialColumnDef {
         header: "Các chẩn đoán hình ảnh khác",
-        hint: "Mô tả kết quả  chẩn đoán hình ảnh khác",
+        hint: "Mô tả kết quả chẩn đoán hình ảnh khác",
         canonical_key: Some("Các chẩn đoán hình ảnh khác"),
         width: 19.83203125,
         align: OfficialCellAlign::LeftIndent,
