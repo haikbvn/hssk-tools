@@ -1,5 +1,0 @@
-{"key": "MIC001|17/06/2026 07:00:00", "pending": true, "ts": 1700000001.0}
-{"key": "MIC001|17/06/2026 07:00:00", "recordId": 9001, "ts": 1700000002.0}
-{"key": "MIC002|18/06/2026 07:00:00", "pending": true, "ts": 1700000003.0}
-{"key": "ABC\\|DEF|19/06/2026 07:00:00", "recordId": "rec-escaped", "ts": 1700000004.0}
-corrupt truncated line

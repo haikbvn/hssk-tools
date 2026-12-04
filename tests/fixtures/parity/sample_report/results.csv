@@ -1,3 +1,0 @@
-﻿row,identifier,status,patientId,recordId,message,warnings,timestamp
-2,2700020596A,CREATED,372954972,9001,created — Nguyễn Văn An,,2026-06-17T08:31:00
-3,027148003240,PENDING_VERIFY,,,"a previous run was interrupted while sending this row — verify on the website whether the record exists, then re-run with --retry-pending to send it",pulse=250 outside expected range 30–220,2026-06-17T08:31:01

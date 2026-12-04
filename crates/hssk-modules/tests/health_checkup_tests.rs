@@ -895,9 +895,9 @@ fn batch_runner_dry_run_live_code_10000_failure_and_isolated_ledger() {
     assert_eq!(key1, "001090012345|17/06/2026");
     assert_eq!(key2, "001188054321|17/06/2026");
 
-    // Pre-mark medical-history ledger for key1 -> MUST NOT skip health-checkup!
+    // Pre-mark other-module ledger for key1 -> MUST NOT skip health-checkup!
     store
-        .mark_done("medical-history", &key1, Some("1"), Some("888"), 100.0)
+        .mark_done("other-module", &key1, Some("1"), Some("888"), 100.0)
         .unwrap();
 
     // 1. Dry-run (Limit = 1): writes 9-key payload JSON, does NOT POST create
@@ -2113,4 +2113,41 @@ fn schema_hints_labels_and_user_guide_reflect_official_template() {
     assert!(en_text.contains("Column DC"));
     assert!(en_text.contains("offline") && en_text.contains("online"));
     assert!(!en_text.contains("yellow"));
+}
+
+#[test]
+fn create_op_isolates_search_api_error_and_propagates_auth_expired() {
+    let module = HealthCheckupModule;
+    let mapping = default_mapping();
+    let row = minimal_valid_row("001090012345");
+
+    // 1. HTTP 500 on patient search -> RowStatus::Failed with MessageCode::RowSearchFailed
+    let mut op_api_err = module
+        .make_batch_op_with_profile(BatchMode::Create, mapping.clone(), Some(test_profile()))
+        .unwrap();
+    let mut t_api_err = MockTransport {
+        replies: VecDeque::from([Err(HsskError::ApiError {
+            message: "HTTP 500 internal error".to_string(),
+            status: Some(500),
+            body: None,
+        })]),
+        calls: Vec::new(),
+    };
+    let prep = block_on_ready(op_api_err.prepare_row(&row, &mut t_api_err)).unwrap();
+    let early = prep
+        .early_outcome
+        .expect("HTTP 500 search error must return early RowStatus::Failed");
+    assert_eq!(early.status, RowStatus::Failed);
+    assert_eq!(early.msgs[0].code, MessageCode::RowSearchFailed);
+
+    // 2. AuthExpired on patient search -> propagates Err(HsskError::AuthExpired(_))
+    let mut op_auth_err = module
+        .make_batch_op_with_profile(BatchMode::Create, mapping, Some(test_profile()))
+        .unwrap();
+    let mut t_auth_err = MockTransport {
+        replies: VecDeque::from([Err(HsskError::AuthExpired("session expired".to_string()))]),
+        calls: Vec::new(),
+    };
+    let err = block_on_ready(op_auth_err.prepare_row(&row, &mut t_auth_err)).unwrap_err();
+    assert!(matches!(err, HsskError::AuthExpired(_)));
 }

@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 use hssk_jobs::operation::BatchMode;
-use hssk_modules::medical_history::api::resolve_patient;
+use hssk_modules::patient::resolve_patient;
 use hssk_modules::traits::ClinicalModule;
 use hssk_platform::api::adapters::find_patient_list;
 use hssk_platform::api::client::ApiClient;

@@ -56,7 +56,6 @@ pub use hssk_modules::catalogs::{
     parse_exam_types_json,
 };
 pub use hssk_modules::health_checkup::HealthCheckupModule;
-pub use hssk_modules::medical_history::MedicalHistoryModule;
 pub use hssk_modules::traits::{
     ClinicalModule, ExportModule, GuideSection, ModuleCapabilities, NavGroup,
 };

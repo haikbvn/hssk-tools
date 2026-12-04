@@ -32,7 +32,7 @@ pub struct ModuleCapabilities {
     pub supports_autofill: bool,
 }
 
-/// Contract implemented by every clinical batch-entry module (e.g. `medical-history`).
+/// Contract implemented by every clinical batch-entry module (e.g. `health-checkup`).
 pub trait ClinicalModule: Send + Sync {
     fn id(&self) -> &'static str;
     fn nav_group(&self) -> NavGroup;

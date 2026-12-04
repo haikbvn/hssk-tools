@@ -1,5 +1,4 @@
-//! HSSK `medical-history` API calls over `DynTransport<'_>`: patient search/resolve,
-//! record detail fetch, create, update, and delete.
+//! Module-agnostic HSSK patient search and exact-matching over `DynTransport<'_>`.
 
 use serde_json::{Map, Value};
 
@@ -11,11 +10,6 @@ use hssk_platform::events::{MessageCode, Msg, format_py_repr_str};
 use hssk_schema::mapping::{MultiMatchPolicy, SearchSpec};
 
 pub const SEARCH_PATH: &str = "/api/v1/report/patient/search";
-pub const CREATE_PATH: &str = "/api/v1/medical-record/medical-record/health-examination/create";
-pub const DETAIL_PATH: &str = "/api/v1/medical-record/medical-record/health-examination/get-detail";
-pub const UPDATE_PATH: &str = "/api/v1/medical-record/medical-record/health-examination/update";
-pub const DELETE_PATH: &str =
-    "/api/v1/medical-record/medical-record/medical-record-object-information/delete";
 
 pub const SEARCH_FIELDS: &[&str] = &[
     "fullname",
@@ -184,59 +178,4 @@ pub async fn resolve_patient(
         fullname,
         record: chosen,
     })
-}
-
-/// POST the create payload. Returns `(record_id_or_none, raw_response)`.
-pub async fn create_exam(
-    transport: DynTransport<'_>,
-    payload: &Value,
-) -> Result<(Option<Value>, Value), HsskError> {
-    let data = transport.post_json(CREATE_PATH, payload).await?;
-    Ok((extract_record_id(&data), data))
-}
-
-fn record_id_segment(id: &Value) -> String {
-    match id {
-        Value::String(s) => s.clone(),
-        Value::Number(n) => n.to_string(),
-        other => other.to_string(),
-    }
-}
-
-/// GET the full record structure for an existing medical record.
-pub async fn fetch_record_detail(
-    transport: DynTransport<'_>,
-    medical_record_id: &Value,
-) -> Result<Value, HsskError> {
-    let path = format!("{DETAIL_PATH}/{}", record_id_segment(medical_record_id));
-    let data = transport.get_json(&path, &[]).await?;
-    if let Value::Object(ref map) = data {
-        if let Some(Value::Object(inner)) = map.get("data") {
-            return Ok(Value::Object(inner.clone()));
-        }
-        return Ok(data);
-    }
-    Ok(Value::Object(Map::new()))
-}
-
-/// POST the update payload. Returns `(record_id_or_none, raw_response)`.
-pub async fn update_record(
-    transport: DynTransport<'_>,
-    payload: &Value,
-) -> Result<(Option<Value>, Value), HsskError> {
-    let data = transport.post_json(UPDATE_PATH, payload).await?;
-    Ok((extract_record_id(&data), data))
-}
-
-/// POST an empty-body (`Content-Length: 0`) delete for `medical_record_id`.
-///
-/// Returns `(medical_record_id, raw_response)` so the results table stays populated and the
-/// runner never emits `LogNoRecordId`.
-pub async fn delete_record(
-    transport: DynTransport<'_>,
-    medical_record_id: &Value,
-) -> Result<(Value, Value), HsskError> {
-    let path = format!("{DELETE_PATH}/{}", record_id_segment(medical_record_id));
-    let data = transport.post_empty(&path).await?;
-    Ok((medical_record_id.clone(), data))
 }

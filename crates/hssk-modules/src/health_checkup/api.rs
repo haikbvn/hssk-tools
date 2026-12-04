@@ -9,7 +9,7 @@ use hssk_platform::api::transport::DynTransport;
 use hssk_platform::errors::HsskError;
 use hssk_schema::schema::payload_invalid_error;
 
-pub use crate::medical_history::api::{ResolvedPatient, SEARCH_PATH, resolve_patient};
+pub use crate::patient::{ResolvedPatient, SEARCH_PATH, resolve_patient};
 
 pub const CREATE_PATH: &str = "/api/v1/medical-record/synchronized-create-medical-record-ex/create";
 pub const DELETE_4210_PATH: &str =

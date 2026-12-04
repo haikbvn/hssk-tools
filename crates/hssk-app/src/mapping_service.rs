@@ -195,16 +195,6 @@ impl MappingProfileService {
         if per_module_example.is_file() {
             return Some(per_module_example);
         }
-        if module_id == "medical-history" {
-            let root_primary = ws_dir.join(primary_name);
-            if root_primary.is_file() {
-                return Some(root_primary);
-            }
-            let root_example = ws_dir.join(example_name);
-            if root_example.is_file() {
-                return Some(root_example);
-            }
-        }
         None
     }
 

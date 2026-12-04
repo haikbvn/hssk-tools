@@ -22,6 +22,8 @@ data/
 output/
 .env
 config/mapping.yaml
+config/*/mapping.yaml
+config/*/mapping.update.yaml
 
 # OS
 .DS_Store

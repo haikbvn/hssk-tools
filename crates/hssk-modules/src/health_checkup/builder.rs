@@ -12,7 +12,6 @@ use hssk_schema::schema::payload_invalid_error;
 
 use crate::health_checkup::api::{CatalogCache, HealthcheckDetailItem, ResolvedPatient};
 use crate::health_checkup::schema;
-use crate::medical_history::builder::ensure_facility_resolved;
 
 #[derive(Clone, Copy)]
 struct BodyPartSpec {
@@ -1421,7 +1420,6 @@ pub async fn build(
 
 /// Ensure `medicalRecords.healthfacilitiesId` is non-empty before sending or dumping dry-run payload.
 pub fn ensure_facility_resolved_checkup(payload: &Value) -> Result<(), HsskError> {
-    // Reuse medical_history's facility check shape if wrapped, or check medicalRecords directly.
     let resolved = payload
         .get("medicalRecords")
         .and_then(|r| r.get("healthfacilitiesId"))
@@ -1433,10 +1431,7 @@ pub fn ensure_facility_resolved_checkup(payload: &Value) -> Result<(), HsskError
     if resolved {
         return Ok(());
     }
-    let wrapped = json!({
-        "medicalRecordInfo": {
-            "healthfacilitiesId": payload.get("medicalRecords").and_then(|r| r.get("healthfacilitiesId")).cloned().unwrap_or(Value::Null)
-        }
-    });
-    ensure_facility_resolved(&wrapped)
+    Err(payload_invalid_error(
+        "medicalRecords.healthfacilitiesId: missing facility ID — reload account profile or configure defaults.medicalRecordInfo.healthfacilitiesId",
+    ))
 }
