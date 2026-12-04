@@ -593,7 +593,8 @@ fn compose_vn_vowel(base: char, shape: Option<VnShape>, tone: Option<VnTone>) ->
     })
 }
 
-fn nfc_vietnamese(raw: &str) -> String {
+/// Compose Vietnamese NFD combining marks into NFC form.
+pub fn nfc_vietnamese(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut iter = raw.chars().peekable();
     while let Some(ch) = iter.next() {
@@ -778,7 +779,7 @@ fn resolve_headers_at_row(
         }
         let sub_text = subgroup_cells.get(c).map(clean_header).unwrap_or_default();
         if !sub_text.is_empty() {
-            current_subgroup = sub_text;
+            current_subgroup = sub_text.clone();
         }
         let leaf = leaf_cells.get(c).map(clean_header).unwrap_or_default();
 
@@ -789,12 +790,12 @@ fn resolve_headers_at_row(
             } else {
                 lookup.resolve_leaf_only(&leaf, mapping)
             }
-        } else if leaf.is_empty() && !current_subgroup.is_empty() {
-            let norm_sub = normalize_header_key(&current_subgroup);
+        } else if leaf.is_empty() && !sub_text.is_empty() {
+            let norm_sub = normalize_header_key(&sub_text);
             if let Some(&canon) = lookup.norm_to_canonical.get(&norm_sub) {
                 canon.to_string()
             } else {
-                nfc_vietnamese(&current_subgroup)
+                nfc_vietnamese(&sub_text)
             }
         } else {
             lookup.resolve_leaf_only(&leaf, mapping)
@@ -837,18 +838,20 @@ pub fn resolve_header_row(range: &calamine::Range<Data>, mapping: &MappingConfig
         return mapping.header_row;
     }
 
-    let mut first_multi_match: Option<usize> = None;
+    let mut best_multi_match: Option<(usize, usize)> = None;
     for candidate in [1usize, 2, 3, 4] {
         let (has_id, matched_cols) = header_row_match_score(range, candidate, mapping);
         if has_id {
             return candidate;
         }
-        if first_multi_match.is_none() && matched_cols >= 2 {
-            first_multi_match = Some(candidate);
+        if matched_cols >= 2
+            && best_multi_match.is_none_or(|(_, best_cols)| matched_cols > best_cols)
+        {
+            best_multi_match = Some((candidate, matched_cols));
         }
     }
 
-    first_multi_match.unwrap_or(mapping.header_row)
+    best_multi_match.map_or(mapping.header_row, |(row, _)| row)
 }
 
 /// Return `true` when `row_cells` (aligned with `headers`) looks like an inline template hint row.

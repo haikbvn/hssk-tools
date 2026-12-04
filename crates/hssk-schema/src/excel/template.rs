@@ -1,7 +1,8 @@
 //! Dynamically generate fill-in Excel templates (`.xlsx`) from [`RecordSchema`] + [`MappingConfig`].
 //!
-//! Produces a 3-row `"Dữ liệu"` sheet (section banners, group-tinted headers, inline hints)
-//! and a `"Hướng dẫn"` reference sheet with dynamic group navigation links and column catalog.
+//! Supports both the legacy 3-row layout (`"Dữ liệu"` + `"Hướng dẫn"` reference sheet) and
+//! the 4-row official layout ([`Official4RowLayout`] `"Dữ liệu"` + catalog sheets such as
+//! `"DM Mã đối tượng KSK"`, `"DM Địa chỉ"`, and `"DM Nghề nghiệp"`).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -665,7 +666,7 @@ fn add_validations_and_cf(
                 } else if CIRC_TARGETS.contains(&target) {
                     Some(
                         DataValidation::new()
-                            .allow_whole_number(DataValidationRule::Between(20, 250))
+                            .allow_decimal_number(DataValidationRule::Between(20.0, 250.0))
                             .ignore_blank(true)
                             .show_error_message(true)
                             .set_error_style(DataValidationErrorStyle::Warning)
@@ -1841,7 +1842,7 @@ fn build_numeric_or_date_validation(
     } else if CIRC_TARGETS.contains(&target) {
         Some(
             DataValidation::new()
-                .allow_whole_number(DataValidationRule::Between(20, 250))
+                .allow_decimal_number(DataValidationRule::Between(20.0, 250.0))
                 .ignore_blank(true)
                 .show_error_message(true)
                 .set_error_style(DataValidationErrorStyle::Warning)
@@ -1870,14 +1871,24 @@ fn build_numeric_or_date_validation(
         let formula = format!(
             "=OR(${col_letter}{anchor_row_1based}=\"\",${exam_col}{anchor_row_1based}=\"\",${col_letter}{anchor_row_1based}>=${exam_col}{anchor_row_1based})"
         );
+        let cleaned = header
+            .replace('*', "")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let label = if cleaned.is_empty() {
+            "Giờ kết thúc"
+        } else {
+            cleaned.as_str()
+        };
         Some(
             DataValidation::new()
                 .allow_custom(Formula::new(formula))
                 .ignore_blank(true)
                 .show_error_message(true)
                 .set_error_style(DataValidationErrorStyle::Warning)
-                .set_error_title("Giờ kết thúc")?
-                .set_error_message("Giờ kết thúc phải bằng hoặc sau Ngày khám.")?
+                .set_error_title(truncate_title(label))?
+                .set_error_message(format!("{label} phải bằng hoặc sau Ngày khám."))?
                 .show_input_message(false),
         )
     } else {
@@ -2549,16 +2560,7 @@ fn build_official_4row_workbook(
                 ws.write_formula_with_format(row, col, formula, fmt)?;
             } else if is_example_row {
                 let ex_idx = (row - OFFICIAL_FIRST_DATA_ROW) as usize;
-                let ex_val = if !matches!(col_def.examples[ex_idx].kind(), ExampleValKind::Empty) {
-                    col_def.examples[ex_idx]
-                } else {
-                    col_def
-                        .canonical_key
-                        .and_then(|k| mapping.columns.get(k))
-                        .and_then(|spec| find_field(schema, &spec.target))
-                        .map(|f| f.examples[ex_idx])
-                        .unwrap_or(ExampleVal::EMPTY)
-                };
+                let ex_val = col_def.examples[ex_idx];
                 if col_def.dropdown == OfficialColumnDropdown::ExamObjectRef
                     && let Some(cat) = catalogs
                     && !cat.exam_objects.is_empty()

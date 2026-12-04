@@ -12,7 +12,7 @@ use rust_xlsxwriter::{
 
 use hssk_platform::errors::HsskError;
 
-use crate::excel::reader::{CellValue, RawRow};
+use crate::excel::reader::{CellValue, RawRow, normalize_header_key};
 use crate::excel::style::{
     BORDER_HAIRLINE, FILL_ERR_HEADER, FILL_WHITE, FMT_INT, FMT_TEXT, FONT_NAME, GUIDE_TBL_HDR_BG,
     HERO_BG, TAB_ERROR, TAB_GUIDE, TEXT_BODY, TEXT_DARK, TEXT_MUTED, TEXT_PRIMARY,
@@ -31,6 +31,8 @@ pub const FAILED_ROWS_FILENAME: &str = "failed_rows.xlsx";
 const MAX_SUMMARY_DETAIL_ROWS: usize = 200;
 const IDENTIFIER_CANDIDATE_HEADERS: &[&str] = &[
     "Mã định danh",
+    "Số CCCD/Mã định danh công dân*",
+    "Số CCCD / Mã định danh",
     "CCCD / Mã BHYT",
     "Mã BHYT",
     "identifier",
@@ -159,6 +161,17 @@ fn summary_cell_format(align: FormatAlign, num_fmt: Option<&str>, color: u32) ->
 fn extract_identifier_label(raw_row: &RawRow) -> String {
     for candidate in IDENTIFIER_CANDIDATE_HEADERS {
         if let Some(val) = raw_row.cell_str(candidate) {
+            return val.to_string();
+        }
+        let norm_candidate = normalize_header_key(candidate);
+        if let Some(val) = raw_row.raw_strings.iter().find_map(|(header, value)| {
+            if normalize_header_key(header) == norm_candidate {
+                let trimmed = value.trim();
+                (!trimmed.is_empty()).then_some(trimmed)
+            } else {
+                None
+            }
+        }) {
             return val.to_string();
         }
     }

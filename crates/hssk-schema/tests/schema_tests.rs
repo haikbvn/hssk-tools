@@ -20,7 +20,7 @@ use hssk_schema::excel::failed_rows::{
 };
 use hssk_schema::excel::reader::{
     CellValue, OFFICIAL_FACILITY_COLUMN_HEADER, RawRow, STANDARD_DISPLAY_COLUMNS, check_headers,
-    make_dedup_key, normalize_header_key, read_rows, resolve_header_row,
+    make_dedup_key, nfc_vietnamese, normalize_header_key, read_rows, resolve_header_row,
 };
 use hssk_schema::excel::template::{
     ExamObjectCatalogRow, JobCatalogRow, ProvinceCatalogRow, TemplateCatalogData, TemplateMode,
@@ -2202,7 +2202,10 @@ fn official_4row_template_generation_catalogs_validations_and_delete_fallback() 
             is_auto_seq: false,
             required: true,
             dropdown: OfficialColumnDropdown::None,
-            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+            examples: [
+                ExampleVal::str("Nguyễn Văn An"),
+                ExampleVal::str("Trần Thị Bình"),
+            ],
         },
         OfficialColumnDef {
             header: "Tỉnh/Thành phố nơi ở hiện tại*",
@@ -2214,7 +2217,7 @@ fn official_4row_template_generation_catalogs_validations_and_delete_fallback() 
             is_auto_seq: false,
             required: true,
             dropdown: OfficialColumnDropdown::ProvinceRef,
-            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+            examples: [ExampleVal::str("Thành phố Hà Nội"), ExampleVal::EMPTY],
         },
         OfficialColumnDef {
             header: "Xã/Phường nơi ở hiện tại*",
@@ -2226,7 +2229,7 @@ fn official_4row_template_generation_catalogs_validations_and_delete_fallback() 
             is_auto_seq: false,
             required: true,
             dropdown: OfficialColumnDropdown::WardCascadeRef { province_col: 2 },
-            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+            examples: [ExampleVal::str("Phường Ba Đình"), ExampleVal::EMPTY],
         },
         OfficialColumnDef {
             header: "Số CCCD/Mã định danh công dân*",
@@ -2238,7 +2241,10 @@ fn official_4row_template_generation_catalogs_validations_and_delete_fallback() 
             is_auto_seq: false,
             required: true,
             dropdown: OfficialColumnDropdown::None,
-            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+            examples: [
+                ExampleVal::str("027148003240"),
+                ExampleVal::str("001099000111"),
+            ],
         },
         OfficialColumnDef {
             header: "Đối tượng Khám sức khỏe*",
@@ -2265,7 +2271,7 @@ fn official_4row_template_generation_catalogs_validations_and_delete_fallback() 
             is_auto_seq: false,
             required: false,
             dropdown: OfficialColumnDropdown::JobRef,
-            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+            examples: [ExampleVal::str("04 - Công nhân"), ExampleVal::EMPTY],
         },
         OfficialColumnDef {
             header: "Giới tính*",
@@ -2280,7 +2286,7 @@ fn official_4row_template_generation_catalogs_validations_and_delete_fallback() 
                 options: GENDER_OPTS,
                 strict: true,
             },
-            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+            examples: [ExampleVal::str("1"), ExampleVal::str("2")],
         },
         OfficialColumnDef {
             header: "Phân loại",
@@ -2295,7 +2301,7 @@ fn official_4row_template_generation_catalogs_validations_and_delete_fallback() 
                 options: GRADE_OPTS,
                 strict: false,
             },
-            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+            examples: [ExampleVal::str("1"), ExampleVal::str("1")],
         },
         OfficialColumnDef {
             header: "Phân loại",
@@ -2310,7 +2316,7 @@ fn official_4row_template_generation_catalogs_validations_and_delete_fallback() 
                 options: GRADE_OPTS,
                 strict: false,
             },
-            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+            examples: [ExampleVal::str("1"), ExampleVal::str("2")],
         },
         OfficialColumnDef {
             header: "",
@@ -3284,7 +3290,10 @@ fn official_4row_template_red_rich_text_headers() {
             is_auto_seq: false,
             required: true,
             dropdown: OfficialColumnDropdown::None,
-            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+            examples: [
+                ExampleVal::str("Nguyễn Văn An"),
+                ExampleVal::str("Trần Thị Bình"),
+            ],
         },
         OfficialColumnDef {
             header: "Cân nặng (kg)*",
@@ -3296,7 +3305,7 @@ fn official_4row_template_red_rich_text_headers() {
             is_auto_seq: false,
             required: true,
             dropdown: OfficialColumnDropdown::None,
-            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+            examples: [ExampleVal::str("62.5"), ExampleVal::EMPTY],
         },
         OfficialColumnDef {
             header: "Các bệnh về mắt (nếu có)",
@@ -3308,7 +3317,7 @@ fn official_4row_template_red_rich_text_headers() {
             is_auto_seq: false,
             required: false,
             dropdown: OfficialColumnDropdown::None,
-            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+            examples: [ExampleVal::str("Không"), ExampleVal::EMPTY],
         },
         OfficialColumnDef {
             header: "Hồng cầu (T/L)",
@@ -3320,7 +3329,7 @@ fn official_4row_template_red_rich_text_headers() {
             is_auto_seq: false,
             required: false,
             dropdown: OfficialColumnDropdown::None,
-            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+            examples: [ExampleVal::str("4.8"), ExampleVal::EMPTY],
         },
         OfficialColumnDef {
             header: "HBsAg",
@@ -3332,7 +3341,7 @@ fn official_4row_template_red_rich_text_headers() {
             is_auto_seq: false,
             required: false,
             dropdown: OfficialColumnDropdown::None,
-            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+            examples: [ExampleVal::str("Âm tính"), ExampleVal::EMPTY],
         },
         OfficialColumnDef {
             header: "Phân loại",
@@ -3344,7 +3353,7 @@ fn official_4row_template_red_rich_text_headers() {
             is_auto_seq: false,
             required: false,
             dropdown: OfficialColumnDropdown::None,
-            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+            examples: [ExampleVal::str("1"), ExampleVal::EMPTY],
         },
         OfficialColumnDef {
             header: "Mã bệnh theo ICD-10*\n(Ghi theo mã ICD-10)",
@@ -3356,7 +3365,7 @@ fn official_4row_template_red_rich_text_headers() {
             is_auto_seq: false,
             required: true,
             dropdown: OfficialColumnDropdown::None,
-            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+            examples: [ExampleVal::str("Z00"), ExampleVal::EMPTY],
         },
     ];
 
@@ -3677,4 +3686,839 @@ fn facility_code_extraction_and_mismatch_guard_cases() {
     assert_eq!(mapped_mismatch.code, MessageCode::RowFacilityMismatch);
     assert_eq!(mapped_mismatch.str_param("excel"), "88888");
     assert_eq!(mapped_mismatch.str_param("account"), "27084");
+}
+
+#[test]
+fn official_4row_examples_honor_empty_without_field_meta_fallback() {
+    static FIELDS: [FieldMeta; 3] = [
+        FieldMeta {
+            id: "fullname",
+            api_path: "fullname",
+            section: FieldSection::PatientDetail,
+            group: FieldGroup::PatientId,
+            kind: FieldKind::String,
+            default_value: FieldDefault::None,
+            is_desc: false,
+            is_money: false,
+            soft_range: None,
+            export_source: ExportSource::ListSummary,
+            label_vi: "Họ và tên*",
+            label_en: "Full name",
+            hint_vi: "",
+            range_label_vi: "",
+            examples: [
+                ExampleVal::str("Nguyễn Văn An"),
+                ExampleVal::str("Trần Thị Bình"),
+            ],
+        },
+        FieldMeta {
+            id: "rightEyeGlasses",
+            api_path: "rightEyeGlasses",
+            section: FieldSection::PatientDetail,
+            group: FieldGroup::Vitals,
+            kind: FieldKind::String,
+            default_value: FieldDefault::None,
+            is_desc: false,
+            is_money: false,
+            soft_range: None,
+            export_source: ExportSource::RequiresDetailFetch,
+            label_vi: "Có kính - Mắt phải",
+            label_en: "Right Eye (Glasses)",
+            hint_vi: "",
+            range_label_vi: "",
+            examples: [ExampleVal::str("10/10"), ExampleVal::str("10/10")],
+        },
+        FieldMeta {
+            id: "obgynType",
+            api_path: "obgynType",
+            section: FieldSection::RecordInfo,
+            group: FieldGroup::OrganSystems,
+            kind: FieldKind::String,
+            default_value: FieldDefault::None,
+            is_desc: false,
+            is_money: false,
+            soft_range: None,
+            export_source: ExportSource::RequiresDetailFetch,
+            label_vi: "Phân loại sản phụ khoa",
+            label_en: "OB/GYN grade",
+            hint_vi: "",
+            range_label_vi: "",
+            examples: [ExampleVal::str("1"), ExampleVal::str("1")],
+        },
+    ];
+
+    static SECTIONS: [OfficialSectionSpan; 2] = [
+        OfficialSectionSpan {
+            title: "I. THÔNG TIN HÀNH CHÍNH",
+            description: "Thông tin định danh.",
+            start_col: 0,
+            end_col: 0,
+            merge_rows_1_2: true,
+            banner_bg: 0x1F4E79,
+            header_bg: 0xDEEBF7,
+            hint_bg: 0xF4F8FC,
+            border_color: 0x8FB4D9,
+        },
+        OfficialSectionSpan {
+            title: "III. KHÁM LÂM SÀNG",
+            description: "Khám chuyên khoa.",
+            start_col: 1,
+            end_col: 2,
+            merge_rows_1_2: false,
+            banner_bg: 0x0E7490,
+            header_bg: 0xD9F0F5,
+            hint_bg: 0xF2FAFC,
+            border_color: 0x6DB9CC,
+        },
+    ];
+
+    static SUB_GROUPS: [OfficialSubGroupSpan; 2] = [
+        OfficialSubGroupSpan {
+            title: "KHÁM MẮT",
+            start_col: 1,
+            end_col: 1,
+            merge_rows_2_3: false,
+            bg: 0xA8DCE8,
+            fg: 0x0B4F63,
+            border_color: 0x6DB9CC,
+            top_border_color: 0x0E7490,
+        },
+        OfficialSubGroupSpan {
+            title: "KHÁM SẢN PHỤ KHOA (đối với nữ)",
+            start_col: 2,
+            end_col: 2,
+            merge_rows_2_3: false,
+            bg: 0xA8DCE8,
+            fg: 0x0B4F63,
+            border_color: 0x6DB9CC,
+            top_border_color: 0x0E7490,
+        },
+    ];
+
+    static COLUMNS: [OfficialColumnDef; 3] = [
+        OfficialColumnDef {
+            header: "Họ và tên*",
+            hint: "Họ và tên (bắt buộc)",
+            canonical_key: Some("Họ và tên*"),
+            width: 24.0,
+            align: OfficialCellAlign::LeftIndent,
+            num_format: None,
+            is_auto_seq: false,
+            required: true,
+            dropdown: OfficialColumnDropdown::None,
+            examples: [
+                ExampleVal::str("Nguyễn Văn An"),
+                ExampleVal::str("Trần Thị Bình"),
+            ],
+        },
+        OfficialColumnDef {
+            header: "Có kính - Mắt phải",
+            hint: "Thị lực",
+            canonical_key: Some("KHÁM MẮT > Có kính - Mắt phải"),
+            width: 18.0,
+            align: OfficialCellAlign::Center,
+            num_format: None,
+            is_auto_seq: false,
+            required: false,
+            dropdown: OfficialColumnDropdown::None,
+            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+        },
+        OfficialColumnDef {
+            header: "Phân loại",
+            hint: "1-5",
+            canonical_key: Some("KHÁM SẢN PHỤ KHOA (đối với nữ) > Phân loại"),
+            width: 18.0,
+            align: OfficialCellAlign::Center,
+            num_format: None,
+            is_auto_seq: false,
+            required: false,
+            dropdown: OfficialColumnDropdown::None,
+            examples: [ExampleVal::EMPTY, ExampleVal::str("1")],
+        },
+    ];
+
+    static LAYOUT: Official4RowLayout = Official4RowLayout {
+        sheet_name: "Dữ liệu",
+        freeze_rows: 4,
+        freeze_cols: 1,
+        data_row_count: 10,
+        sections: &SECTIONS,
+        sub_groups: &SUB_GROUPS,
+        columns: &COLUMNS,
+    };
+
+    struct VerbatimExamplesSchema;
+    impl RecordSchema for VerbatimExamplesSchema {
+        fn module_id(&self) -> &'static str {
+            "verbatim-examples"
+        }
+        fn fields(&self) -> &'static [FieldMeta] {
+            &FIELDS
+        }
+        fn record_info_targets(&self) -> HashSet<&'static str> {
+            record_info_targets_from_fields(&FIELDS)
+        }
+        fn patient_detail_targets(&self) -> HashSet<&'static str> {
+            patient_detail_targets_from_fields(&FIELDS)
+        }
+        fn field_by_id(&self, id: &str) -> Option<&'static FieldMeta> {
+            field_by_id_from_fields(&FIELDS, id)
+        }
+        fn validate_payload(&self, payload: &Value) -> Result<(), HsskError> {
+            validate_payload_against_schema(self, payload)
+        }
+        fn official_4row_layout(&self) -> Option<&'static Official4RowLayout> {
+            Some(&LAYOUT)
+        }
+    }
+
+    let yaml = r#"
+header_row: 1
+identifier:
+  column: "Họ và tên*"
+columns:
+  "Họ và tên*": { target: fullname, type: str, required: true }
+  "KHÁM MẮT > Có kính - Mắt phải": { target: rightEyeGlasses, type: str }
+  "KHÁM SẢN PHỤ KHOA (đối với nữ) > Phân loại": { target: obgynType, type: str }
+"#;
+    let schema = VerbatimExamplesSchema;
+    let mapping = parse_mapping_for_schema(yaml, None, &schema, "verbatim").unwrap();
+    let dir = tempdir().unwrap();
+    let out_path = dir.path().join("verbatim_examples.xlsx");
+    make_template_with_catalogs(
+        &out_path,
+        &mapping,
+        &schema,
+        None,
+        TemplateOptions {
+            mode: TemplateMode::Create,
+            examples: true,
+            protect: false,
+        },
+    )
+    .unwrap();
+
+    let rows = read_rows::<fn(Msg)>(&out_path, &mapping, None).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].cell_str("Họ và tên*"), Some("Nguyễn Văn An"));
+    assert_eq!(rows[0].cell_str("KHÁM MẮT > Có kính - Mắt phải"), None);
+    assert_eq!(
+        rows[0].cell_str("KHÁM SẢN PHỤ KHOA (đối với nữ) > Phân loại"),
+        None
+    );
+
+    assert_eq!(rows[1].cell_str("Họ và tên*"), Some("Trần Thị Bình"));
+    assert_eq!(rows[1].cell_str("KHÁM MẮT > Có kính - Mắt phải"), None);
+    assert_eq!(
+        rows[1].cell_str("KHÁM SẢN PHỤ KHOA (đối với nữ) > Phân loại"),
+        Some("1")
+    );
+}
+
+#[test]
+fn circumference_validation_uses_decimal_range_and_finish_date_uses_dynamic_header() {
+    static FIELDS: [FieldMeta; 5] = [
+        FieldMeta {
+            id: "fullname",
+            api_path: "fullname",
+            section: FieldSection::PatientDetail,
+            group: FieldGroup::PatientId,
+            kind: FieldKind::String,
+            default_value: FieldDefault::None,
+            is_desc: false,
+            is_money: false,
+            soft_range: None,
+            export_source: ExportSource::ListSummary,
+            label_vi: "Họ và tên*",
+            label_en: "Full name",
+            hint_vi: "",
+            range_label_vi: "",
+            examples: [ExampleVal::str("Nguyễn Văn An"), ExampleVal::EMPTY],
+        },
+        FieldMeta {
+            id: "chestCircumference",
+            api_path: "chestCircumference",
+            section: FieldSection::PatientDetail,
+            group: FieldGroup::Vitals,
+            kind: FieldKind::Float,
+            default_value: FieldDefault::None,
+            is_desc: false,
+            is_money: false,
+            soft_range: None,
+            export_source: ExportSource::RequiresDetailFetch,
+            label_vi: "Vòng ngực (cm)",
+            label_en: "Chest",
+            hint_vi: "cm",
+            range_label_vi: "",
+            examples: [ExampleVal::float(86.5), ExampleVal::EMPTY],
+        },
+        FieldMeta {
+            id: "waistCircumference",
+            api_path: "waistCircumference",
+            section: FieldSection::PatientDetail,
+            group: FieldGroup::Vitals,
+            kind: FieldKind::Float,
+            default_value: FieldDefault::None,
+            is_desc: false,
+            is_money: false,
+            soft_range: None,
+            export_source: ExportSource::RequiresDetailFetch,
+            label_vi: "Vòng bụng (cm)",
+            label_en: "Waist",
+            hint_vi: "cm",
+            range_label_vi: "",
+            examples: [ExampleVal::float(74.5), ExampleVal::EMPTY],
+        },
+        FieldMeta {
+            id: "examinationDate",
+            api_path: "examinationDate",
+            section: FieldSection::RecordInfo,
+            group: FieldGroup::VisitInfo,
+            kind: FieldKind::Date,
+            default_value: FieldDefault::None,
+            is_desc: false,
+            is_money: false,
+            soft_range: None,
+            export_source: ExportSource::ListSummary,
+            label_vi: "Ngày khám*",
+            label_en: "Exam Date",
+            hint_vi: "",
+            range_label_vi: "",
+            examples: [
+                ExampleVal::datetime(2026, 6, 17, 7, 0, 0),
+                ExampleVal::EMPTY,
+            ],
+        },
+        FieldMeta {
+            id: "finishExaminationDate",
+            api_path: "finishExaminationDate",
+            section: FieldSection::RecordInfo,
+            group: FieldGroup::Diagnosis,
+            kind: FieldKind::Date,
+            default_value: FieldDefault::None,
+            is_desc: false,
+            is_money: false,
+            soft_range: None,
+            export_source: ExportSource::RequiresDetailFetch,
+            label_vi: "Ngày kết luận*",
+            label_en: "Finish Date",
+            hint_vi: "",
+            range_label_vi: "",
+            examples: [
+                ExampleVal::datetime(2026, 6, 17, 17, 0, 0),
+                ExampleVal::EMPTY,
+            ],
+        },
+    ];
+
+    static SECTIONS: [OfficialSectionSpan; 2] = [
+        OfficialSectionSpan {
+            title: "I. HÀNH CHÍNH",
+            description: "Thông tin.",
+            start_col: 0,
+            end_col: 0,
+            merge_rows_1_2: true,
+            banner_bg: 0x1F4E79,
+            header_bg: 0xDEEBF7,
+            hint_bg: 0xF4F8FC,
+            border_color: 0x8FB4D9,
+        },
+        OfficialSectionSpan {
+            title: "II. THỂ LỰC & KẾT LUẬN",
+            description: "Chỉ số và ngày.",
+            start_col: 1,
+            end_col: 4,
+            merge_rows_1_2: true,
+            banner_bg: 0x0E7490,
+            header_bg: 0xD9F0F5,
+            hint_bg: 0xF2FAFC,
+            border_color: 0x6DB9CC,
+        },
+    ];
+
+    static COLUMNS: [OfficialColumnDef; 5] = [
+        OfficialColumnDef {
+            header: "Họ và tên*",
+            hint: "Họ tên",
+            canonical_key: Some("Họ và tên*"),
+            width: 24.0,
+            align: OfficialCellAlign::LeftIndent,
+            num_format: None,
+            is_auto_seq: false,
+            required: true,
+            dropdown: OfficialColumnDropdown::None,
+            examples: [ExampleVal::str("Nguyễn Văn An"), ExampleVal::EMPTY],
+        },
+        OfficialColumnDef {
+            header: "Vòng ngực (cm)",
+            hint: "cm",
+            canonical_key: Some("Vòng ngực (cm)"),
+            width: 16.0,
+            align: OfficialCellAlign::Center,
+            num_format: None,
+            is_auto_seq: false,
+            required: false,
+            dropdown: OfficialColumnDropdown::None,
+            examples: [ExampleVal::float(86.5), ExampleVal::EMPTY],
+        },
+        OfficialColumnDef {
+            header: "Vòng bụng (cm)",
+            hint: "cm",
+            canonical_key: Some("Vòng bụng (cm)"),
+            width: 16.0,
+            align: OfficialCellAlign::Center,
+            num_format: None,
+            is_auto_seq: false,
+            required: false,
+            dropdown: OfficialColumnDropdown::None,
+            examples: [ExampleVal::float(74.5), ExampleVal::EMPTY],
+        },
+        OfficialColumnDef {
+            header: "Ngày khám*",
+            hint: "dd/mm/yyyy",
+            canonical_key: Some("Ngày khám*"),
+            width: 16.0,
+            align: OfficialCellAlign::Center,
+            num_format: Some("dd/mm/yyyy"),
+            is_auto_seq: false,
+            required: true,
+            dropdown: OfficialColumnDropdown::None,
+            examples: [
+                ExampleVal::datetime(2026, 6, 17, 7, 0, 0),
+                ExampleVal::EMPTY,
+            ],
+        },
+        OfficialColumnDef {
+            header: "Ngày kết luận*",
+            hint: "dd/mm/yyyy",
+            canonical_key: Some("Ngày kết luận*"),
+            width: 18.0,
+            align: OfficialCellAlign::Center,
+            num_format: Some("dd/mm/yyyy"),
+            is_auto_seq: false,
+            required: true,
+            dropdown: OfficialColumnDropdown::None,
+            examples: [
+                ExampleVal::datetime(2026, 6, 17, 17, 0, 0),
+                ExampleVal::EMPTY,
+            ],
+        },
+    ];
+
+    static LAYOUT: Official4RowLayout = Official4RowLayout {
+        sheet_name: "Dữ liệu",
+        freeze_rows: 4,
+        freeze_cols: 1,
+        data_row_count: 10,
+        sections: &SECTIONS,
+        sub_groups: &[],
+        columns: &COLUMNS,
+    };
+
+    struct ValidationTestSchema {
+        with_official: bool,
+    }
+    impl RecordSchema for ValidationTestSchema {
+        fn module_id(&self) -> &'static str {
+            "validation-test"
+        }
+        fn fields(&self) -> &'static [FieldMeta] {
+            &FIELDS
+        }
+        fn record_info_targets(&self) -> HashSet<&'static str> {
+            record_info_targets_from_fields(&FIELDS)
+        }
+        fn patient_detail_targets(&self) -> HashSet<&'static str> {
+            patient_detail_targets_from_fields(&FIELDS)
+        }
+        fn field_by_id(&self, id: &str) -> Option<&'static FieldMeta> {
+            field_by_id_from_fields(&FIELDS, id)
+        }
+        fn validate_payload(&self, payload: &Value) -> Result<(), HsskError> {
+            validate_payload_against_schema(self, payload)
+        }
+        fn official_4row_layout(&self) -> Option<&'static Official4RowLayout> {
+            self.with_official.then_some(&LAYOUT)
+        }
+    }
+
+    let yaml = r#"
+header_row: 1
+identifier:
+  column: "Họ và tên*"
+columns:
+  "Họ và tên*": { target: fullname, type: str, required: true }
+  "Vòng ngực (cm)": { target: chestCircumference, type: float }
+  "Vòng bụng (cm)": { target: waistCircumference, type: float }
+  "Ngày khám*": { target: examinationDate, type: datetime, out_format: "%d/%m/%Y", required: true }
+  "Ngày kết luận*": { target: finishExaminationDate, type: datetime, out_format: "%d/%m/%Y", required: true }
+"#;
+
+    let dir = tempdir().unwrap();
+
+    // 1. Official 4-row template
+    let official_schema = ValidationTestSchema {
+        with_official: true,
+    };
+    let mapping = parse_mapping_for_schema(yaml, None, &official_schema, "val_off").unwrap();
+    let official_path = dir.path().join("official_validations.xlsx");
+    make_template_with_catalogs(
+        &official_path,
+        &mapping,
+        &official_schema,
+        None,
+        TemplateOptions::default(),
+    )
+    .unwrap();
+    let entries = read_xlsx_entries(&official_path);
+    let sheet1 = String::from_utf8(entries["xl/worksheets/sheet1.xml"].clone()).unwrap();
+    let validations: Vec<&str> = sheet1
+        .split("<dataValidation ")
+        .skip(1)
+        .map(|s| s.split("</dataValidation>").next().unwrap_or(""))
+        .collect();
+
+    for sqref in ["B5:B14", "C5:C14"] {
+        let dv = validations
+            .iter()
+            .find(|v| v.contains(sqref))
+            .unwrap_or_else(|| panic!("missing dataValidation for {sqref}: {sheet1}"));
+        assert!(
+            dv.contains("type=\"decimal\""),
+            "expected decimal validation for {sqref}: {dv}"
+        );
+        assert!(
+            !dv.contains("type=\"whole\""),
+            "must not use whole-number validation for {sqref}: {dv}"
+        );
+        assert!(
+            dv.contains("<formula1>20</formula1>") && dv.contains("<formula2>250</formula2>"),
+            "expected 20..250 bounds for {sqref}: {dv}"
+        );
+    }
+
+    let finish_dv = validations
+        .iter()
+        .find(|v| v.contains("E5:E14"))
+        .expect("missing finishExaminationDate dataValidation on E5:E14");
+    assert!(
+        finish_dv.contains("errorTitle=\"Ngày kết luận\""),
+        "expected dynamic errorTitle without '*': {finish_dv}"
+    );
+    assert!(
+        finish_dv.contains("error=\"Ngày kết luận phải bằng hoặc sau Ngày khám.\""),
+        "expected dynamic error message: {finish_dv}"
+    );
+    assert!(
+        !finish_dv.contains("Giờ kết thúc"),
+        "must not hardcode 'Giờ kết thúc': {finish_dv}"
+    );
+
+    // 1b. Long multiline finishExaminationDate header trims '*' / newlines and truncates title <= 32 UTF-16 units
+    static LONG_FINISH_COLS: [OfficialColumnDef; 2] = [
+        OfficialColumnDef {
+            header: "Ngày khám*",
+            hint: "dd/mm/yyyy",
+            canonical_key: Some("Ngày khám*"),
+            width: 16.0,
+            align: OfficialCellAlign::Center,
+            num_format: Some("dd/mm/yyyy"),
+            is_auto_seq: false,
+            required: true,
+            dropdown: OfficialColumnDropdown::None,
+            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+        },
+        OfficialColumnDef {
+            header: "Ngày kết luận khám sức khỏe định kỳ*\n(dd/mm/yyyy)",
+            hint: "dd/mm/yyyy",
+            canonical_key: Some("Ngày kết luận khám sức khỏe định kỳ*\n(dd/mm/yyyy)"),
+            width: 24.0,
+            align: OfficialCellAlign::Center,
+            num_format: Some("dd/mm/yyyy"),
+            is_auto_seq: false,
+            required: true,
+            dropdown: OfficialColumnDropdown::None,
+            examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+        },
+    ];
+    static LONG_FINISH_SECTIONS: [OfficialSectionSpan; 1] = [OfficialSectionSpan {
+        title: "I. KẾT LUẬN",
+        description: "Ngày.",
+        start_col: 0,
+        end_col: 1,
+        merge_rows_1_2: true,
+        banner_bg: 0x0E7490,
+        header_bg: 0xD9F0F5,
+        hint_bg: 0xF2FAFC,
+        border_color: 0x6DB9CC,
+    }];
+    static LONG_FINISH_LAYOUT: Official4RowLayout = Official4RowLayout {
+        sheet_name: "Dữ liệu",
+        freeze_rows: 4,
+        freeze_cols: 0,
+        data_row_count: 10,
+        sections: &LONG_FINISH_SECTIONS,
+        sub_groups: &[],
+        columns: &LONG_FINISH_COLS,
+    };
+    struct LongFinishSchema;
+    impl RecordSchema for LongFinishSchema {
+        fn module_id(&self) -> &'static str {
+            "long-finish"
+        }
+        fn fields(&self) -> &'static [FieldMeta] {
+            &FIELDS
+        }
+        fn record_info_targets(&self) -> HashSet<&'static str> {
+            record_info_targets_from_fields(&FIELDS)
+        }
+        fn patient_detail_targets(&self) -> HashSet<&'static str> {
+            patient_detail_targets_from_fields(&FIELDS)
+        }
+        fn field_by_id(&self, id: &str) -> Option<&'static FieldMeta> {
+            field_by_id_from_fields(&FIELDS, id)
+        }
+        fn validate_payload(&self, payload: &Value) -> Result<(), HsskError> {
+            validate_payload_against_schema(self, payload)
+        }
+        fn official_4row_layout(&self) -> Option<&'static Official4RowLayout> {
+            Some(&LONG_FINISH_LAYOUT)
+        }
+    }
+    let long_yaml = r#"
+header_row: 1
+identifier:
+  column: "Ngày khám*"
+columns:
+  "Ngày khám*": { target: examinationDate, type: datetime, out_format: "%d/%m/%Y", required: true }
+  "Ngày kết luận khám sức khỏe định kỳ*\n(dd/mm/yyyy)": { target: finishExaminationDate, type: datetime, out_format: "%d/%m/%Y", required: true }
+"#;
+    let long_schema = LongFinishSchema;
+    let long_mapping = parse_mapping_for_schema(long_yaml, None, &long_schema, "long_fin").unwrap();
+    let long_path = dir.path().join("long_finish_validation.xlsx");
+    make_template_with_catalogs(
+        &long_path,
+        &long_mapping,
+        &long_schema,
+        None,
+        TemplateOptions::default(),
+    )
+    .unwrap();
+    let long_entries = read_xlsx_entries(&long_path);
+    let long_sheet1 = String::from_utf8(long_entries["xl/worksheets/sheet1.xml"].clone()).unwrap();
+    let long_dv = long_sheet1
+        .split("<dataValidation ")
+        .skip(1)
+        .map(|s| s.split("</dataValidation>").next().unwrap_or(""))
+        .find(|v| v.contains("B5:B14"))
+        .expect("missing B5:B14 validation");
+    let title_val = long_dv
+        .split("errorTitle=\"")
+        .nth(1)
+        .and_then(|s| s.split('"').next())
+        .expect("missing errorTitle");
+    assert!(
+        title_val.encode_utf16().count() <= 32,
+        "errorTitle exceeds 32 UTF-16 units: {title_val:?}"
+    );
+    assert!(
+        !title_val.contains('*') && !title_val.contains('\n'),
+        "errorTitle must strip '*' and newlines: {title_val:?}"
+    );
+    assert!(
+        long_dv.contains("error=\"Ngày kết luận khám sức khỏe định kỳ (dd/mm/yyyy) phải bằng hoặc sau Ngày khám.\""),
+        "expected cleaned dynamic error message: {long_dv}"
+    );
+
+    // 2. Legacy 3-row template also uses decimal validation for CIRC_TARGETS
+    let legacy_schema = ValidationTestSchema {
+        with_official: false,
+    };
+    let legacy_path = dir.path().join("legacy_validations.xlsx");
+    make_template(
+        &legacy_schema,
+        &mapping,
+        TemplateMode::Create,
+        &legacy_path,
+        false,
+        false,
+    )
+    .unwrap();
+    let legacy_entries = read_xlsx_entries(&legacy_path);
+    let legacy_sheet1 =
+        String::from_utf8(legacy_entries["xl/worksheets/sheet1.xml"].clone()).unwrap();
+    let legacy_validations: Vec<&str> = legacy_sheet1
+        .split("<dataValidation ")
+        .skip(1)
+        .map(|s| s.split("</dataValidation>").next().unwrap_or(""))
+        .collect();
+    for sqref in ["B4:B1003", "C4:C1003"] {
+        let dv = legacy_validations
+            .iter()
+            .find(|v| v.contains(sqref))
+            .unwrap_or_else(|| {
+                panic!("missing legacy dataValidation for {sqref}: {legacy_sheet1}")
+            });
+        assert!(
+            dv.contains("type=\"decimal\"")
+                && dv.contains("<formula1>20</formula1>")
+                && dv.contains("<formula2>250</formula2>"),
+            "expected decimal 20..250 validation in legacy template for {sqref}: {dv}"
+        );
+    }
+}
+
+#[test]
+fn reader_public_nfc_vietnamese_and_blank_leaf_subgroup_and_max_match_header_row() {
+    // 1. Public `nfc_vietnamese` composes Vietnamese NFD sequences
+    assert_eq!(
+        nfc_vietnamese("Ba\u{0323}ch ca\u{0302}\u{0300}u"),
+        "Bạch cầu"
+    );
+
+    let dir = tempdir().unwrap();
+
+    // 2. Empty Row-3 leaf under a carried-over sub-group does not fabricate a duplicate header
+    let carried_path = dir.path().join("carried_subgroup_blank_leaf.xlsx");
+    {
+        let mut wb = rust_xlsxwriter::Workbook::new();
+        let ws = wb.add_worksheet();
+        ws.set_name("Dữ liệu").unwrap();
+        // Row 1 (idx 0): Sections
+        ws.merge_range(0, 0, 1, 0, "I. HÀNH CHÍNH", &Default::default())
+            .unwrap();
+        ws.merge_range(0, 1, 0, 3, "III. KHÁM LÂM SÀNG", &Default::default())
+            .unwrap();
+        // Row 2 (idx 1): Sub-group spans cols 1..=2; col 3 is vertically merged Row 2..3
+        ws.merge_range(1, 1, 1, 2, "KHÁM MẮT", &Default::default())
+            .unwrap();
+        ws.merge_range(1, 3, 2, 3, "Các xét nghiệm khác", &Default::default())
+            .unwrap();
+        // Row 3 (idx 2): Leaf headers — col 2 intentionally blank under "KHÁM MẮT"
+        ws.write_string(2, 0, "Họ và tên*").unwrap();
+        ws.write_string(2, 1, "Phân loại").unwrap();
+        // col 2 left blank under carried-over "KHÁM MẮT"
+        // col 3 covered by vertical merge ("Các xét nghiệm khác", non-empty sub_text)
+        // Row 4 (idx 3): Data
+        ws.write_string(3, 0, "Nguyễn Văn An").unwrap();
+        ws.write_string(3, 1, "1").unwrap();
+        ws.write_string(3, 3, "Âm tính").unwrap();
+        wb.save(&carried_path).unwrap();
+    }
+
+    let mapping_yaml = r#"
+header_row: 1
+identifier:
+  column: "Họ và tên*"
+columns:
+  "Họ và tên*": { target: fullname, type: str, required: true }
+  "KHÁM MẮT > Phân loại": { target: eyeType, type: str }
+  "Các xét nghiệm khác": { target: otherTests, type: str }
+"#;
+    let mapping = parse_mapping_str(mapping_yaml, "carried").unwrap();
+    let mut warnings = Vec::new();
+    let rows = read_rows(&carried_path, &mapping, Some(|m| warnings.push(m))).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].cell_str("Họ và tên*"), Some("Nguyễn Văn An"));
+    assert_eq!(rows[0].cell_str("KHÁM MẮT > Phân loại"), Some("1"));
+    assert_eq!(rows[0].cell_str("Các xét nghiệm khác"), Some("Âm tính"));
+    assert!(
+        warnings.is_empty(),
+        "blank leaf under carried-over sub-group must not fabricate an unmapped 'KHÁM MẮT' warning: {:?}",
+        warnings.iter().map(render_en).collect::<Vec<_>>()
+    );
+
+    // 3. `resolve_header_row` without `has_id` picks candidate in [1,2,3,4] with MAX matched_cols
+    let max_match_path = dir.path().join("no_id_max_match.xlsx");
+    {
+        let mut wb = rust_xlsxwriter::Workbook::new();
+        let ws = wb.add_worksheet();
+        ws.set_name("Dữ liệu").unwrap();
+        // Row 2 (idx 1) has 2 incidental matches ("Nghề nghiệp", "Ghi chú")
+        ws.write_string(1, 0, "Nghề nghiệp").unwrap();
+        ws.write_string(1, 1, "Ghi chú").unwrap();
+        // Row 4 (idx 3) has 4 real header matches (identifier column omitted)
+        ws.write_string(3, 0, "Họ và tên*").unwrap();
+        ws.write_string(3, 1, "Nghề nghiệp").unwrap();
+        ws.write_string(3, 2, "Cân nặng").unwrap();
+        ws.write_string(3, 3, "Chiều cao").unwrap();
+        wb.save(&max_match_path).unwrap();
+    }
+    let no_id_yaml = r#"
+header_row: 1
+identifier:
+  column: "Mã định danh"
+columns:
+  "Mã định danh": { target: medicalIdentifierCode, type: str, required: true }
+  "Họ và tên*": { target: fullname, type: str }
+  "Nghề nghiệp": { target: jobId, type: str }
+  "Cân nặng": { target: weight, type: float }
+  "Chiều cao": { target: height, type: float }
+  "Ghi chú": { target: note, type: str }
+"#;
+    let no_id_mapping = parse_mapping_str(no_id_yaml, "no_id").unwrap();
+    let mut cal_wb = open_workbook_auto(&max_match_path).unwrap();
+    let range = cal_wb.worksheet_range("Dữ liệu").unwrap();
+    assert_eq!(resolve_header_row(&range, &no_id_mapping), 4);
+}
+
+#[test]
+fn failed_rows_summary_extracts_citizen_id_variants_with_normalization() {
+    let dir = tempdir().unwrap();
+
+    // 1. Canonical health-checkup header with NFD Vietnamese
+    let nfd_header =
+        "So\u{0302}\u{0301} CCCD/Ma\u{0303} đi\u{0323}nh danh co\u{0302}ng da\u{0302}n*";
+    let raw1 = RawRow::from_strings(
+        5,
+        IndexMap::from([
+            (nfd_header.to_string(), "001090012345".to_string()),
+            ("Họ và tên*".to_string(), "Nguyễn Văn An".to_string()),
+        ]),
+    );
+
+    // 2. Spaced variant without '*'
+    let raw2 = RawRow::from_strings(
+        6,
+        IndexMap::from([
+            (
+                "Số  CCCD / Mã  định danh".to_string(),
+                "001188054321".to_string(),
+            ),
+            ("Họ và tên*".to_string(), "Trần Thị Bình".to_string()),
+        ]),
+    );
+
+    let failed = vec![
+        FailedRowEntry {
+            raw_row: &raw1,
+            diagnostic: "Lỗi mẫu 1".to_string(),
+        },
+        FailedRowEntry {
+            raw_row: &raw2,
+            diagnostic: "Lỗi mẫu 2".to_string(),
+        },
+    ];
+
+    let out = write_failed_rows_in_dir(dir.path(), &failed)
+        .unwrap()
+        .unwrap();
+    let mut wb = open_workbook_auto(&out).unwrap();
+    let summary = wb.worksheet_range("Tóm tắt lỗi").unwrap();
+    let text: Vec<String> = summary
+        .rows()
+        .flat_map(|r| r.iter().map(|c| c.to_string()))
+        .collect();
+    assert!(
+        text.iter().any(|s| s == "001090012345"),
+        "expected normalized citizen ID 001090012345 in Tóm tắt lỗi: {text:?}"
+    );
+    assert!(
+        text.iter().any(|s| s == "001188054321"),
+        "expected normalized citizen ID 001188054321 in Tóm tắt lỗi: {text:?}"
+    );
+    assert!(
+        !text.iter().any(|s| s.starts_with("Dòng gốc")),
+        "must not fall back to generic row label when citizen ID header matches: {text:?}"
+    );
 }
