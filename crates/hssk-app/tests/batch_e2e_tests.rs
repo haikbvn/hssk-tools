@@ -1,6 +1,5 @@
-//! End-to-end wiremock Create / Update / Delete `BatchService` integration tests
-//! (migrated from `crates/hssk-core/tests/pipeline_and_ops_tests.rs` plus SQLite WAL
-//! `runs` history and `failed_rows.xlsx` coverage).
+//! End-to-end wiremock Create / Delete `BatchService` integration tests for `HealthCheckupModule`
+//! (`health-checkup`), including SQLite WAL `runs` history and `failed_rows.xlsx` coverage.
 
 use std::fs;
 use std::path::Path;
@@ -10,30 +9,54 @@ use std::time::{Duration, Instant};
 use calamine::{Data, Reader, open_workbook_auto};
 use serde_json::{Value, json};
 use tempfile::tempdir;
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{body_json, method, path};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 use zeroize::Zeroizing;
 
 use hssk_app::{
     BatchMode, BatchRunRequest, BatchService, Callbacks, ExecutionMode, FAILED_ROWS_FILENAME,
-    HealthCheckupModule, HistoryService, LiveConfirmation, MappingProfileService,
-    MedicalHistoryModule, ModuleRegistry, OFFICIAL_FACILITY_COLUMN_HEADER, TemplateMode,
+    HealthCheckupModule, HistoryService, LiveConfirmation, MappingProfileService, ModuleRegistry,
+    OFFICIAL_FACILITY_COLUMN_HEADER, TemplateMode,
 };
-const TEST_MODULE_ID: &str = "medical-history";
-use hssk_modules::medical_history::api::{
-    CREATE_PATH, DELETE_PATH, DETAIL_PATH, SEARCH_PATH, UPDATE_PATH,
+use hssk_modules::health_checkup::api::{
+    CREATE_PATH, DELETE_4210_PATH, EXAM_OBJECT_PATH, HEALTHCHECK_DETAILS_PATH, ICD10_PATH,
+    PATIENT_DETAIL_PATH, PATIENT_INSURANCE_PATH, TYPE_EXAM_PATH,
 };
+use hssk_modules::patient::SEARCH_PATH;
 use hssk_platform::CancellationToken;
 use hssk_platform::auth::{ProfileData, save_profile};
 use hssk_platform::config::Settings;
 use hssk_platform::events::{LogEvent, LogLevel, MessageCode, RowStatus};
 use hssk_platform::storage::{LedgerState, RunFilter, SqliteStore, StateStore};
 
-struct SeqResponder(Arc<Mutex<Vec<ResponseTemplate>>>);
+const TEST_MODULE_ID: &str = "health-checkup";
+
+struct SeqResponder {
+    replies: Arc<Mutex<Vec<ResponseTemplate>>>,
+    captured_multipart: Arc<Mutex<Vec<(String, String)>>>,
+}
+
+impl SeqResponder {
+    fn new(replies: Vec<ResponseTemplate>) -> Self {
+        Self {
+            replies: Arc::new(Mutex::new(replies)),
+            captured_multipart: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+}
 
 impl Respond for SeqResponder {
-    fn respond(&self, _request: &Request) -> ResponseTemplate {
-        let mut q = self.0.lock().unwrap();
+    fn respond(&self, request: &Request) -> ResponseTemplate {
+        let ct = request
+            .headers
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        let body = String::from_utf8_lossy(&request.body).into_owned();
+        self.captured_multipart.lock().unwrap().push((ct, body));
+
+        let mut q = self.replies.lock().unwrap();
         if q.len() > 1 {
             q.remove(0)
         } else {
@@ -57,165 +80,123 @@ fn make_settings(base_url: &str, tmp: &Path) -> Settings {
 }
 
 fn make_batch_service(settings: Settings, store: Arc<dyn StateStore>) -> BatchService {
-    let mut registry = ModuleRegistry::new();
-    registry.register(Arc::new(MedicalHistoryModule));
+    let registry = ModuleRegistry::with_builtin_modules();
     let mapping_svc = MappingProfileService::new(settings.clone()).with_workspace_config_dir(None);
     BatchService::with_store(settings, registry, store).with_mapping_service(mapping_svc)
 }
 
+async fn mount_checkup_support_mocks(server: &MockServer) {
+    Mock::given(method("GET"))
+        .and(path(PATIENT_DETAIL_PATH))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {
+                "patientId": 372954970,
+                "medicalIdentifierCode": "HS372954970",
+                "fullname": "Nguyễn Văn An",
+                "birthday": "1990-01-01T00:00:00.000Z",
+                "genderId": "male",
+                "identification": "079099000123",
+                "newCurrentProvinceId": "24",
+                "newCurrentWardId": "09334",
+                "newProvinceId": "24",
+                "newWardId": "09334",
+                "jobId": 4
+            }
+        })))
+        .mount(server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path(PATIENT_INSURANCE_PATH))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": [] })))
+        .mount(server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path(TYPE_EXAM_PATH))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{ "id": 100, "groupType": 3, "nameVi": "Khám sức khỏe" }]
+        })))
+        .mount(server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path(EXAM_OBJECT_PATH))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{
+                "objectId": 100,
+                "codeVi": "100",
+                "nameVi": "Khám sức khỏe để phân loại sức khỏe để đi học, đi làm việc"
+            }]
+        })))
+        .mount(server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path(ICD10_PATH))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{ "icd10Id": 10, "codeVi": "Z00.0", "nameVi": "Khám chung" }]
+        })))
+        .mount(server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path(HEALTHCHECK_DETAILS_PATH))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": [] })))
+        .mount(server)
+        .await;
+}
+
 fn write_create_xlsx(path: &Path, rows: &[(&str, &str)]) {
+    let mapping = MappingProfileService::new(Settings::default())
+        .with_workspace_config_dir(None)
+        .load_for_mode(&HealthCheckupModule, BatchMode::Create, None)
+        .unwrap();
+    let headers: Vec<String> = mapping.columns.keys().cloned().collect();
+
     let mut wb = rust_xlsxwriter::Workbook::new();
     let ws = wb.add_worksheet();
-    let headers = [
-        "Mã định danh",
-        "Ngày khám",
-        "Giờ kết thúc",
-        "Mã hình thức khám",
-        "Mã đối tượng khám",
-        "Lý do khám",
-        "Bệnh sử",
-        "Da niêm mạc",
-        "Toàn thân khác",
-        "Tim mạch",
-        "Hô hấp",
-        "Tiêu hoá",
-        "Thận, tiết niệu",
-        "Tâm thần - Thần kinh",
-        "Cơ xương khớp",
-        "Nội tiết",
-        "Bệnh máu",
-        "Ngoại khoa",
-        "Sản phụ khoa",
-        "Tai mũi họng",
-        "Răng hàm mặt",
-        "Mắt",
-        "Da liễu",
-        "Dinh dưỡng",
-        "Vận động",
-        "Đánh giá phát triển thể chất",
-        "Cơ quan khác",
-        "Chẩn đoán",
-        "Bệnh kèm theo",
-        "Bệnh theo dõi",
-        "Tư vấn điều trị",
-        "Mã kết quả khám",
-        "Mã tình trạng ra viện",
-        "Bác sĩ",
-        "Mạch",
-        "Nhiệt độ",
-        "HA tối đa",
-        "HA tối thiểu",
-        "Nhịp thở",
-        "Cân nặng",
-        "Chiều cao",
-        "BMI",
-        "Vòng bụng",
-        "Vòng ngực",
-        "Mắt trái (kính)",
-        "Mắt trái (không kính)",
-        "Mắt phải (kính)",
-        "Mắt phải (không kính)",
-    ];
-    for (c, h) in headers.iter().enumerate() {
-        ws.write_string(0, c as u16, *h).unwrap();
+    ws.set_name("Dữ liệu").unwrap();
+    for (col_idx, hdr) in headers.iter().enumerate() {
+        ws.write_string(0, col_idx as u16, hdr).unwrap();
     }
     for (idx, (id, exam_date)) in rows.iter().enumerate() {
         let r = (idx + 1) as u32;
-        if !id.is_empty() {
-            ws.write_string(r, 0, *id).unwrap();
+        for (col_idx, hdr) in headers.iter().enumerate() {
+            let val = match hdr.as_str() {
+                "Họ và tên*" => Some("Nguyễn Văn An"),
+                "Ngày tháng năm sinh*" => Some("01/01/1990"),
+                "Giới tính*" => Some("Nam"),
+                "Số CCCD/Mã định danh công dân*" => (!id.is_empty()).then_some(*id),
+                "Tỉnh/Thành phố nơi ở hiện tại*" => Some("Thành phố Hà Nội"),
+                "Xã/Phường nơi ở hiện tại*" => Some("Phường Ba Đình"),
+                "Đối tượng Khám sức khỏe*" => {
+                    Some("KSK: Khám sức khỏe để phân loại sức khỏe để đi học, đi làm việc")
+                }
+                "Cân nặng (kg)*" => Some("65"),
+                "Chiều cao (cm)*" => Some("170"),
+                "Phân loại thể lực*" => Some("1"),
+                "Ngày khám*" => Some(*exam_date),
+                "Phân loại sức khỏe*" => Some("1"),
+                "Mã bệnh theo ICD-10* (Ghi theo mã ICD-10)" => Some("Z00.0"),
+                "Ngày kết luận*" => Some(*exam_date),
+                "Bác sĩ kết luận*" => Some("BS. Nguyễn Thị Hoa"),
+                _ => None,
+            };
+            if let Some(text) = val {
+                ws.write_string(r, col_idx as u16, text).unwrap();
+            }
         }
-        ws.write_string(r, 1, *exam_date).unwrap();
-        ws.write_string(r, 2, *exam_date).unwrap();
-        ws.write_number(r, 3, 100.0).unwrap();
-        ws.write_number(r, 4, 93.0).unwrap();
-        ws.write_string(r, 27, "0000 - Bình thường").unwrap();
-        ws.write_number(r, 31, 3.0).unwrap();
-        ws.write_number(r, 32, 1.0).unwrap();
-        ws.write_string(r, 33, "Nguyễn Thị Hoa").unwrap();
-        ws.write_number(r, 34, 80.0).unwrap();
-        ws.write_number(r, 35, 36.8).unwrap();
-        ws.write_number(r, 39, 55.0).unwrap();
-        ws.write_number(r, 40, 165.0).unwrap();
     }
-    wb.save(path).unwrap();
-}
-
-fn write_update_xlsx(path: &Path, id: &str, record_id: i64, pulse: i64) {
-    let mut wb = rust_xlsxwriter::Workbook::new();
-    let ws = wb.add_worksheet();
-    let headers = [
-        "Mã định danh",
-        "Ngày khám",
-        "Giờ kết thúc",
-        "Mã hình thức khám",
-        "Mã đối tượng khám",
-        "Lý do khám",
-        "Bệnh sử",
-        "Da niêm mạc",
-        "Toàn thân khác",
-        "Tim mạch",
-        "Hô hấp",
-        "Tiêu hoá",
-        "Thận, tiết niệu",
-        "Tâm thần - Thần kinh",
-        "Cơ xương khớp",
-        "Nội tiết",
-        "Bệnh máu",
-        "Ngoại khoa",
-        "Sản phụ khoa",
-        "Tai mũi họng",
-        "Răng hàm mặt",
-        "Mắt",
-        "Da liễu",
-        "Dinh dưỡng",
-        "Vận động",
-        "Đánh giá phát triển thể chất",
-        "Cơ quan khác",
-        "Chẩn đoán",
-        "Bệnh kèm theo",
-        "Bệnh theo dõi",
-        "Tư vấn điều trị",
-        "Mã kết quả khám",
-        "Mã tình trạng ra viện",
-        "Bác sĩ",
-        "Mạch",
-        "Nhiệt độ",
-        "HA tối đa",
-        "HA tối thiểu",
-        "Nhịp thở",
-        "Cân nặng",
-        "Chiều cao",
-        "BMI",
-        "Vòng bụng",
-        "Vòng ngực",
-        "Mắt trái (kính)",
-        "Mắt trái (không kính)",
-        "Mắt phải (kính)",
-        "Mắt phải (không kính)",
-        "Mã hồ sơ",
-    ];
-    for (c, h) in headers.iter().enumerate() {
-        ws.write_string(0, c as u16, *h).unwrap();
-    }
-    ws.write_string(1, 0, id).unwrap();
-    ws.write_string(1, 1, "17/06/2026").unwrap();
-    ws.write_string(1, 2, "17/06/2026").unwrap();
-    ws.write_number(1, 3, 100.0).unwrap();
-    ws.write_number(1, 4, 93.0).unwrap();
-    ws.write_string(1, 27, "0000 - Bình thường").unwrap();
-    ws.write_number(1, 31, 3.0).unwrap();
-    ws.write_number(1, 32, 1.0).unwrap();
-    ws.write_string(1, 33, "Nguyễn Thị Hoa").unwrap();
-    ws.write_number(1, 34, pulse as f64).unwrap();
-    ws.write_number(1, 35, 37.0).unwrap();
-    ws.write_number(1, 48, record_id as f64).unwrap();
     wb.save(path).unwrap();
 }
 
 fn write_delete_xlsx(path: &Path, rows: &[(&str, Option<i64>)]) {
     let mut wb = rust_xlsxwriter::Workbook::new();
     let ws = wb.add_worksheet();
-    ws.write_string(0, 0, "Mã định danh").unwrap();
+    ws.set_name("Dữ liệu").unwrap();
+    ws.write_string(0, 0, "Số CCCD/Mã định danh công dân*")
+        .unwrap();
     ws.write_string(0, 1, "Mã hồ sơ").unwrap();
     for (idx, (id, rid)) in rows.iter().enumerate() {
         let r = (idx + 1) as u32;
@@ -268,15 +249,16 @@ async fn batch_service_create_dry_run_pending_recovery_failed_rows_and_history()
     .unwrap();
 
     let xlsx = dir.path().join("create.xlsx");
-    write_create_xlsx(&xlsx, &[("2700020596A", "17/06/2026"), ("", "17/06/2026")]);
+    write_create_xlsx(&xlsx, &[("079099000123", "17/06/2026"), ("", "17/06/2026")]);
 
     Mock::given(method("POST"))
         .and(path(SEARCH_PATH))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "data": {"content": [{"patientId": 372954970, "medicalIdentifierCode": "2700020596A", "fullname": "Nguyễn Văn An"}]}
+            "data": {"content": [{"patientId": 372954970, "identification": "079099000123", "fullname": "Nguyễn Văn An"}]}
         })))
         .mount(&server)
         .await;
+    mount_checkup_support_mocks(&server).await;
 
     let store = Arc::new(SqliteStore::open_in_memory().unwrap());
     let svc = make_batch_service(settings.clone(), store.clone());
@@ -300,16 +282,18 @@ async fn batch_service_create_dry_run_pending_recovery_failed_rows_and_history()
     assert!(!store.has_pending(TEST_MODULE_ID).unwrap());
     assert_eq!(
         store
-            .get_state(TEST_MODULE_ID, "2700020596A|17/06/2026")
+            .get_state(TEST_MODULE_ID, "079099000123|17/06/2026")
             .unwrap(),
         None
     );
 
     // 2. Live run 1: create returns 400 -> Failed + pending marker written in SQLite
-    let seq = SeqResponder(Arc::new(Mutex::new(vec![
+    let seq = SeqResponder::new(vec![
         ResponseTemplate::new(400).set_body_json(json!({"message": "simulated interrupted send"})),
-        ResponseTemplate::new(200).set_body_json(json!({"data": {"medicalRecordId": 555}})),
-    ])));
+        ResponseTemplate::new(200)
+            .set_body_json(json!({"code": 200, "data": {"medicalRecordId": 555}})),
+    ]);
+    let captured_multipart = seq.captured_multipart.clone();
     Mock::given(method("POST"))
         .and(path(CREATE_PATH))
         .respond_with(seq)
@@ -335,7 +319,7 @@ async fn batch_service_create_dry_run_pending_recovery_failed_rows_and_history()
     assert!(svc.has_pending_ledger(TEST_MODULE_ID).unwrap());
     assert_eq!(
         store
-            .get_state(TEST_MODULE_ID, "2700020596A|17/06/2026")
+            .get_state(TEST_MODULE_ID, "079099000123|17/06/2026")
             .unwrap(),
         Some(LedgerState::Pending)
     );
@@ -367,11 +351,26 @@ async fn batch_service_create_dry_run_pending_recovery_failed_rows_and_history()
     assert!(!svc.has_pending_ledger(TEST_MODULE_ID).unwrap());
     assert_eq!(
         store
-            .lookup_record_id(TEST_MODULE_ID, "2700020596A|17/06/2026")
+            .lookup_record_id(TEST_MODULE_ID, "079099000123|17/06/2026")
             .unwrap()
             .as_deref(),
         Some("555")
     );
+
+    {
+        let mp_reqs = captured_multipart.lock().unwrap();
+        assert_eq!(mp_reqs.len(), 2);
+        for (ct, body) in mp_reqs.iter() {
+            assert!(
+                ct.starts_with("multipart/form-data"),
+                "expected multipart/form-data Content-Type, got {ct}"
+            );
+            assert!(
+                body.contains("name=\"dto\""),
+                "expected multipart field 'dto' in request body"
+            );
+        }
+    }
 
     // 5. Live run 4 -> SkippedAlready with recordId=555
     let live4 = svc
@@ -407,7 +406,7 @@ async fn batch_service_create_dry_run_pending_recovery_failed_rows_and_history()
     svc.reset_module_ledger(TEST_MODULE_ID).unwrap();
     assert_eq!(
         store
-            .get_state(TEST_MODULE_ID, "2700020596A|17/06/2026")
+            .get_state(TEST_MODULE_ID, "079099000123|17/06/2026")
             .unwrap(),
         None
     );
@@ -423,15 +422,16 @@ async fn batch_service_missing_facility_id_and_drift_dedup_and_search_dumps() {
 
     // 1. Missing healthfacilitiesId (no profile, no default) -> per-row Invalid, zero create calls
     let xlsx_one = dir.path().join("one.xlsx");
-    write_create_xlsx(&xlsx_one, &[("2700020596A", "17/06/2026")]);
+    write_create_xlsx(&xlsx_one, &[("079099000123", "17/06/2026")]);
 
     Mock::given(method("POST"))
         .and(path(SEARCH_PATH))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "data": {"content": [{"patientId": 1, "medicalIdentifierCode": "2700020596A"}]}
+            "data": {"content": [{"patientId": 1, "identification": "079099000123"}]}
         })))
         .mount(&server)
         .await;
+    mount_checkup_support_mocks(&server).await;
     Mock::given(method("POST"))
         .and(path(CREATE_PATH))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
@@ -473,7 +473,10 @@ async fn batch_service_missing_facility_id_and_drift_dedup_and_search_dumps() {
     let xlsx_two = dir.path().join("two.xlsx");
     write_create_xlsx(
         &xlsx_two,
-        &[("2700020596A", "17/06/2026"), ("2700020597B", "17/06/2026")],
+        &[
+            ("079099000123", "17/06/2026"),
+            ("079099000124", "17/06/2026"),
+        ],
     );
     let logs: Arc<Mutex<Vec<LogEvent>>> = Arc::new(Mutex::new(Vec::new()));
     let logs_cb = logs.clone();
@@ -504,104 +507,7 @@ async fn batch_service_missing_facility_id_and_drift_dedup_and_search_dumps() {
 }
 
 #[tokio::test]
-async fn batch_service_update_fallback_facility_and_ledger_free() {
-    let server = MockServer::start().await;
-    let dir = tempdir().unwrap();
-    let settings = make_settings(&server.uri(), dir.path());
-    let store = Arc::new(SqliteStore::open_in_memory().unwrap());
-    let svc = make_batch_service(settings, store.clone());
-
-    let xlsx = dir.path().join("upd.xlsx");
-    write_update_xlsx(&xlsx, "2700020596A", 388261169, 75);
-
-    Mock::given(method("GET"))
-        .and(path(format!("{DETAIL_PATH}/388261169")))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "medicalRecordInfo": {
-                "medicalRecordId": 388261169,
-                "patientId": 372954970,
-                "medicalIdentifierCode": "2700020596A",
-                "healthfacilitiesId": "88888",
-                "doctorName": "Nguyễn Thị Hoa"
-            }
-        })))
-        .expect(2)
-        .mount(&server)
-        .await;
-
-    let captured: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
-    let cap_clone = captured.clone();
-    Mock::given(method("POST"))
-        .and(path(UPDATE_PATH))
-        .respond_with(move |req: &Request| {
-            let v: Value = serde_json::from_slice(&req.body).unwrap();
-            cap_clone.lock().unwrap().push(v);
-            ResponseTemplate::new(200).set_body_json(json!({}))
-        })
-        .expect(2)
-        .mount(&server)
-        .await;
-
-    let u1 = svc
-        .run_batch(
-            base_req(
-                BatchMode::Update,
-                &xlsx,
-                ExecutionMode::Live(LiveConfirmation::from_cli_commit_confirmed()),
-            ),
-            Callbacks::default(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(u1.summary.updated(), 1);
-    assert_eq!(u1.results[0].record_id, Some(json!(388261169)));
-    assert!(!u1.has_failed_rows_xlsx);
-    assert_eq!(
-        store
-            .get_state(TEST_MODULE_ID, "2700020596A|17/06/2026")
-            .unwrap(),
-        None
-    );
-
-    // Second update runs again (ledger-free!)
-    let u2 = svc
-        .run_batch(
-            base_req(
-                BatchMode::Update,
-                &xlsx,
-                ExecutionMode::Live(LiveConfirmation::from_gui_modal_confirmed()),
-            ),
-            Callbacks::default(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(u2.summary.updated(), 1);
-
-    let sent = captured.lock().unwrap();
-    assert_eq!(sent.len(), 2);
-    assert_eq!(
-        sent[0]["medicalRecordInfo"]["healthfacilitiesId"],
-        json!("88888")
-    );
-    assert_eq!(
-        sent[0]["medicalRecordInfo"]["medicalRecordId"],
-        json!(388261169)
-    );
-    assert_eq!(sent[0]["medicalPatientDetailInfo"]["pulse"], json!(75));
-    assert_eq!(sent[0]["deletedServiceIds"], json!([]));
-    assert_eq!(sent[0]["deletedDrugIds"], json!([]));
-
-    let upd_runs = HistoryService::new(store)
-        .list_runs(&RunFilter {
-            kind: Some("update".to_string()),
-            ..RunFilter::default()
-        })
-        .unwrap();
-    assert_eq!(upd_runs.len(), 2);
-}
-
-#[tokio::test]
-async fn batch_service_delete_dry_run_and_exact_zero_byte_post() {
+async fn batch_service_delete_dry_run_and_record_only_post() {
     let server = MockServer::start().await;
     let dir = tempdir().unwrap();
     let settings = make_settings(&server.uri(), dir.path());
@@ -609,40 +515,24 @@ async fn batch_service_delete_dry_run_and_exact_zero_byte_post() {
     let svc = make_batch_service(settings, store.clone());
 
     let xlsx = dir.path().join("del.xlsx");
-    write_delete_xlsx(&xlsx, &[("2700020596A", Some(388261169))]);
+    write_delete_xlsx(&xlsx, &[("079099000123", Some(388261169))]);
 
-    Mock::given(method("GET"))
-        .and(path(format!("{DETAIL_PATH}/388261169")))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "medicalRecordInfo": {
-                "patientId": 372954970,
-                "medicalIdentifierCode": "2700020596A",
-                "doctorName": "BS Test"
-            }
-        })))
-        .mount(&server)
-        .await;
-
-    type CapturedDeleteReq = (Vec<u8>, Option<String>);
-    let captured_reqs: Arc<Mutex<Vec<CapturedDeleteReq>>> = Arc::new(Mutex::new(Vec::new()));
-    let cap_clone = captured_reqs.clone();
+    let captured_bodies: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let cap_clone = captured_bodies.clone();
 
     Mock::given(method("POST"))
-        .and(path(format!("{DELETE_PATH}/388261169")))
+        .and(path(DELETE_4210_PATH))
         .respond_with(move |req: &Request| {
-            let cl = req
-                .headers
-                .get("content-length")
-                .and_then(|v| v.to_str().ok())
-                .map(ToOwned::to_owned);
-            cap_clone.lock().unwrap().push((req.body.clone(), cl));
-            ResponseTemplate::new(200).set_body_json(json!({}))
+            let v: Value = serde_json::from_slice(&req.body).unwrap();
+            cap_clone.lock().unwrap().push(v);
+            ResponseTemplate::new(200)
+                .set_body_json(json!({ "code": 200, "message": "Thành công" }))
         })
         .expect(1)
         .mount(&server)
         .await;
 
-    // 1. Dry-run writes marker and sends 0 delete POSTs
+    // 1. Dry-run writes marker and sends 0 delete POSTs (and 0 detail GETs)
     let dry = svc
         .run_batch(
             base_req(BatchMode::Delete, &xlsx, ExecutionMode::DryRun),
@@ -657,7 +547,7 @@ async fn batch_service_delete_dry_run_and_exact_zero_byte_post() {
     assert_eq!(marker["action"], json!("delete"));
     assert_eq!(marker["medicalRecordId"], json!(388261169));
 
-    // 2. Live sends exact empty body POST (Content-Length: 0)
+    // 2. Live sends record-only JSON POST {"medicalRecordId": 388261169} to DELETE_4210_PATH
     let live = svc
         .run_batch(
             base_req(
@@ -671,15 +561,15 @@ async fn batch_service_delete_dry_run_and_exact_zero_byte_post() {
         .unwrap();
     assert_eq!(live.summary.deleted(), 1);
     assert_eq!(live.results[0].record_id, Some(json!(388261169)));
-    assert_eq!(live.results[0].patient_id, Some(json!(372954970)));
+    assert_eq!(live.results[0].patient_id, None);
 
-    let reqs = captured_reqs.lock().unwrap();
+    let reqs = captured_bodies.lock().unwrap();
     assert_eq!(reqs.len(), 1);
-    assert!(reqs[0].0.is_empty(), "delete body must be 0 bytes");
-    assert_eq!(reqs[0].1.as_deref(), Some("0"));
+    assert_eq!(reqs[0], json!({ "medicalRecordId": 388261169 }));
 
     let del_runs = HistoryService::new(store)
         .list_runs(&RunFilter {
+            module_id: Some(TEST_MODULE_ID.to_string()),
             kind: Some("delete".to_string()),
             dry_run: Some(false),
             ..RunFilter::default()
@@ -710,15 +600,16 @@ async fn batch_service_cancellation_during_backoff_writes_partial_report_and_rel
     .unwrap();
 
     let xlsx = dir.path().join("cancel.xlsx");
-    write_create_xlsx(&xlsx, &[("2700020596A", "17/06/2026")]);
+    write_create_xlsx(&xlsx, &[("079099000123", "17/06/2026")]);
 
     Mock::given(method("POST"))
         .and(path(SEARCH_PATH))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "data": {"content": [{"patientId": 1, "medicalIdentifierCode": "2700020596A"}]}
+            "data": {"content": [{"patientId": 1, "identification": "079099000123"}]}
         })))
         .mount(&server)
         .await;
+    mount_checkup_support_mocks(&server).await;
     Mock::given(method("POST"))
         .and(path(CREATE_PATH))
         .respond_with(ResponseTemplate::new(503).insert_header("Retry-After", "30"))
@@ -763,8 +654,7 @@ async fn batch_service_cancellation_during_backoff_writes_partial_report_and_rel
 }
 
 #[tokio::test]
-async fn batch_service_edge_cases_empty_search_no_record_id_update_missing_facility_and_delete_404()
-{
+async fn batch_service_edge_cases_empty_search_no_record_id_and_delete_404() {
     let server = MockServer::start().await;
     let dir = tempdir().unwrap();
     let settings = make_settings(&server.uri(), dir.path());
@@ -775,7 +665,10 @@ async fn batch_service_edge_cases_empty_search_no_record_id_update_missing_facil
     let xlsx_two = dir.path().join("two.xlsx");
     write_create_xlsx(
         &xlsx_two,
-        &[("2700020596A", "17/06/2026"), ("2700020597B", "17/06/2026")],
+        &[
+            ("079099000123", "17/06/2026"),
+            ("079099000124", "17/06/2026"),
+        ],
     );
     Mock::given(method("POST"))
         .and(path(SEARCH_PATH))
@@ -830,10 +723,11 @@ async fn batch_service_edge_cases_empty_search_no_record_id_update_missing_facil
     Mock::given(method("POST"))
         .and(path(SEARCH_PATH))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "data": {"content": [{"patientId": 1, "medicalIdentifierCode": "2700020596A", "fullname": "An"}]}
+            "data": {"content": [{"patientId": 1, "identification": "079099000123", "fullname": "An"}]}
         })))
         .mount(&server)
         .await;
+    mount_checkup_support_mocks(&server).await;
     Mock::given(method("POST"))
         .and(path(CREATE_PATH))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
@@ -873,76 +767,32 @@ async fn batch_service_edge_cases_empty_search_no_record_id_update_missing_facil
             .any(|e| e.code == Some(MessageCode::LogNoRecordId))
     );
 
-    // 3. Update without facility ID anywhere -> Invalid (RowPayloadInvalid), zero update POSTs
+    // 3. Delete: 404 on row 2 continues batch to row 3, blank recordId is Invalid, failed_rows.xlsx captures rows 2 & 4
     let dir2 = tempdir().unwrap();
     let s2 = make_settings(&server.uri(), dir2.path());
     let svc2 = make_batch_service(s2, Arc::new(SqliteStore::open_in_memory().unwrap()));
-    server.reset().await;
-    let upd_xlsx = dir2.path().join("upd.xlsx");
-    write_update_xlsx(&upd_xlsx, "2700020596A", 388261169, 75);
-
-    Mock::given(method("GET"))
-        .and(path(format!("{DETAIL_PATH}/388261169")))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "medicalRecordInfo": {
-                "medicalRecordId": 388261169,
-                "patientId": 372954970,
-                "medicalIdentifierCode": "2700020596A"
-            }
-        })))
-        .mount(&server)
-        .await;
-    Mock::given(method("POST"))
-        .and(path(UPDATE_PATH))
-        .respond_with(ResponseTemplate::new(200))
-        .expect(0)
-        .mount(&server)
-        .await;
-
-    let upd_invalid = svc2
-        .run_batch(
-            base_req(
-                BatchMode::Update,
-                &upd_xlsx,
-                ExecutionMode::Live(LiveConfirmation::from_cli_commit_confirmed()),
-            ),
-            Callbacks::default(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(upd_invalid.summary.count(RowStatus::Invalid), 1);
-    assert_eq!(
-        upd_invalid.results[0].msgs[0].code,
-        MessageCode::RowPayloadInvalid
-    );
-
-    // 4. Delete: 404 on row 2 continues batch to row 3, blank recordId is Invalid, failed_rows.xlsx captures rows 2 & 4
     server.reset().await;
     let del_xlsx = dir2.path().join("del.xlsx");
     write_delete_xlsx(
         &del_xlsx,
         &[
-            ("2700020596A", Some(111)),
-            ("2700020596A", Some(388261169)),
-            ("2700020596A", None),
+            ("079099000123", Some(111)),
+            ("079099000123", Some(388261169)),
+            ("079099000123", None),
         ],
     );
 
-    Mock::given(method("GET"))
-        .and(path(format!("{DETAIL_PATH}/111")))
+    Mock::given(method("POST"))
+        .and(path(DELETE_4210_PATH))
+        .and(body_json(json!({ "medicalRecordId": 111 })))
         .respond_with(ResponseTemplate::new(404).set_body_string("gone"))
-        .mount(&server)
-        .await;
-    Mock::given(method("GET"))
-        .and(path(format!("{DETAIL_PATH}/388261169")))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "medicalRecordInfo": {"patientId": 372954970}
-        })))
+        .expect(1)
         .mount(&server)
         .await;
     Mock::given(method("POST"))
-        .and(path(format!("{DELETE_PATH}/388261169")))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .and(path(DELETE_4210_PATH))
+        .and(body_json(json!({ "medicalRecordId": 388261169 })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "code": 200 })))
         .expect(1)
         .mount(&server)
         .await;
@@ -975,7 +825,7 @@ async fn batch_service_edge_cases_empty_search_no_record_id_update_missing_facil
 }
 
 #[test]
-fn batch_service_template_generation_for_create_update_delete() {
+fn batch_service_template_generation_for_create_and_delete() {
     let dir = tempdir().unwrap();
     let settings = make_settings("https://api.test", dir.path());
     let store = Arc::new(SqliteStore::open_in_memory().unwrap());
@@ -993,20 +843,20 @@ fn batch_service_template_generation_for_create_update_delete() {
     .unwrap();
     assert!(create_path.exists());
 
-    let update_path = dir.path().join("update_tpl.xlsx");
-    svc.generate_template(
-        TEST_MODULE_ID,
-        TemplateMode::Update,
-        &update_path,
-        None,
-        false,
-        false,
-    )
-    .unwrap();
-    let mut wb_upd = open_workbook_auto(&update_path).unwrap();
-    let r_upd = wb_upd.worksheet_range("Dữ liệu").unwrap();
-    let mut rows_upd = r_upd.rows();
-    let banner_upd: Vec<String> = rows_upd
+    let mut wb_create = open_workbook_auto(&create_path).unwrap();
+    let sheets = wb_create.sheet_names().to_vec();
+    assert_eq!(
+        sheets,
+        vec![
+            "Dữ liệu",
+            "DM Mã đối tượng KSK",
+            "DM Địa chỉ",
+            "DM Nghề nghiệp"
+        ]
+    );
+    let r_create = wb_create.worksheet_range("Dữ liệu").unwrap();
+    let mut rows_create = r_create.rows();
+    let section_banner: Vec<String> = rows_create
         .next()
         .unwrap()
         .iter()
@@ -1014,45 +864,45 @@ fn batch_service_template_generation_for_create_update_delete() {
         .filter(|s| !s.is_empty())
         .collect();
     assert_eq!(
-        banner_upd,
+        section_banner,
         vec![
-            "THÔNG TIN HÀNH CHÍNH",
-            "KHÁM THỂ LỰC",
-            "KHÁM LÂM SÀNG",
-            "KẾT LUẬN"
+            "I. THÔNG TIN HÀNH CHÍNH",
+            "II. KHÁM THỂ LỰC",
+            "III. KHÁM LÂM SÀNG",
+            "IV. KẾT QUẢ CẬN LÂM SÀNG",
+            "V. KẾT LUẬN"
         ]
     );
-    let hdrs_upd: Vec<String> = rows_upd
+    let _subgroups = rows_create.next().unwrap();
+    let hdrs_create: Vec<String> = rows_create
         .next()
         .unwrap()
         .iter()
         .map(|c| c.to_string())
         .collect();
-    assert_eq!(
-        &hdrs_upd[..6],
-        &[
-            "STT",
-            "Họ và tên",
-            "Ngày tháng năm sinh",
-            "Giới tính",
-            "Mã định danh",
-            "Mã hồ sơ"
-        ]
-    );
-    assert!(hdrs_upd.contains(&"Mã hồ sơ".to_string()));
-    assert!(hdrs_upd.contains(&"Mã định danh".to_string()));
-    assert!(hdrs_upd.contains(&"Chẩn đoán".to_string()));
-    let hints_upd: Vec<String> = rows_upd
+    assert_eq!(hdrs_create.len(), 107);
+    assert_eq!(hdrs_create[0], "TT");
+    assert_eq!(hdrs_create[1], "Họ và tên*");
+    assert_eq!(hdrs_create[4], "Số CCCD/Mã định danh công dân*");
+    let hints_create: Vec<String> = rows_create
         .next()
         .unwrap()
         .iter()
         .map(|c| c.to_string())
         .collect();
-    assert_eq!(hints_upd.len(), hdrs_upd.len());
-    assert_eq!(
-        hints_upd.iter().filter(|s| !s.trim().is_empty()).count(),
-        hdrs_upd.len()
-    );
+    assert_eq!(hints_create.len(), 107);
+
+    let mapping = MappingProfileService::new(Settings::default())
+        .with_workspace_config_dir(None)
+        .load_for_mode(&HealthCheckupModule, BatchMode::Create, None)
+        .unwrap();
+    let mut read_warnings = Vec::new();
+    let example_rows =
+        hssk_app::read_rows(&create_path, &mapping, Some(|m| read_warnings.push(m))).unwrap();
+    assert!(read_warnings.is_empty(), "warnings: {read_warnings:?}");
+    assert_eq!(example_rows.len(), 2);
+    assert_eq!(example_rows[0].row_index, 5);
+    assert_eq!(example_rows[1].row_index, 6);
 
     let delete_path = dir.path().join("delete_tpl.xlsx");
     svc.generate_template(
@@ -1081,7 +931,7 @@ fn batch_service_template_generation_for_create_update_delete() {
         .iter()
         .map(|c| c.to_string())
         .collect();
-    assert_eq!(hdrs_del, vec!["Mã định danh", "Mã hồ sơ"]);
+    assert_eq!(hdrs_del, vec!["Số CCCD/Mã định danh công dân*", "Mã hồ sơ"]);
     let hints_del: Vec<String> = rows_del
         .next()
         .unwrap()
@@ -1116,7 +966,7 @@ async fn batch_service_run_batch_attaches_profile_context_headers() {
     save_profile(&settings, &profile).unwrap();
 
     let xlsx = dir.path().join("header_ctx.xlsx");
-    write_create_xlsx(&xlsx, &[("2700020596A", "17/06/2026")]);
+    write_create_xlsx(&xlsx, &[("079099000123", "17/06/2026")]);
 
     Mock::given(method("POST"))
         .and(path(SEARCH_PATH))
@@ -1125,11 +975,12 @@ async fn batch_service_run_batch_attaches_profile_context_headers() {
         .and(header("doctor_id", "999"))
         .and(header("per_data", expected_per_data.as_str()))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "data": {"content": [{"patientId": 777, "medicalIdentifierCode": "2700020596A"}]}
+            "data": {"content": [{"patientId": 777, "identification": "079099000123"}]}
         })))
         .expect(1)
         .mount(&server)
         .await;
+    mount_checkup_support_mocks(&server).await;
 
     Mock::given(method("POST"))
         .and(path(CREATE_PATH))
