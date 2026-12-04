@@ -16,7 +16,8 @@ use hssk_app::{
     MappingSource, MedicalHistoryModule, ModuleCapabilities, ModuleRegistry, NavGroup,
     OFFICIAL_FACILITY_COLUMN_HEADER, RecordSchema, SessionService, SigninOutcome,
     TemplateCatalogOptions, TemplateMode, TemplateOptions, ValidationService,
-    default_autofilled_output_path, make_template, read_rows,
+    check_facility_readiness, default_autofilled_output_path, make_template, read_rows,
+    resolve_facility_id,
 };
 use hssk_modules::catalogs::{
     CATALOG_KEY_EXAM_OBJECTS, CATALOG_KEY_JOBS, CATALOG_KEY_PROVINCES_NEW, CATALOG_KEY_WARDS_NEW,
@@ -1892,4 +1893,280 @@ fn validation_service_enforces_facility_mismatch_guard_in_create_mode() {
     .unwrap();
     assert!(del_report.is_ok());
     assert_eq!(del_report.valid_rows, 1);
+}
+
+#[test]
+fn autofill_service_offline_health_checkup_two_col_delete_template_prefix_match() {
+    let dir = tempdir().unwrap();
+    let settings = Settings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+    let mapping_svc = MappingProfileService::new(settings).with_workspace_config_dir(None);
+    let hc = HealthCheckupModule;
+
+    let store = Arc::new(SqliteStore::open_in_memory().unwrap());
+    // Unique visit for 079090001111
+    store
+        .mark_done(
+            "health-checkup",
+            "079090001111|17/06/2026",
+            Some("401"),
+            Some("88101"),
+            100.0,
+        )
+        .unwrap();
+    // Multi-visit for 079090002222 (ambiguous without date)
+    store
+        .mark_done(
+            "health-checkup",
+            "079090002222|17/06/2026",
+            Some("402"),
+            Some("88201"),
+            101.0,
+        )
+        .unwrap();
+    store
+        .mark_done(
+            "health-checkup",
+            "079090002222|20/06/2026",
+            Some("402"),
+            Some("88202"),
+            102.0,
+        )
+        .unwrap();
+
+    // 2-column Delete template (no examinationDate column)
+    let del_input = dir.path().join("hc_two_col_delete.xlsx");
+    {
+        let mut wb = rust_xlsxwriter::Workbook::new();
+        let ws = wb.add_worksheet();
+        ws.set_name("Dữ liệu").unwrap();
+        ws.write_string(0, 0, "Số CCCD/Mã định danh công dân*")
+            .unwrap();
+        ws.write_string(0, 1, "Mã hồ sơ").unwrap();
+        ws.write_string(1, 0, "079090001111").unwrap(); // unique -> 88101
+        ws.write_string(2, 0, "079090002222").unwrap(); // ambiguous -> unmatched
+        ws.write_string(3, 0, "0790900011110").unwrap(); // longer id -> must not match prefix
+        wb.save(&del_input).unwrap();
+    }
+
+    let autofill = AutofillService::new(store.clone(), mapping_svc.clone());
+    let summary = autofill
+        .autofill_workbook(&hc, &del_input, None, None)
+        .unwrap();
+
+    assert_eq!(summary.total_rows, 3);
+    assert_eq!(summary.matched, 1);
+    assert_eq!(summary.matched_offline, 1);
+    assert_eq!(summary.unmatched, 2);
+
+    let mut out_wb = open_workbook_auto(&summary.output_path).unwrap();
+    let rows: Vec<Vec<Data>> = out_wb
+        .worksheet_range("Dữ liệu")
+        .unwrap()
+        .rows()
+        .map(|r| r.to_vec())
+        .collect();
+    assert_eq!(rows[1][1], Data::Float(88101.0));
+    assert_eq!(rows[2][1], Data::Empty);
+    assert_eq!(rows[3][1], Data::Empty);
+
+    // 3-column sheet where examinationDate exists: blank date row uses unique prefix fallback,
+    // while explicit date row resolves multi-visit patient exactly.
+    let mixed_input = dir.path().join("hc_mixed_blank_date.xlsx");
+    {
+        let mut wb = rust_xlsxwriter::Workbook::new();
+        let ws = wb.add_worksheet();
+        ws.set_name("Dữ liệu").unwrap();
+        ws.write_string(0, 0, "Số CCCD/Mã định danh công dân*")
+            .unwrap();
+        ws.write_string(0, 1, "Ngày khám*").unwrap();
+        ws.write_string(0, 2, "Mã hồ sơ").unwrap();
+        ws.write_string(1, 0, "079090001111").unwrap(); // blank date -> unique prefix 88101
+        ws.write_string(2, 0, "079090002222").unwrap(); // blank date + multi-visit -> unmatched
+        ws.write_string(3, 0, "079090002222").unwrap();
+        ws.write_string(3, 1, "20/06/2026").unwrap(); // explicit date -> exact 88202
+        wb.save(&mixed_input).unwrap();
+    }
+
+    let mixed_summary = autofill
+        .autofill_workbook(&hc, &mixed_input, None, None)
+        .unwrap();
+    assert_eq!(mixed_summary.total_rows, 3);
+    assert_eq!(mixed_summary.matched, 2);
+    assert_eq!(mixed_summary.matched_offline, 2);
+    assert_eq!(mixed_summary.unmatched, 1);
+
+    let mut mixed_wb = open_workbook_auto(&mixed_summary.output_path).unwrap();
+    let mixed_rows: Vec<Vec<Data>> = mixed_wb
+        .worksheet_range("Dữ liệu")
+        .unwrap()
+        .rows()
+        .map(|r| r.to_vec())
+        .collect();
+    assert_eq!(mixed_rows[1][2], Data::Float(88101.0));
+    assert_eq!(mixed_rows[2][2], Data::Empty);
+    assert_eq!(mixed_rows[3][2], Data::Float(88202.0));
+}
+
+#[tokio::test]
+async fn autofill_with_mapping_online_matches_dash_dmy_and_nfd_spaced_headers() {
+    use wiremock::matchers::body_string_contains;
+
+    let server = MockServer::start().await;
+    let dir = tempdir().unwrap();
+    let mut settings = Settings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+    settings.base_url = server.uri();
+    settings.request_delay = 0.0;
+    settings.jitter = 0.0;
+
+    let mapping_svc = MappingProfileService::new(settings.clone()).with_workspace_config_dir(None);
+    let module = HealthCheckupModule;
+    let upd_mapping = mapping_svc
+        .load_for_mode(&module, BatchMode::Update, None)
+        .unwrap();
+
+    let store = Arc::new(SqliteStore::open_in_memory().unwrap());
+    // Row 2 hits SQLite offline even with NFD/spaced Excel headers
+    store
+        .mark_done(
+            "health-checkup",
+            "079090001001|15/06/2026",
+            Some("501"),
+            Some("71001"),
+            100.0,
+        )
+        .unwrap();
+
+    // Row 3 hits online portal returning dd-MM-yyyy date ("17-06-2026")
+    Mock::given(method("POST"))
+        .and(path(SEARCH_PATH))
+        .and(body_string_contains("079090001002"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {"content": [{"patientId": 502, "citizenIdentification": "079090001002"}]}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(MEDICAL_RECORDS_GET_ALL_PATH))
+        .and(body_string_contains("\"patientId\":502"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {"content": [
+                {"medicalRecordId": 72001, "examinationDate": "16-06-2026"},
+                {"medicalRecordId": 72002, "examinationDate": "17-06-2026"}
+            ]}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let input_path = dir.path().join("nfd_spaced_dash_dmy.xlsx");
+    {
+        let mut wb = rust_xlsxwriter::Workbook::new();
+        let ws = wb.add_worksheet();
+        ws.set_name("Dữ liệu").unwrap();
+        // NFD combining marks, extra spaces, and NBSP in headers
+        ws.write_string(
+            0,
+            0,
+            "  So\u{0302}\u{0301}  CCCD/Ma\u{0303}\u{00A0}đi\u{0323}nh danh công dân* ",
+        )
+        .unwrap();
+        ws.write_string(0, 1, "Nga\u{0300}y   khám*").unwrap();
+        ws.write_string(0, 2, "Ma\u{0303}\u{00A0}  hồ   sơ")
+            .unwrap();
+
+        ws.write_string(1, 0, "079090001001").unwrap();
+        ws.write_string(1, 1, "15/06/2026").unwrap();
+
+        ws.write_string(2, 0, "079090001002").unwrap();
+        ws.write_string(2, 1, "17/06/2026").unwrap();
+        wb.save(&input_path).unwrap();
+    }
+
+    let autofill = AutofillService::new(store, mapping_svc);
+    let mut client =
+        ApiClient::new("test-token", settings, CancellationToken::new(), None).unwrap();
+    let summary = autofill
+        .autofill_with_mapping_online(&module, &input_path, None, &upd_mapping, &mut client)
+        .await
+        .unwrap();
+
+    assert_eq!(summary.total_rows, 2);
+    assert_eq!(summary.matched, 2);
+    assert_eq!(summary.matched_offline, 1);
+    assert_eq!(summary.matched_online, 1);
+    assert_eq!(summary.unmatched, 0);
+
+    let mut out_wb = open_workbook_auto(&summary.output_path).unwrap();
+    let rows: Vec<Vec<Data>> = out_wb
+        .worksheet_range("Dữ liệu")
+        .unwrap()
+        .rows()
+        .map(|r| r.to_vec())
+        .collect();
+    assert_eq!(rows[1][2], Data::Float(71001.0));
+    assert_eq!(rows[2][2], Data::Float(72002.0));
+}
+
+#[test]
+fn resolve_facility_id_prefers_profile_over_mapping_default() {
+    let profile_with_id = ProfileData {
+        username: "yt_27084_admin".into(),
+        healthfacilities_id: Some("27084".into()),
+        ..Default::default()
+    };
+    let profile_blank = ProfileData {
+        username: "yt_admin".into(),
+        healthfacilities_id: Some("   ".into()),
+        ..Default::default()
+    };
+
+    // Profile wins over mapping default when both are present
+    assert_eq!(
+        resolve_facility_id(Some(&profile_with_id), Some("99999")),
+        Some(("27084".to_string(), FacilitySource::Profile))
+    );
+
+    // Falls back to mapping default when profile is missing or has blank facility ID
+    assert_eq!(
+        resolve_facility_id(None, Some(" 99999 ")),
+        Some(("99999".to_string(), FacilitySource::MappingDefault))
+    );
+    assert_eq!(
+        resolve_facility_id(Some(&profile_blank), Some("99999")),
+        Some(("99999".to_string(), FacilitySource::MappingDefault))
+    );
+
+    // Profile used when mapping default is absent/blank
+    assert_eq!(
+        resolve_facility_id(Some(&profile_with_id), Some("  ")),
+        Some(("27084".to_string(), FacilitySource::Profile))
+    );
+
+    // None when neither has a facility ID
+    assert_eq!(resolve_facility_id(Some(&profile_blank), None), None);
+    assert_eq!(resolve_facility_id(None, Some("")), None);
+
+    // check_facility_readiness reflects Profile > MappingDefault precedence
+    let mut cfg = MappingProfileService::new(Settings::default())
+        .with_workspace_config_dir(None)
+        .load_for_mode(&HealthCheckupModule, BatchMode::Create, None)
+        .unwrap();
+    cfg.defaults
+        .medical_record_info
+        .insert("healthfacilitiesId".to_string(), json!("99999"));
+    assert_eq!(
+        check_facility_readiness(BatchMode::Create, Some(&profile_with_id), Some(&cfg)),
+        FacilityReadiness::Ready {
+            facility_id: "27084".to_string(),
+            source: FacilitySource::Profile,
+        }
+    );
+    assert_eq!(
+        check_facility_readiness(BatchMode::Create, None, Some(&cfg)),
+        FacilityReadiness::Ready {
+            facility_id: "99999".to_string(),
+            source: FacilitySource::MappingDefault,
+        }
+    );
 }

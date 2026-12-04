@@ -543,3 +543,170 @@ fn sqlite_catalog_cache_crud_and_ordering() {
     assert_eq!(updated.fetched_at, "2026-12-03T12:00:00Z");
     assert_eq!(store.list_catalogs().unwrap().len(), 3);
 }
+
+#[test]
+fn sqlite_lookup_unique_record_id_by_prefix_handles_uniqueness_escapes_and_isolation() {
+    let store = SqliteStore::open_in_memory().unwrap();
+
+    // Unique done entry (plus pending and empty-record_id entries that must be ignored)
+    store
+        .mark_done(
+            "health-checkup",
+            "079090001234|17/06/2026",
+            Some("P1"),
+            Some("REC-UNIQUE"),
+            100.0,
+        )
+        .unwrap();
+    store
+        .mark_pending("health-checkup", "079090001234|18/06/2026", 101.0)
+        .unwrap();
+    store
+        .mark_done(
+            "health-checkup",
+            "079090001234|19/06/2026",
+            Some("P1"),
+            Some(""),
+            102.0,
+        )
+        .unwrap();
+    assert_eq!(
+        store
+            .lookup_unique_record_id_by_prefix("health-checkup", "079090001234|")
+            .unwrap()
+            .as_deref(),
+        Some("REC-UNIQUE")
+    );
+    assert_eq!(
+        store
+            .lookup_unique_record_id_by_prefix("health-checkup", "079090009999|")
+            .unwrap(),
+        None
+    );
+
+    // Ambiguous multi-visit patient (>= 2 done rows with non-empty record_id) -> None
+    store
+        .mark_done(
+            "health-checkup",
+            "079090005678|17/06/2026",
+            Some("P2"),
+            Some("REC-V1"),
+            110.0,
+        )
+        .unwrap();
+    store
+        .mark_done(
+            "health-checkup",
+            "079090005678|20/06/2026",
+            Some("P2"),
+            Some("REC-V2"),
+            111.0,
+        )
+        .unwrap();
+    assert_eq!(
+        store
+            .lookup_unique_record_id_by_prefix("health-checkup", "079090005678|")
+            .unwrap(),
+        None
+    );
+
+    // Prefix special characters (%, _, \) must be escaped literally and not act as LIKE wildcards
+    store
+        .mark_done(
+            "health-checkup",
+            "ID%1|17/06/2026",
+            Some("P3"),
+            Some("REC-PCT"),
+            120.0,
+        )
+        .unwrap();
+    store
+        .mark_done(
+            "health-checkup",
+            "ID991|17/06/2026",
+            Some("P4"),
+            Some("REC-991"),
+            121.0,
+        )
+        .unwrap();
+    store
+        .mark_done(
+            "health-checkup",
+            "ID_1|17/06/2026",
+            Some("P5"),
+            Some("REC-UND"),
+            122.0,
+        )
+        .unwrap();
+    store
+        .mark_done(
+            "health-checkup",
+            "IDx1|17/06/2026",
+            Some("P6"),
+            Some("REC-X1"),
+            123.0,
+        )
+        .unwrap();
+    store
+        .mark_done(
+            "health-checkup",
+            "ID\\1|17/06/2026",
+            Some("P7"),
+            Some("REC-BS"),
+            124.0,
+        )
+        .unwrap();
+
+    assert_eq!(
+        store
+            .lookup_unique_record_id_by_prefix("health-checkup", "ID%1|")
+            .unwrap()
+            .as_deref(),
+        Some("REC-PCT")
+    );
+    assert_eq!(
+        store
+            .lookup_unique_record_id_by_prefix("health-checkup", "ID_1|")
+            .unwrap()
+            .as_deref(),
+        Some("REC-UND")
+    );
+    assert_eq!(
+        store
+            .lookup_unique_record_id_by_prefix("health-checkup", "ID\\1|")
+            .unwrap()
+            .as_deref(),
+        Some("REC-BS")
+    );
+
+    // Module isolation: prefix in another module must not see health-checkup rows
+    assert_eq!(
+        store
+            .lookup_unique_record_id_by_prefix("medical-history", "079090001234|")
+            .unwrap(),
+        None
+    );
+    store
+        .mark_done(
+            "medical-history",
+            "079090001234|17/06/2026",
+            Some("P1"),
+            Some("REC-MH"),
+            130.0,
+        )
+        .unwrap();
+    assert_eq!(
+        store
+            .lookup_unique_record_id_by_prefix("medical-history", "079090001234|")
+            .unwrap()
+            .as_deref(),
+        Some("REC-MH")
+    );
+    assert_eq!(
+        store
+            .lookup_unique_record_id_by_prefix("health-checkup", "079090001234|")
+            .unwrap()
+            .as_deref(),
+        Some("REC-UNIQUE")
+    );
+}

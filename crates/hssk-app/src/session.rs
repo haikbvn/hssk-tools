@@ -97,24 +97,24 @@ pub fn extract_mapping_default_facility_from_config(mapping: &MappingConfig) -> 
     }
 }
 
-/// Resolve the active `healthfacilitiesId` (mapping default overrides profile if set,
+/// Resolve the active `healthfacilitiesId` (account profile wins over mapping default if set,
 /// matching payload builder precedence).
 pub fn resolve_facility_id(
     profile: Option<&ProfileData>,
     mapping_default_facility: Option<&str>,
 ) -> Option<(String, FacilitySource)> {
-    if let Some(fid) = mapping_default_facility
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return Some((fid.to_string(), FacilitySource::MappingDefault));
-    }
     if let Some(fid) = profile
         .and_then(|p| p.healthfacilities_id.as_deref())
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
         return Some((fid.to_string(), FacilitySource::Profile));
+    }
+    if let Some(fid) = mapping_default_facility
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some((fid.to_string(), FacilitySource::MappingDefault));
     }
     None
 }
