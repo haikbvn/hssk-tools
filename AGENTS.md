@@ -64,9 +64,10 @@ Dependency boundaries are compiler-enforced in Cargo:
   `BatchOperation`, `BatchRunner`, `ExportJob`, `ExportRunner`, `RunLock`, and `ReportSink`
   implementations: `CsvReportSink`, `XlsxReportSink`, `FailedRowsSink`, `EventLogSink`, `RunMetaSink`).
 - `crates/hssk-modules` — pluggable clinical and export modules implementing `ClinicalModule` and
-  `ExportModule` (`crates/hssk-modules/src/traits.rs`). Ships `MedicalHistoryModule`
-  (`id = "medical-history"`, Create/Update/Delete, 75-field `RecordSchema` in
-  `crates/hssk-modules/src/medical_history/`).
+  `ExportModule` (`crates/hssk-modules/src/traits.rs`). Ships `HealthCheckupModule`
+  (`id = "health-checkup"`, Create/Delete + Autofill, 153-field `RecordSchema` and 107-column
+  4-row official Excel layout in `crates/hssk-modules/src/health_checkup/`, plus shared patient
+  search/exact-matching in `crates/hssk-modules/src/patient.rs`).
 - `crates/hssk-app` — application facade shared by `hssk-cli` and `hssk-gui` (`ModuleRegistry`,
   `SessionService`, `MappingProfileService`, `ValidationService`, `BatchService`, `AutofillService`,
   `HistoryService`, `ExportPresetService`).
@@ -101,20 +102,20 @@ shared lifecycle while holding `RunLock`, writing `<run_dir>` artifacts (`result
 `results.xlsx`, `failed_rows.xlsx` when rows fail, `events.jsonl`, `run_meta.json`, and
 `payloads/` on dry-run) and recording a `RunRecord` in `StateStore`.
 
-Create path (`crates/hssk-modules/src/medical_history/ops.rs`):
+Create path (`crates/hssk-modules/src/health_checkup/ops.rs`):
 
 ```
 reader::read_rows          # Excel -> raw rows, validates mapped columns exist
   -> coerce::coerce_row    # types/dates/VN-decimals -> API values + warnings
   -> StateStore::get_state # skip 'done'; hold/flag 'pending' unless --retry-pending
-  -> api::resolve_patient  # search API -> exact patientId + medicalIdentifierCode
-  -> builder + schema      # canonical template + defaults + coerced values + validate_payload
+  -> patient::resolve_patient # search API -> exact patientId + detail/insurances (or create if enabled)
+  -> builder + schema      # 9-key checkup DTO + catalogs + ICD-10 + validate_payload
   -> DryRun: write JSON    |   Live: mark_pending -> execute_send -> mark_done
 ```
 
-- **Update / Delete**: Update skips patient search and the ledger (`medicalRecordId` → detail fetch
-  → `update_builder` → update). Delete filters the overlay mapping to identifier + `medicalRecordId`,
-  verifies record detail, and deletes (no ledger).
+- **Delete**: `HealthCheckupDeleteOp` requires a non-blank `medicalRecordId` (`Mã hồ sơ`) and
+  deletes only the checkup record (`DELETE_4210_PATH`, keeping the citizen intact; no ledger).
+  `HealthCheckupModule` disables `Update` (`supports_update: false`).
 - **Offline `Mã hồ sơ` autofill (`crates/hssk-app/src/autofill_service.rs`)**: `AutofillService`
   matches Update/Delete rows against `ledger_entries` via `StateStore::lookup_record_id`, fills only
   blank `Mã hồ sơ` cells, and writes `<stem>_autofilled.xlsx` without mutating the input file.
@@ -137,15 +138,15 @@ reader::read_rows          # Excel -> raw rows, validates mapped columns exist
   interrupted sends are flagged rather than silently duplicated.
 - **Single-instance & batch locks.** `lock.rs:SingleInstanceLock` prevents concurrent GUI windows;
   `hssk-jobs/src/lock.rs:RunLock` prevents concurrent GUI/CLI batches from racing the ledger.
-- **Exact patient matching.** `medical_history::api::resolve_patient` refuses ambiguous
+- **Exact patient matching.** `crates/hssk-modules/src/patient.rs:resolve_patient` refuses ambiguous
   multi-matches unless configured otherwise via `search.multi_match`.
 
 ### Payload assembly & response probing
 
-- `crates/hssk-modules/src/medical_history/{templates.rs, schema.rs, builder.rs}` define the
-  canonical create body, 75-field `RecordSchema` (`RECORD_INFO_TARGETS`, `PATIENT_DETAIL_TARGETS`),
-  and zero-PII `validate_payload` (rejects unknown keys such as typos in `mapping.yaml` `defaults`
-  without mutating wire bytes or leaking cell inputs).
+- `crates/hssk-modules/src/health_checkup/{schema.rs, builder.rs}` define the
+  153-field `RecordSchema` (`HEALTH_CHECKUP_SCHEMA`, `HEALTH_CHECKUP_OFFICIAL_LAYOUT`), 9-key
+  create DTO assembly, and zero-PII `validate_payload` (rejects unknown keys such as typos in
+  `mapping.yaml` `defaults` without mutating wire bytes or leaking cell inputs).
 - `crates/hssk-platform/src/api/adapters.rs` (`DriftTracker`) contains tolerant response probers
   and emits one-time `MessageCode::LogDrift` warnings on unrecognized non-empty server payloads.
 
@@ -212,12 +213,12 @@ reader::read_rows          # Excel -> raw rows, validates mapped columns exist
 
 ## Notes
 
-- **Permanent Rust integration fixtures**: `tests/golden/vi_messages_golden.json` (33 cases) and
-  `tests/fixtures/parity/` are permanent test fixtures consumed by workspace integration tests.
+- **Permanent Rust integration fixtures**: `tests/golden/vi_messages_golden.json` (33 cases) is a
+  permanent test fixture consumed by workspace integration tests.
 - Excel files, reports, tokens, `secrets/`, `hssk.db*`, and user `mapping*.yaml` contain PII or
   secrets and are gitignored — never commit them.
 - `crates/hssk-platform/src/support_bundle.rs` zips redacted logs (`logs/*.log*`), module
   mappings, and a settings snapshot while excluding `secrets/` (token + profile), `hssk.db`,
   `hssk.db-wal`, `hssk.db-shm`, `payloads/`, and `search_response_*.json`.
 - Keep Vietnamese diacritics and exact constant strings in
-  `crates/hssk-modules/src/medical_history/templates.rs` unchanged.
+  `crates/hssk-modules/src/health_checkup/{schema.rs, builder.rs, api.rs, mod.rs}` unchanged.

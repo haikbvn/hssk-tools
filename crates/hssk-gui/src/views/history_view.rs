@@ -786,7 +786,7 @@ mod tests {
             sample_entry(
                 "r1",
                 "2026-11-28 21:14:02",
-                "medical-history",
+                "health-checkup",
                 "create",
                 "/Users/clinic/reports/run-20261128-211402",
             ),
@@ -800,7 +800,7 @@ mod tests {
             sample_entry(
                 "r3",
                 "2026-11-25 09:22:11",
-                "medical-history",
+                "health-checkup",
                 "delete",
                 "/tmp/secret-parent/run-20261125-092211/",
             ),

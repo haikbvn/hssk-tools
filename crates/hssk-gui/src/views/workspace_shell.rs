@@ -1818,8 +1818,8 @@ mod tests {
     #[test]
     fn nav_target_element_id_is_deterministic_per_target() {
         assert_eq!(
-            nav_target_element_id(&NavTarget::ClinicalModule("medical-history".into())).as_ref(),
-            "ws-tab-mod-medical-history"
+            nav_target_element_id(&NavTarget::ClinicalModule("health-checkup".into())).as_ref(),
+            "ws-tab-mod-health-checkup"
         );
         assert_eq!(
             nav_target_element_id(&NavTarget::History).as_ref(),

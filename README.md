@@ -5,8 +5,8 @@ the national health-record system **hososuckhoe.com.vn**.
 
 Sign in directly with your username, password, and SMS OTP — or use **Offline Mode** to generate
 Excel templates and validate spreadsheets without signing in. During a run, each Excel row calls
-the site's patient-search API to resolve the patient and the health-examination API to create,
-update, or delete the record. **Dry-run is the default** and the app is deliberately throttled —
+the site's patient-search API to resolve the patient and the health-checkup API to create or
+delete periodic health-checkup records. **Dry-run is the default** and the app is deliberately throttled —
 see _Safety_ below.
 
 > ⚠️ This uses the website's **internal/undocumented** API with **your own authorized account**.
@@ -65,13 +65,13 @@ number**, exactly what you'd type into the website's search box.
 
 ### Configuring the column mapping
 
-The mapping lives at your user-config dir (`~/Library/Application Support/hssk-tools/mapping.yaml`
-on macOS, `%APPDATA%\hssk-tools\mapping.yaml` on Windows), seeded from
-[`config/mapping.example.yaml`](config/mapping.example.yaml) on first run. Edit the Excel column
+The mapping lives at your module config dir (`~/Library/Application Support/hssk-tools/modules/health-checkup/mapping.yaml`
+on macOS, `%APPDATA%\hssk-tools\modules\health-checkup\mapping.yaml` on Windows), seeded from
+[`config/health-checkup/mapping.example.yaml`](config/health-checkup/mapping.example.yaml) on first run. Edit the Excel column
 names on the left to match your spreadsheet; the API `target` on the right stays as-is. Constant
-values (doctor, facility, "Bình thường" descriptions) live under `defaults`. Update and Delete modes
+values (exam type, exam hour, exam reason, facility) live under `defaults`. Delete and Autofill modes
 use `mapping.update.yaml` (seeded from
-[`config/mapping.update.example.yaml`](config/mapping.update.example.yaml)) for the `Mã hồ sơ`
+[`config/health-checkup/mapping.update.example.yaml`](config/health-checkup/mapping.update.example.yaml)) for the `Mã hồ sơ`
 (`medicalRecordId`) column.
 
 ### CLI

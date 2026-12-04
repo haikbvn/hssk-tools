@@ -51,15 +51,15 @@ MACOS_DIR="$CONTENTS_DIR/MacOS"
 RES_DIR="$CONTENTS_DIR/Resources"
 
 rm -rf "$APP_PATH"
-mkdir -p "$MACOS_DIR" "$RES_DIR/config" "$RES_DIR/assets/sponsor"
+mkdir -p "$MACOS_DIR" "$RES_DIR/config/health-checkup" "$RES_DIR/assets/sponsor"
 
 cp "$GUI_BIN" "$MACOS_DIR/hssk-gui"
 cp "$CLI_BIN" "$MACOS_DIR/hssk"
 chmod +x "$MACOS_DIR/hssk-gui" "$MACOS_DIR/hssk"
 
 cp "$REPO_ROOT/packaging/assets/icon.icns" "$RES_DIR/icon.icns"
-cp "$REPO_ROOT/config/mapping.example.yaml" "$RES_DIR/config/mapping.example.yaml"
-cp "$REPO_ROOT/config/mapping.update.example.yaml" "$RES_DIR/config/mapping.update.example.yaml"
+cp "$REPO_ROOT/config/health-checkup/mapping.example.yaml" "$RES_DIR/config/health-checkup/mapping.example.yaml"
+cp "$REPO_ROOT/config/health-checkup/mapping.update.example.yaml" "$RES_DIR/config/health-checkup/mapping.update.example.yaml"
 cp "$REPO_ROOT/assets/sponsor/momo.png" "$RES_DIR/assets/sponsor/momo.png"
 
 sed \

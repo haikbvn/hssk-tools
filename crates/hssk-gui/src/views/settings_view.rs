@@ -1381,7 +1381,7 @@ mod tests {
 
         // Dirty state holds target until confirmed or cancelled
         let blocked = guard.request_navigation(
-            NavTarget::ClinicalModule("medical-history".to_string()),
+            NavTarget::ClinicalModule("health-checkup".to_string()),
             true,
         );
         assert_eq!(blocked, None);

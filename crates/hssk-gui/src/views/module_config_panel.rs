@@ -1658,7 +1658,7 @@ mod tests {
         // Dirty state holds pending nav target and releases it once via take_pending
         assert_eq!(
             guard.request(
-                PendingConfigDiscard::Nav(NavTarget::ClinicalModule("medical-history".to_string())),
+                PendingConfigDiscard::Nav(NavTarget::ClinicalModule("health-checkup".to_string())),
                 true,
             ),
             None
@@ -1666,7 +1666,7 @@ mod tests {
         assert_eq!(
             guard.take_pending(),
             Some(PendingConfigDiscard::Nav(NavTarget::ClinicalModule(
-                "medical-history".to_string()
+                "health-checkup".to_string()
             )))
         );
         assert!(!guard.has_pending());

@@ -56,8 +56,8 @@ fn settings_paths_are_module_agnostic_and_include_db_and_module_dir() {
 
     assert_eq!(settings.db_file().unwrap(), dir.path().join("data/hssk.db"));
     assert_eq!(
-        settings.module_config_dir("medical-history").unwrap(),
-        dir.path().join("cfg/modules/medical-history")
+        settings.module_config_dir("health-checkup").unwrap(),
+        dir.path().join("cfg/modules/health-checkup")
     );
     assert!(settings.module_config_dir("../escape").is_err());
     assert!(settings.module_config_dir("").is_err());
@@ -85,7 +85,7 @@ fn ui_settings_json_round_trip_corrupt_backup_and_default_module_id() {
     ui.language = Language::En;
     ui.last_username = Some("admin_99_1".to_string());
     ui.terms_accepted = true;
-    ui.last_module_id = "medical-history".to_string();
+    ui.last_module_id = "custom-module".to_string();
     ui.mode = RunMode::Update;
     ui.theme = ThemePreference::Dark;
     ui.sidebar_collapsed = true;
@@ -101,7 +101,7 @@ fn ui_settings_json_round_trip_corrupt_backup_and_default_module_id() {
     assert_eq!(reloaded.language, Language::En);
     assert_eq!(reloaded.last_username.as_deref(), Some("admin_99_1"));
     assert!(reloaded.terms_accepted);
-    assert_eq!(reloaded.last_module_id, "medical-history");
+    assert_eq!(reloaded.last_module_id, "custom-module");
     assert_eq!(reloaded.mode, RunMode::Update);
     assert_eq!(reloaded.recent_files.len(), RECENT_FILES_LIMIT);
     assert_eq!(reloaded.theme, ThemePreference::Dark);
@@ -130,7 +130,7 @@ fn ui_settings_json_round_trip_corrupt_backup_and_default_module_id() {
         "language": "en",
         "last_username": "legacy_user",
         "terms_accepted": true,
-        "last_module_id": "medical-history",
+        "last_module_id": "custom-module",
         "mode": "delete",
         "dry_run": false,
         "splitter_ratio": 0.42
@@ -245,7 +245,7 @@ fn support_bundle_redacts_logs_and_excludes_secrets_and_sqlite_db() {
     .unwrap();
 
     // Per-module YAML config (safe to include)
-    let mod_cfg_dir = s.module_config_dir("medical-history").unwrap();
+    let mod_cfg_dir = s.module_config_dir("health-checkup").unwrap();
     fs::create_dir_all(&mod_cfg_dir).unwrap();
     fs::write(mod_cfg_dir.join("mapping.yaml"), "col: field\n").unwrap();
 
@@ -276,7 +276,7 @@ fn support_bundle_redacts_logs_and_excludes_secrets_and_sqlite_db() {
     assert!(names.contains(&"snapshot.json".to_string()));
     assert!(names.contains(&"logs/hssk.log".to_string()));
     assert!(names.contains(&"logs/hssk.log.1".to_string()));
-    assert!(names.contains(&"config/modules/medical-history/mapping.yaml".to_string()));
+    assert!(names.contains(&"config/modules/health-checkup/mapping.yaml".to_string()));
     assert!(!names.iter().any(|n| n.contains("events.jsonl")));
     assert!(!names.iter().any(|n| n.contains("secret")
         || n.contains("token")

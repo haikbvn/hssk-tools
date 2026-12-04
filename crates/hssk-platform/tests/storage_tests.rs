@@ -25,38 +25,38 @@ fn sqlite_wal_pragmas_and_durability_across_reopen() {
         assert_eq!(store.busy_timeout_ms().unwrap(), 5000);
 
         store
-            .mark_pending("medical-history", "ID1|2026", 100.0)
+            .mark_pending("health-checkup", "ID1|2026", 100.0)
             .unwrap();
         assert_eq!(
-            store.get_state("medical-history", "ID1|2026").unwrap(),
+            store.get_state("health-checkup", "ID1|2026").unwrap(),
             Some(LedgerState::Pending)
         );
-        assert!(store.has_pending("medical-history").unwrap());
+        assert!(store.has_pending("health-checkup").unwrap());
         // Pending rows must NOT expose a confirmed record_id
         assert_eq!(
             store
-                .lookup_record_id("medical-history", "ID1|2026")
+                .lookup_record_id("health-checkup", "ID1|2026")
                 .unwrap(),
             None
         );
 
         store
             .mark_done(
-                "medical-history",
+                "health-checkup",
                 "ID1|2026",
                 Some("P-42"),
                 Some("REC-9001"),
                 105.0,
             )
             .unwrap();
-        assert!(!store.has_pending("medical-history").unwrap());
+        assert!(!store.has_pending("health-checkup").unwrap());
         assert_eq!(
-            store.get_state("medical-history", "ID1|2026").unwrap(),
+            store.get_state("health-checkup", "ID1|2026").unwrap(),
             Some(LedgerState::Done)
         );
         assert_eq!(
             store
-                .lookup_record_id("medical-history", "ID1|2026")
+                .lookup_record_id("health-checkup", "ID1|2026")
                 .unwrap()
                 .as_deref(),
             Some("REC-9001")
@@ -67,12 +67,12 @@ fn sqlite_wal_pragmas_and_durability_across_reopen() {
     let reopened = SqliteStore::open(&db_path).unwrap();
     assert_eq!(reopened.schema_version().unwrap(), 2);
     assert_eq!(
-        reopened.get_state("medical-history", "ID1|2026").unwrap(),
+        reopened.get_state("health-checkup", "ID1|2026").unwrap(),
         Some(LedgerState::Done)
     );
     assert_eq!(
         reopened
-            .lookup_record_id("medical-history", "ID1|2026")
+            .lookup_record_id("health-checkup", "ID1|2026")
             .unwrap()
             .as_deref(),
         Some("REC-9001")
@@ -86,9 +86,9 @@ fn sqlite_module_isolation_and_reset_scope() {
     assert_eq!(store.busy_timeout_ms().unwrap(), 5000);
 
     // Same dedup_key in two different modules must be completely isolated
-    store.mark_pending("medical-history", "KEY1", 10.0).unwrap();
+    store.mark_pending("custom-module", "KEY1", 10.0).unwrap();
     store
-        .mark_done("medical-history", "KEY1", Some("P1"), Some("R1"), 11.0)
+        .mark_done("custom-module", "KEY1", Some("P1"), Some("R1"), 11.0)
         .unwrap();
 
     assert_eq!(store.get_state("health-checkup", "KEY1").unwrap(), None);
@@ -99,9 +99,9 @@ fn sqlite_module_isolation_and_reset_scope() {
 
     store.mark_pending("health-checkup", "KEY1", 12.0).unwrap();
     assert!(store.has_pending("health-checkup").unwrap());
-    assert!(!store.has_pending("medical-history").unwrap());
+    assert!(!store.has_pending("custom-module").unwrap());
     assert_eq!(
-        store.get_state("medical-history", "KEY1").unwrap(),
+        store.get_state("custom-module", "KEY1").unwrap(),
         Some(LedgerState::Done)
     );
     assert_eq!(
@@ -114,12 +114,12 @@ fn sqlite_module_isolation_and_reset_scope() {
     assert_eq!(store.get_state("health-checkup", "KEY1").unwrap(), None);
     assert!(!store.has_pending("health-checkup").unwrap());
     assert_eq!(
-        store.get_state("medical-history", "KEY1").unwrap(),
+        store.get_state("custom-module", "KEY1").unwrap(),
         Some(LedgerState::Done)
     );
     assert_eq!(
         store
-            .lookup_record_id("medical-history", "KEY1")
+            .lookup_record_id("custom-module", "KEY1")
             .unwrap()
             .as_deref(),
         Some("R1")
@@ -133,7 +133,7 @@ fn sqlite_runs_insert_and_multi_filter_queries() {
     let runs = [
         RunRecord {
             id: "r1".into(),
-            module_id: "medical-history".into(),
+            module_id: "health-checkup".into(),
             kind: "create".into(),
             dry_run: true,
             started_at: "2026-11-28T10:00:00Z".into(),
@@ -151,7 +151,7 @@ fn sqlite_runs_insert_and_multi_filter_queries() {
         },
         RunRecord {
             id: "r2".into(),
-            module_id: "medical-history".into(),
+            module_id: "health-checkup".into(),
             kind: "create".into(),
             dry_run: false,
             started_at: "2026-11-28T11:00:00Z".into(),
@@ -169,7 +169,7 @@ fn sqlite_runs_insert_and_multi_filter_queries() {
         },
         RunRecord {
             id: "r3".into(),
-            module_id: "medical-history".into(),
+            module_id: "health-checkup".into(),
             kind: "update".into(),
             dry_run: false,
             started_at: "2026-11-28T12:00:00Z".into(),
@@ -217,7 +217,7 @@ fn sqlite_runs_insert_and_multi_filter_queries() {
     // Filter by module_id + dry_run
     let live_mh = store
         .list_runs(&RunFilter {
-            module_id: Some("medical-history".into()),
+            module_id: Some("health-checkup".into()),
             dry_run: Some(false),
             ..RunFilter::default()
         })
@@ -230,7 +230,7 @@ fn sqlite_runs_insert_and_multi_filter_queries() {
     // Filter by module_id + kind + dry_run
     let live_create = store
         .list_runs(&RunFilter {
-            module_id: Some("medical-history".into()),
+            module_id: Some("health-checkup".into()),
             kind: Some("create".into()),
             dry_run: Some(false),
             ..RunFilter::default()
@@ -352,7 +352,7 @@ fn sqlite_busy_timeout_waits_for_brief_concurrent_write_lock() {
     external_conn.execute_batch("BEGIN IMMEDIATE;").unwrap();
 
     let writer = Arc::clone(&store);
-    let handle = thread::spawn(move || writer.mark_pending("medical-history", "CONC|1", 42.0));
+    let handle = thread::spawn(move || writer.mark_pending("health-checkup", "CONC|1", 42.0));
 
     // Release external write lock after 120ms — well under the 5000ms busy_timeout
     thread::sleep(Duration::from_millis(120));
@@ -360,7 +360,7 @@ fn sqlite_busy_timeout_waits_for_brief_concurrent_write_lock() {
 
     handle.join().unwrap().unwrap();
     assert_eq!(
-        store.get_state("medical-history", "CONC|1").unwrap(),
+        store.get_state("health-checkup", "CONC|1").unwrap(),
         Some(LedgerState::Pending)
     );
 }
@@ -682,13 +682,13 @@ fn sqlite_lookup_unique_record_id_by_prefix_handles_uniqueness_escapes_and_isola
     // Module isolation: prefix in another module must not see health-checkup rows
     assert_eq!(
         store
-            .lookup_unique_record_id_by_prefix("medical-history", "079090001234|")
+            .lookup_unique_record_id_by_prefix("custom-module", "079090001234|")
             .unwrap(),
         None
     );
     store
         .mark_done(
-            "medical-history",
+            "custom-module",
             "079090001234|17/06/2026",
             Some("P1"),
             Some("REC-MH"),
@@ -697,7 +697,7 @@ fn sqlite_lookup_unique_record_id_by_prefix_handles_uniqueness_escapes_and_isola
         .unwrap();
     assert_eq!(
         store
-            .lookup_unique_record_id_by_prefix("medical-history", "079090001234|")
+            .lookup_unique_record_id_by_prefix("custom-module", "079090001234|")
             .unwrap()
             .as_deref(),
         Some("REC-MH")

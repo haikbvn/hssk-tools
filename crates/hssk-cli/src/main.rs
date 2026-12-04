@@ -1277,7 +1277,7 @@ mod tests {
             "--delay",
             "1.5",
             "--module",
-            "medical-history",
+            "custom-module",
         ])
         .unwrap();
         match af_full.command {
@@ -1294,7 +1294,7 @@ mod tests {
                 assert_eq!(mapping, Some(PathBuf::from("custom.yaml")));
                 assert!(online);
                 assert_eq!(delay, Some(1.5));
-                assert_eq!(module, "medical-history");
+                assert_eq!(module, "custom-module");
             }
             _ => panic!("expected Autofill"),
         }
@@ -1314,14 +1314,14 @@ mod tests {
             "hssk",
             "history",
             "--module",
-            "medical-history",
+            "custom-module",
             "--limit",
             "10",
         ])
         .unwrap();
         match hist_filt.command {
             Commands::History { module, limit } => {
-                assert_eq!(module.as_deref(), Some("medical-history"));
+                assert_eq!(module.as_deref(), Some("custom-module"));
                 assert_eq!(limit, Some(10));
             }
             _ => panic!("expected History"),
@@ -1346,7 +1346,7 @@ mod tests {
             "--retry-pending",
             "--yes",
             "--module",
-            "medical-history",
+            "custom-module",
         ])
         .unwrap();
         match run.command {
@@ -1369,7 +1369,7 @@ mod tests {
                 assert!(reset_ledger);
                 assert!(retry_pending);
                 assert!(yes);
-                assert_eq!(module, "medical-history");
+                assert_eq!(module, "custom-module");
             }
             _ => panic!("expected Run"),
         }
@@ -1407,7 +1407,6 @@ mod tests {
         assert!(output.contains("health-checkup"));
         assert!(output.contains("Health Checkup Results"));
         assert!(output.contains("create, delete, autofill"));
-        assert!(!output.contains("medical-history"));
     }
 
     #[test]
@@ -1423,7 +1422,7 @@ mod tests {
         store
             .record_run(&RunRecord {
                 id: "20261128_140000_dry".to_string(),
-                module_id: "medical-history".to_string(),
+                module_id: "health-checkup".to_string(),
                 kind: "create".to_string(),
                 dry_run: true,
                 started_at: "2026-11-28T14:00:00".to_string(),
@@ -1447,7 +1446,7 @@ mod tests {
             .unwrap();
         let table = format_history_table(&entries);
         assert!(table.contains("20261128_140000_dry"));
-        assert!(table.contains("medical-history"));
+        assert!(table.contains("health-checkup"));
         assert!(table.contains("create (dry-run)"));
         assert!(table.contains("results.xlsx"));
         assert!(table.contains("OK"));

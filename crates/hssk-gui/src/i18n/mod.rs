@@ -657,11 +657,11 @@ mod tests {
                 path: "/tmp/missing.yaml".into(),
             },
             MappingResolveError::Invalid {
-                module_id: "medical-history".into(),
+                module_id: "health-checkup".into(),
                 detail: "bad yaml".into(),
             },
             MappingResolveError::Io {
-                module_id: "medical-history".into(),
+                module_id: "health-checkup".into(),
                 detail: "permission denied".into(),
             },
         ];

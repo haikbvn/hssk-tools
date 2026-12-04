@@ -897,7 +897,7 @@ mod tests {
     #[test]
     fn count_blank_record_id_rows_counts_rows_without_medical_record_id() {
         let report = ValidationReport {
-            module_id: "medical-history".into(),
+            module_id: "health-checkup".into(),
             total_rows: 3,
             valid_rows: 3,
             invalid_rows: 0,
