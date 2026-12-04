@@ -311,7 +311,14 @@ impl BatchWorkspaceView {
         let active_tab = WorkspaceTab::Mode(batch.read(cx).batch_mode());
         let initial_module_id = batch.read(cx).module_id().to_string();
         let config_panel = cx.new(|cx| {
-            ModuleConfigPanel::new(lang, services.clone(), &initial_module_id, window, cx)
+            ModuleConfigPanel::new(
+                lang,
+                services.clone(),
+                session.clone(),
+                &initial_module_id,
+                window,
+                cx,
+            )
         });
         let obs_config = cx.observe(&config_panel, |_, _, cx| cx.notify());
         let sub_config = cx.subscribe_in(
@@ -1361,10 +1368,12 @@ impl BatchWorkspaceView {
             "mode-config",
             tr(lang, TextKey::TabModuleConfig),
             active_tab == WorkspaceTab::Config,
-            move |_, cx| {
+            move |window, cx| {
                 let _ = ws_cfg.update(cx, |this, cx| {
                     if this.active_tab != WorkspaceTab::Config {
                         this.active_tab = WorkspaceTab::Config;
+                        this.config_panel
+                            .update(cx, |c, cx| c.on_opened(window, cx));
                         cx.notify();
                     }
                 });
@@ -2205,9 +2214,10 @@ impl BatchWorkspaceView {
                     id: gpui_kit::ElementId::Name("bw-open-config".into()),
                     label: tr(lang, TextKey::BtnOpenConfig).into(),
                     icon: Some(IconName::SlidersHorizontal),
-                    on_click: Rc::new(move |_, cx| {
+                    on_click: Rc::new(move |window, cx| {
                         let _ = ws_cfg.update(cx, |v, cx| {
                             v.active_tab = WorkspaceTab::Config;
+                            v.config_panel.update(cx, |c, cx| c.on_opened(window, cx));
                             cx.notify();
                         });
                     }),

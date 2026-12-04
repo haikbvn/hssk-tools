@@ -23,8 +23,6 @@ pub fn tr(lang: Language, key: TextKey) -> &'static str {
 /// Translated label for a `defaults.medicalRecordInfo` key (falling back to the raw key).
 pub fn record_field_label(key: &str, lang: Language) -> String {
     let translated = match (lang, key) {
-        (Language::Vi, "normal_desc_value") => Some("Mô tả bình thường"),
-        (Language::En, "normal_desc_value") => Some("Normal description"),
         (Language::Vi, "doctorName") => Some("Bác sĩ (mặc định)"),
         (Language::En, "doctorName") => Some("Doctor (default)"),
         (Language::Vi, "healthfacilitiesId") => Some("Mã cơ sở y tế"),

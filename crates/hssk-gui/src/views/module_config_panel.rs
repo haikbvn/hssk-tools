@@ -1,10 +1,15 @@
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::IndexPath;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::switch::Switch;
+use gpui_kit::component::time_field::{
+    HourCycle, TimeField, TimeFieldEvent, TimeFieldState, TimePrecision,
+};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, h_flex, v_flex,
@@ -12,18 +17,22 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, ElementId, Entity, EventEmitter, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, relative, rems,
 };
-use hssk_app::{BatchMode, ClinicalModule, MappingConfig, parse_mapping_for_schema};
+use hssk_app::{
+    BatchMode, ClinicalModule, ExamTypeOption, MappingConfig, parse_mapping_for_schema,
+};
 use hssk_platform::auth::load_profile;
 use hssk_platform::errors::HsskError;
 use hssk_platform::events::Language;
 use serde_json::{Map, Number, Value};
 
+use crate::app::async_bridge::spawn_tokio_once_in;
 use crate::app::root::{AppServices, NavTarget};
 use crate::app::theme::{recessed_bg, strong_border, surface_tint};
 use crate::components::{BannerAction, ErrorBanner, ErrorBannerKind};
+use crate::controllers::SessionController;
 use crate::i18n::{TextKey, format_mapping_error, record_field_label, tr};
 
 /// Pending switch/navigation target held while prompting to discard unsaved config edits.
@@ -88,10 +97,102 @@ pub fn coerce_record_values(
     out
 }
 
+/// Select dropdown option for `defaults.medicalRecordInfo.typeOfExamination`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExamTypeSelectItem {
+    pub id: i64,
+    pub label: SharedString,
+}
+
+impl SelectItem for ExamTypeSelectItem {
+    type Value = i64;
+
+    fn title(&self) -> SharedString {
+        self.label.clone()
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.id
+    }
+}
+
+/// Format an examination type option label as `"{name} ({id})"` (or `"{id}"` when `name` is empty).
+pub fn format_exam_type_label(id: i64, name: &str) -> String {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        id.to_string()
+    } else {
+        format!("{trimmed} ({id})")
+    }
+}
+
+/// Build `Select` items from `groupType == 3` catalog options, appending any custom saved
+/// `current_code` that is missing from the catalog so existing configurations are preserved.
+pub fn build_exam_type_select_items(
+    options: &[ExamTypeOption],
+    current_code: Option<i64>,
+) -> Vec<ExamTypeSelectItem> {
+    let mut items: Vec<ExamTypeSelectItem> = options
+        .iter()
+        .map(|opt| ExamTypeSelectItem {
+            id: opt.id,
+            label: format_exam_type_label(opt.id, &opt.name).into(),
+        })
+        .collect();
+    if let Some(code) = current_code
+        && !items.iter().any(|item| item.id == code)
+    {
+        items.push(ExamTypeSelectItem {
+            id: code,
+            label: code.to_string().into(),
+        });
+    }
+    items
+}
+
+/// Parse `"HH:mm"` or `"HH:mm:ss"` into a valid [`jiff::civil::Time`] with seconds truncated to `0`.
+pub fn parse_hh_mm(raw: &str) -> Option<jiff::civil::Time> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut parts = trimmed.split(':');
+    let h_str = parts.next()?;
+    let m_str = parts.next()?;
+    let s_str = parts.next();
+    if parts.next().is_some() {
+        return None;
+    }
+    if h_str.is_empty()
+        || m_str.is_empty()
+        || !h_str.bytes().all(|b| b.is_ascii_digit())
+        || !m_str.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let hour: i8 = h_str.parse().ok()?;
+    let minute: i8 = m_str.parse().ok()?;
+    let second: i8 = match s_str {
+        Some(s) => {
+            if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            s.parse().ok()?
+        }
+        None => 0,
+    };
+    let _ = jiff::civil::Time::new(hour, minute, second, 0).ok()?;
+    jiff::civil::Time::new(hour, minute, 0, 0).ok()
+}
+
+/// Format a [`jiff::civil::Time`] as `"HH:mm"`.
+pub fn format_hh_mm(time: jiff::civil::Time) -> String {
+    format!("{:02}:{:02}", time.hour(), time.minute())
+}
+
 /// Snapshot of the Record Defaults editor values for pure dirty tracking.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordPrefsSnapshot {
-    pub normal_desc_value: String,
     pub fields: Vec<(String, RecordFieldValue)>,
 }
 
@@ -99,6 +200,7 @@ pub struct RecordPrefsSnapshot {
 pub enum RecordFieldValue {
     Text(String),
     Bool(bool),
+    Int(i64),
 }
 
 /// Pure dirty-state coordinator for [`ModuleConfigPanel`] (unit-tested independently).
@@ -166,6 +268,11 @@ impl ConfigDiscardGuard {
 enum FieldControl {
     Text(Entity<InputState>),
     Bool(bool),
+    ExamTypeSelect(Entity<SelectState<Vec<ExamTypeSelectItem>>>),
+    OptionalTime {
+        enabled: bool,
+        state: Entity<TimeFieldState>,
+    },
 }
 
 struct RecordFieldEntry {
@@ -188,13 +295,15 @@ pub fn should_show_yaml_section(yaml_expanded: bool, has_mapping_error: bool) ->
 /// `defaults.medicalRecordInfo` schema editor + collapsible advanced mapping YAML file actions.
 pub struct ModuleConfigPanel {
     services: AppServices,
+    session: Entity<SessionController>,
     module: Arc<dyn ClinicalModule>,
     lang: Language,
 
     mapping: Option<MappingConfig>,
     mapping_error: Option<String>,
     facility_label: String,
-    normal_desc_input: Option<Entity<InputState>>,
+    exam_type_options: Vec<ExamTypeOption>,
+    exam_type_sync_gen: u64,
     record_fields: Vec<RecordFieldEntry>,
     yaml_expanded: bool,
 
@@ -210,6 +319,7 @@ impl ModuleConfigPanel {
     pub fn new(
         lang: Language,
         services: AppServices,
+        session: Entity<SessionController>,
         module_id: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -218,15 +328,18 @@ impl ModuleConfigPanel {
             .registry
             .get(module_id)
             .unwrap_or_else(|| services.registry.default_module());
+        let exam_type_options = services.batch_service.load_cached_exam_types();
 
         let mut panel = Self {
             services,
+            session,
             module,
             lang,
             mapping: None,
             mapping_error: None,
             facility_label: tr(lang, TextKey::PhNotLoggedIn).to_string(),
-            normal_desc_input: None,
+            exam_type_options,
+            exam_type_sync_gen: 0,
             record_fields: Vec::new(),
             yaml_expanded: false,
             tracker: RecordDirtyTracker::default(),
@@ -235,7 +348,14 @@ impl ModuleConfigPanel {
             _record_subs: Vec::new(),
         };
         panel.load_record_tab_from_disk(true, window, cx);
+        panel.sync_exam_types_in_background(window, cx);
         panel
+    }
+
+    pub fn on_opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_facility_label();
+        self.sync_exam_types_in_background(window, cx);
+        cx.notify();
     }
 
     pub fn set_language(&mut self, lang: Language, cx: &mut Context<Self>) {
@@ -258,7 +378,54 @@ impl ModuleConfigPanel {
         self.discard_guard.cancel();
         self.feedback = None;
         self.load_record_tab_from_disk(true, window, cx);
+        self.sync_exam_types_in_background(window, cx);
         cx.notify();
+    }
+
+    fn sync_exam_types_in_background(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.exam_type_sync_gen = self.exam_type_sync_gen.wrapping_add(1);
+        let sync_gen = self.exam_type_sync_gen;
+        let token = self
+            .session
+            .read(cx)
+            .token()
+            .filter(|t| t.is_valid(self.services.settings.token_exp_skew))
+            .map(|t| t.token.clone());
+        let batch_service = self.services.batch_service.clone();
+        let tokio_rt = self.services.tokio_rt.clone();
+
+        spawn_tokio_once_in(
+            tokio_rt,
+            window,
+            cx,
+            async move {
+                batch_service
+                    .sync_exam_types_async(token.as_deref(), false)
+                    .await
+            },
+            move |this, options, window, cx| {
+                if this.exam_type_sync_gen != sync_gen {
+                    return;
+                }
+                this.exam_type_options = options;
+                for entry in &this.record_fields {
+                    if entry.key == "typeOfExamination"
+                        && let FieldControl::ExamTypeSelect(sel) = &entry.control
+                    {
+                        let selected = sel.read(cx).selected_value().copied();
+                        let new_items =
+                            build_exam_type_select_items(&this.exam_type_options, selected);
+                        sel.update(cx, |state, cx| {
+                            state.set_items(new_items, window, cx);
+                            if let Some(code) = selected {
+                                state.set_selected_value(&code, window, cx);
+                            }
+                        });
+                    }
+                }
+                cx.notify();
+            },
+        );
     }
 
     pub fn is_dirty(&self, cx: &App) -> bool {
@@ -386,7 +553,6 @@ impl ModuleConfigPanel {
         cx: &mut Context<Self>,
     ) {
         self.record_fields.clear();
-        self.normal_desc_input = None;
         self._record_subs.clear();
 
         let mapping = match result {
@@ -412,102 +578,141 @@ impl ModuleConfigPanel {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| tr(self.lang, TextKey::PhNotLoggedIn).to_string());
 
-        let normal_desc_val = mapping.defaults.normal_desc_value.clone();
-        let normal_input = cx.new(|cx| {
-            let mut st = InputState::new(window, cx);
-            st.set_value(normal_desc_val, window, cx);
-            st
-        });
-        let sub_normal =
-            cx.subscribe_in(&normal_input, window, |this, _, ev: &InputEvent, _, cx| {
-                if matches!(ev, InputEvent::Change) {
-                    this.feedback = None;
-                    cx.notify();
-                }
-            });
-        self._record_subs.push(sub_normal);
-        self.normal_desc_input = Some(normal_input);
-
         for (key, val) in &mapping.defaults.medical_record_info {
             if key == "healthfacilitiesId" {
                 continue;
             }
-            let control = match val {
-                Value::Bool(b) => FieldControl::Bool(*b),
-                Value::Array(items) => {
-                    let joined = items
+            let control = if key == "typeOfExamination" {
+                let current_code = match val {
+                    Value::Number(n) => n
+                        .as_i64()
+                        .or_else(|| n.as_u64().and_then(|u| i64::try_from(u).ok())),
+                    Value::String(s) => s.trim().parse::<i64>().ok(),
+                    _ => None,
+                };
+                let items = build_exam_type_select_items(&self.exam_type_options, current_code);
+                let selected_index = current_code.and_then(|code| {
+                    items
                         .iter()
-                        .map(|v| match v {
-                            Value::String(s) => s.clone(),
-                            other => other.to_string(),
-                        })
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    let input = cx.new(|cx| {
-                        let mut st = InputState::new(window, cx);
-                        st.set_value(joined, window, cx);
-                        st
-                    });
-                    let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, _, cx| {
-                        if matches!(ev, InputEvent::Change) {
+                        .position(|item| item.id == code)
+                        .map(|row| IndexPath::default().row(row))
+                });
+                let select_state = cx.new(|cx| SelectState::new(items, selected_index, window, cx));
+                let sub = cx.subscribe_in(
+                    &select_state,
+                    window,
+                    |this, _, ev: &SelectEvent<Vec<ExamTypeSelectItem>>, _, cx| {
+                        if matches!(ev, SelectEvent::Confirm(_)) {
                             this.feedback = None;
                             cx.notify();
                         }
-                    });
-                    self._record_subs.push(sub);
-                    FieldControl::Text(input)
-                }
-                Value::Number(n) => {
-                    let text = n.to_string();
-                    let input = cx.new(|cx| {
-                        let mut st = InputState::new(window, cx);
-                        st.set_value(text, window, cx);
-                        st
-                    });
-                    let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, _, cx| {
-                        if matches!(ev, InputEvent::Change) {
-                            this.feedback = None;
-                            cx.notify();
-                        }
-                    });
-                    self._record_subs.push(sub);
-                    FieldControl::Text(input)
-                }
-                other => {
-                    let mut text = match other {
-                        Value::Null => String::new(),
-                        Value::String(s) => s.clone(),
-                        _ => other.to_string(),
-                    };
-                    let mut placeholder = String::new();
-                    if key == "doctorName"
-                        && let Some(ref prof) = profile
-                        && !prof.display_name.is_empty()
-                    {
-                        if text.is_empty() {
-                            text = prof.display_name.clone();
-                        }
-                        placeholder = match self.lang {
-                            Language::Vi => format!("(từ tài khoản: {})", prof.display_name),
-                            Language::En => format!("(from account: {})", prof.display_name),
-                        };
+                    },
+                );
+                self._record_subs.push(sub);
+                FieldControl::ExamTypeSelect(select_state)
+            } else if key == "examinationHour" {
+                let parsed = match val {
+                    Value::String(s) => parse_hh_mm(s),
+                    _ => None,
+                };
+                let enabled = parsed.is_some();
+                let initial_time = parsed.unwrap_or_else(|| jiff::civil::time(8, 0, 0, 0));
+                let state = cx.new(|cx| {
+                    let mut st = TimeFieldState::new(window, cx)
+                        .precision(TimePrecision::Minute)
+                        .hour_cycle(HourCycle::H23);
+                    st.set_time(initial_time, window, cx);
+                    st
+                });
+                let sub = cx.subscribe_in(&state, window, |this, _, ev: &TimeFieldEvent, _, cx| {
+                    if matches!(ev, TimeFieldEvent::Change(_)) {
+                        this.feedback = None;
+                        cx.notify();
                     }
-                    let input = cx.new(|cx| {
-                        let mut st = InputState::new(window, cx);
-                        if !placeholder.is_empty() {
-                            st = st.placeholder(placeholder);
+                });
+                self._record_subs.push(sub);
+                FieldControl::OptionalTime { enabled, state }
+            } else {
+                match val {
+                    Value::Bool(b) => FieldControl::Bool(*b),
+                    Value::Array(items) => {
+                        let joined = items
+                            .iter()
+                            .map(|v| match v {
+                                Value::String(s) => s.clone(),
+                                other => other.to_string(),
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let input = cx.new(|cx| {
+                            let mut st = InputState::new(window, cx);
+                            st.set_value(joined, window, cx);
+                            st
+                        });
+                        let sub =
+                            cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, _, cx| {
+                                if matches!(ev, InputEvent::Change) {
+                                    this.feedback = None;
+                                    cx.notify();
+                                }
+                            });
+                        self._record_subs.push(sub);
+                        FieldControl::Text(input)
+                    }
+                    Value::Number(n) => {
+                        let text = n.to_string();
+                        let input = cx.new(|cx| {
+                            let mut st = InputState::new(window, cx);
+                            st.set_value(text, window, cx);
+                            st
+                        });
+                        let sub =
+                            cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, _, cx| {
+                                if matches!(ev, InputEvent::Change) {
+                                    this.feedback = None;
+                                    cx.notify();
+                                }
+                            });
+                        self._record_subs.push(sub);
+                        FieldControl::Text(input)
+                    }
+                    other => {
+                        let mut text = match other {
+                            Value::Null => String::new(),
+                            Value::String(s) => s.clone(),
+                            _ => other.to_string(),
+                        };
+                        let mut placeholder = String::new();
+                        if key == "doctorName"
+                            && let Some(ref prof) = profile
+                            && !prof.display_name.is_empty()
+                        {
+                            if text.is_empty() {
+                                text = prof.display_name.clone();
+                            }
+                            placeholder = match self.lang {
+                                Language::Vi => format!("(từ tài khoản: {})", prof.display_name),
+                                Language::En => format!("(from account: {})", prof.display_name),
+                            };
                         }
-                        st.set_value(text, window, cx);
-                        st
-                    });
-                    let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, _, cx| {
-                        if matches!(ev, InputEvent::Change) {
-                            this.feedback = None;
-                            cx.notify();
-                        }
-                    });
-                    self._record_subs.push(sub);
-                    FieldControl::Text(input)
+                        let input = cx.new(|cx| {
+                            let mut st = InputState::new(window, cx);
+                            if !placeholder.is_empty() {
+                                st = st.placeholder(placeholder);
+                            }
+                            st.set_value(text, window, cx);
+                            st
+                        });
+                        let sub =
+                            cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, _, cx| {
+                                if matches!(ev, InputEvent::Change) {
+                                    this.feedback = None;
+                                    cx.notify();
+                                }
+                            });
+                        self._record_subs.push(sub);
+                        FieldControl::Text(input)
+                    }
                 }
             };
             self.record_fields.push(RecordFieldEntry {
@@ -525,11 +730,6 @@ impl ModuleConfigPanel {
 
     fn current_record_snapshot(&self, cx: &App) -> Option<RecordPrefsSnapshot> {
         self.mapping.as_ref()?;
-        let normal_desc_value = self
-            .normal_desc_input
-            .as_ref()
-            .map(|e| e.read(cx).value().trim().to_string())
-            .unwrap_or_default();
         let fields = self
             .record_fields
             .iter()
@@ -539,14 +739,24 @@ impl ModuleConfigPanel {
                         RecordFieldValue::Text(e.read(cx).value().trim().to_string())
                     }
                     FieldControl::Bool(b) => RecordFieldValue::Bool(*b),
+                    FieldControl::ExamTypeSelect(sel) => sel
+                        .read(cx)
+                        .selected_value()
+                        .copied()
+                        .map(RecordFieldValue::Int)
+                        .unwrap_or_else(|| RecordFieldValue::Text(String::new())),
+                    FieldControl::OptionalTime { enabled, state } => {
+                        if *enabled {
+                            RecordFieldValue::Text(format_hh_mm(state.read(cx).time()))
+                        } else {
+                            RecordFieldValue::Text(String::new())
+                        }
+                    }
                 };
                 (entry.key.clone(), val)
             })
             .collect();
-        Some(RecordPrefsSnapshot {
-            normal_desc_value,
-            fields,
-        })
+        Some(RecordPrefsSnapshot { fields })
     }
 
     fn save_record_defaults(&mut self, cx: &mut Context<Self>) -> bool {
@@ -561,6 +771,7 @@ impl ModuleConfigPanel {
                 let json_val = match val {
                     RecordFieldValue::Text(s) => Value::String(s.clone()),
                     RecordFieldValue::Bool(b) => Value::Bool(*b),
+                    RecordFieldValue::Int(n) => Value::Number(Number::from(*n)),
                 };
                 raw_map.insert(key.clone(), json_val);
             }
@@ -568,7 +779,7 @@ impl ModuleConfigPanel {
             match self.services.mapping_service.save_record_defaults(
                 self.module.as_ref(),
                 &coerced,
-                &rec_snap.normal_desc_value,
+                &mapping.defaults.normal_desc_value,
             ) {
                 Ok(_path) => {
                     if let Ok(resolved) = self
@@ -786,8 +997,9 @@ impl ModuleConfigPanel {
                                     .gap_4()
                                     .px_3p5()
                                     .py_2p5()
-                                    .border_b_1()
-                                    .border_color(border)
+                                    .when(total_fields > 0, |el| {
+                                        el.border_b_1().border_color(border)
+                                    })
                                     .child(
                                         div()
                                             .flex_1()
@@ -828,37 +1040,6 @@ impl ModuleConfigPanel {
                                             ),
                                     ),
                             )
-                            // normal_desc_value row
-                            .when_some(self.normal_desc_input.clone(), |this, input| {
-                                let has_more = total_fields > 0;
-                                this.child(
-                                    h_flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap_4()
-                                        .px_3p5()
-                                        .py_2p5()
-                                        .when(has_more, |el| el.border_b_1().border_color(border))
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .text_xs()
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(theme.foreground)
-                                                .child(record_field_label(
-                                                    "normal_desc_value",
-                                                    lang,
-                                                )),
-                                        )
-                                        .child(
-                                            div()
-                                                .w_72()
-                                                .flex_shrink_0()
-                                                .child(Input::new(&input).with_size(Size::Small)),
-                                        ),
-                                )
-                            })
                             // Dynamic medicalRecordInfo fields
                             .children(self.record_fields.iter().enumerate().map(|(idx, entry)| {
                                 let label = record_field_label(&entry.key, lang);
@@ -886,6 +1067,59 @@ impl ModuleConfigPanel {
                                             }
                                         }))
                                         .into_any_element()
+                                    }
+                                    FieldControl::ExamTypeSelect(select_state) => div()
+                                        .w_72()
+                                        .flex_shrink_0()
+                                        .child(
+                                            Select::new(select_state)
+                                                .id("cfg-rec-type-of-exam")
+                                                .with_size(Size::Small)
+                                                .accessibility_label(label.clone()),
+                                        )
+                                        .into_any_element(),
+                                    FieldControl::OptionalTime { enabled, state } => {
+                                        let key = entry.key.clone();
+                                        let state_for_toggle = state.clone();
+                                        h_flex()
+                                            .w_72()
+                                            .flex_shrink_0()
+                                            .items_center()
+                                            .justify_end()
+                                            .gap_2()
+                                            .child(
+                                                Switch::new("cfg-rec-exam-hour-toggle")
+                                                    .checked(*enabled)
+                                                    .accessibility_label(label.clone())
+                                                    .on_change(cx.listener(
+                                                        move |this, val: &bool, window, cx| {
+                                                            if let Some(f) = this
+                                                                .record_fields
+                                                                .iter_mut()
+                                                                .find(|f| f.key == key)
+                                                                && let FieldControl::OptionalTime {
+                                                                    enabled,
+                                                                    ..
+                                                                } = &mut f.control
+                                                            {
+                                                                *enabled = *val;
+                                                                if *val {
+                                                                    state_for_toggle
+                                                                        .read(cx)
+                                                                        .focus(window, cx);
+                                                                }
+                                                                this.feedback = None;
+                                                                cx.notify();
+                                                            }
+                                                        },
+                                                    )),
+                                            )
+                                            .child(
+                                                TimeField::new(state)
+                                                    .with_size(Size::Small)
+                                                    .disabled(!*enabled),
+                                            )
+                                            .into_any_element()
                                     }
                                 };
 
@@ -1197,10 +1431,10 @@ mod tests {
     #[test]
     fn record_dirty_tracker_handles_clean_dirty_and_broken_mapping_recovery() {
         let base_rec = RecordPrefsSnapshot {
-            normal_desc_value: "Bình thường".to_string(),
             fields: vec![
                 ("doctorName".to_string(), RecordFieldValue::Text("A".into())),
                 ("isActive".to_string(), RecordFieldValue::Bool(true)),
+                ("typeOfExamination".to_string(), RecordFieldValue::Int(100)),
             ],
         };
 
@@ -1212,15 +1446,20 @@ mod tests {
         // Clean when snapshot matches current
         assert!(!tracker.is_dirty(Some(&base_rec)));
 
-        // Dirty when normal_desc_value changes
+        // Dirty when text field changes
         let mut modified_rec = base_rec.clone();
-        modified_rec.normal_desc_value = "Không đánh giá".to_string();
+        modified_rec.fields[0].1 = RecordFieldValue::Text("B".into());
         assert!(tracker.is_dirty(Some(&modified_rec)));
 
-        // Dirty when a boolean or text field changes
+        // Dirty when a boolean field changes
         let mut bool_modified = base_rec.clone();
         bool_modified.fields[1].1 = RecordFieldValue::Bool(false);
         assert!(tracker.is_dirty(Some(&bool_modified)));
+
+        // Dirty when an integer select field changes
+        let mut int_modified = base_rec.clone();
+        int_modified.fields[2].1 = RecordFieldValue::Int(15);
+        assert!(tracker.is_dirty(Some(&int_modified)));
 
         // Saving marks clean
         tracker.mark_clean(Some(modified_rec.clone()));
@@ -1235,6 +1474,78 @@ mod tests {
         assert!(!tracker.is_dirty(Some(&modified_rec)));
         tracker.mark_clean(Some(modified_rec.clone()));
         assert!(tracker.snapshot.is_none());
+    }
+
+    #[test]
+    fn format_exam_type_label_formats_named_and_unnamed_codes() {
+        assert_eq!(
+            format_exam_type_label(100, "Khám sức khỏe"),
+            "Khám sức khỏe (100)"
+        );
+        assert_eq!(
+            format_exam_type_label(15, "  Khám sức khỏe định kỳ  "),
+            "Khám sức khỏe định kỳ (15)"
+        );
+        assert_eq!(format_exam_type_label(999, ""), "999");
+        assert_eq!(format_exam_type_label(999, "   "), "999");
+    }
+
+    #[test]
+    fn build_exam_type_select_items_preserves_custom_saved_code() {
+        let options = vec![
+            ExamTypeOption {
+                id: 100,
+                group_type: Some(3),
+                code: None,
+                name: "Khám sức khỏe".to_string(),
+            },
+            ExamTypeOption {
+                id: 15,
+                group_type: Some(3),
+                code: None,
+                name: "Khám sức khỏe định kỳ".to_string(),
+            },
+        ];
+
+        let existing = build_exam_type_select_items(&options, Some(100));
+        assert_eq!(existing.len(), 2);
+        assert_eq!(existing[0].id, 100);
+        assert_eq!(existing[0].label, "Khám sức khỏe (100)");
+
+        let with_custom = build_exam_type_select_items(&options, Some(999));
+        assert_eq!(with_custom.len(), 3);
+        assert_eq!(
+            with_custom[2],
+            ExamTypeSelectItem {
+                id: 999,
+                label: "999".into(),
+            }
+        );
+
+        let none = build_exam_type_select_items(&options, None);
+        assert_eq!(none.len(), 2);
+    }
+
+    #[test]
+    fn parse_and_format_hh_mm_handle_valid_and_invalid_inputs() {
+        assert_eq!(parse_hh_mm("08:30"), Some(jiff::civil::time(8, 30, 0, 0)));
+        assert_eq!(
+            parse_hh_mm("23:59:45"),
+            Some(jiff::civil::time(23, 59, 0, 0))
+        );
+        assert_eq!(parse_hh_mm(" 00:00 "), Some(jiff::civil::time(0, 0, 0, 0)));
+
+        assert_eq!(parse_hh_mm(""), None);
+        assert_eq!(parse_hh_mm("   "), None);
+        assert_eq!(parse_hh_mm("24:00"), None);
+        assert_eq!(parse_hh_mm("12:60"), None);
+        assert_eq!(parse_hh_mm("12:30:60"), None);
+        assert_eq!(parse_hh_mm("invalid"), None);
+        assert_eq!(parse_hh_mm("+8:00"), None);
+        assert_eq!(parse_hh_mm("08:30:00:00"), None);
+
+        assert_eq!(format_hh_mm(jiff::civil::time(8, 5, 42, 0)), "08:05");
+        assert_eq!(format_hh_mm(jiff::civil::time(23, 59, 0, 0)), "23:59");
     }
 
     #[test]
