@@ -91,10 +91,6 @@ fn default_size() -> i64 {
     20
 }
 
-fn default_normal_desc() -> String {
-    "Bình thường".to_string()
-}
-
 fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
@@ -194,8 +190,21 @@ impl Default for SearchSpec {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct IgnoredLegacyField;
+
+impl<'de> Deserialize<'de> for IgnoredLegacyField {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        serde::de::IgnoredAny::deserialize(deserializer)?;
+        Ok(Self)
+    }
+}
+
 /// Constant default values layered onto every generated payload.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DefaultsSpec {
     #[serde(
@@ -210,18 +219,8 @@ pub struct DefaultsSpec {
         deserialize_with = "deserialize_null_or_map"
     )]
     pub medical_patient_detail_info: Map<String, Value>,
-    #[serde(default = "default_normal_desc")]
-    pub normal_desc_value: String,
-}
-
-impl Default for DefaultsSpec {
-    fn default() -> Self {
-        Self {
-            medical_record_info: Map::new(),
-            medical_patient_detail_info: Map::new(),
-            normal_desc_value: default_normal_desc(),
-        }
-    }
+    #[serde(default, rename = "normal_desc_value", skip_serializing)]
+    _legacy_normal_desc_value: IgnoredLegacyField,
 }
 
 /// Full mapping configuration parsed from `mapping.yaml` (and optional update overlay).
@@ -637,7 +636,6 @@ fn json_to_yaml_value(val: &Value) -> YamlValue {
 fn build_updated_defaults_yaml(
     path: &Path,
     record_info: &Map<String, Value>,
-    normal_desc_value: &str,
 ) -> Result<String, HsskError> {
     if !path.exists() {
         return Err(HsskError::Config(format!(
@@ -669,10 +667,7 @@ fn build_updated_defaults_yaml(
         }
     };
 
-    defaults.set(
-        "normal_desc_value",
-        ScalarValue::with_style(normal_desc_value.to_string(), ScalarStyle::DoubleQuoted),
-    );
+    let _ = defaults.remove("normal_desc_value");
 
     let rec = match defaults.get_mapping("medicalRecordInfo") {
         Some(m) => m,
@@ -693,31 +688,29 @@ fn build_updated_defaults_yaml(
     Ok(doc.to_string())
 }
 
-/// Losslessly update `defaults.normal_desc_value` and `defaults.medicalRecordInfo` keys
-/// in `path`, preserving comments, flow-style column entries, and column order.
+/// Losslessly update `defaults.medicalRecordInfo` keys in `path`, preserving comments,
+/// flow-style column entries, and column order (while removing any legacy `normal_desc_value`).
 pub fn save_record_defaults(
     path: &Path,
     record_info: &Map<String, Value>,
-    normal_desc_value: &str,
 ) -> Result<(), HsskError> {
     let label = path.display().to_string();
-    let updated_text = build_updated_defaults_yaml(path, record_info, normal_desc_value)?;
+    let updated_text = build_updated_defaults_yaml(path, record_info)?;
     parse_mapping_str(&updated_text, &label)?;
     write_atomic(path, updated_text.as_bytes(), false)?;
     load_mapping(path, None)?;
     Ok(())
 }
 
-/// Losslessly update `defaults.normal_desc_value` and `defaults.medicalRecordInfo` keys
-/// in `path`, validating the edited YAML against `schema` before writing atomically.
+/// Losslessly update `defaults.medicalRecordInfo` keys in `path`, validating the edited YAML
+/// against `schema` before writing atomically (while removing any legacy `normal_desc_value`).
 pub fn save_record_defaults_for_schema(
     path: &Path,
     record_info: &Map<String, Value>,
-    normal_desc_value: &str,
     schema: &dyn RecordSchema,
 ) -> Result<(), HsskError> {
     let label = path.display().to_string();
-    let updated_text = build_updated_defaults_yaml(path, record_info, normal_desc_value)?;
+    let updated_text = build_updated_defaults_yaml(path, record_info)?;
     let parsed = parse_mapping_str(&updated_text, &label)?;
     validate_mapping(&parsed, schema)?;
     write_atomic(path, updated_text.as_bytes(), false)?;

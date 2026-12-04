@@ -27,7 +27,7 @@ pub fn validate_payload(payload: &Value) -> Result<(), HsskError> {
 
 /// Build the merged payload base once per run (canonical template + `mapping.defaults`).
 pub fn prepare_base(mapping: &MappingConfig) -> Value {
-    let mut base = templates::default_payload(&mapping.defaults.normal_desc_value);
+    let mut base = templates::default_payload(templates::NORMAL);
     if let Some(root) = base.as_object_mut() {
         if let Some(Value::Object(rec)) = root.get("medicalRecordInfo") {
             let merged = templates::deep_merge(rec, &mapping.defaults.medical_record_info);

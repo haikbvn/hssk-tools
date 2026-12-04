@@ -310,16 +310,15 @@ impl MappingProfileService {
             .defaults)
     }
 
-    /// Losslessly save `defaults.medicalRecordInfo` and `defaults.normal_desc_value` into
-    /// `<module_config_dir>/mapping.yaml`, seeding it first if absent.
+    /// Losslessly save `defaults.medicalRecordInfo` into `<module_config_dir>/mapping.yaml`,
+    /// seeding it first if absent.
     pub fn save_record_defaults(
         &self,
         module: &dyn ClinicalModule,
         record_info: &Map<String, Value>,
-        normal_desc_value: &str,
     ) -> Result<PathBuf, MappingResolveError> {
         let path = self.ensure_active_mapping_file(module)?;
-        save_record_defaults_for_schema(&path, record_info, normal_desc_value, module.schema())
+        save_record_defaults_for_schema(&path, record_info, module.schema())
             .map_err(|err| map_io_or_invalid(module.id(), err))?;
         Ok(path)
     }

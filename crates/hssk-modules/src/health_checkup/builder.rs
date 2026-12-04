@@ -19,7 +19,6 @@ struct BodyPartSpec {
     index_name: &'static str,
     desc_target: &'static str,
     doctor_target: &'static str,
-    default_normal: bool,
     is_internal_medicine: bool,
 }
 
@@ -29,7 +28,6 @@ const BODY_PART_SPECS: [BodyPartSpec; 17] = [
         index_name: "Tuần hoàn",
         desc_target: "heartDesc",
         doctor_target: "heartDoctor",
-        default_normal: true,
         is_internal_medicine: true,
     },
     BodyPartSpec {
@@ -37,7 +35,6 @@ const BODY_PART_SPECS: [BodyPartSpec; 17] = [
         index_name: "Hô hấp",
         desc_target: "respiratoryDesc",
         doctor_target: "respiratoryDoctor",
-        default_normal: true,
         is_internal_medicine: true,
     },
     BodyPartSpec {
@@ -45,7 +42,6 @@ const BODY_PART_SPECS: [BodyPartSpec; 17] = [
         index_name: "Tiêu hóa",
         desc_target: "digestDesc",
         doctor_target: "digestDoctor",
-        default_normal: true,
         is_internal_medicine: true,
     },
     BodyPartSpec {
@@ -53,7 +49,6 @@ const BODY_PART_SPECS: [BodyPartSpec; 17] = [
         index_name: "Thận - Tiết niệu - Sinh dục",
         desc_target: "urologyDesc",
         doctor_target: "urologyDoctor",
-        default_normal: true,
         is_internal_medicine: true,
     },
     BodyPartSpec {
@@ -61,7 +56,6 @@ const BODY_PART_SPECS: [BodyPartSpec; 17] = [
         index_name: "Cơ xương khớp",
         desc_target: "osteoarthritisDesc",
         doctor_target: "osteoarthritisDoctor",
-        default_normal: true,
         is_internal_medicine: true,
     },
     BodyPartSpec {
@@ -69,7 +63,6 @@ const BODY_PART_SPECS: [BodyPartSpec; 17] = [
         index_name: "Thần kinh",
         desc_target: "nerveDesc",
         doctor_target: "nerveDoctor",
-        default_normal: true,
         is_internal_medicine: true,
     },
     BodyPartSpec {
@@ -77,7 +70,6 @@ const BODY_PART_SPECS: [BodyPartSpec; 17] = [
         index_name: "Tâm thần",
         desc_target: "mentalDesc",
         doctor_target: "mentalDoctor",
-        default_normal: true,
         is_internal_medicine: true,
     },
     BodyPartSpec {
@@ -85,7 +77,6 @@ const BODY_PART_SPECS: [BodyPartSpec; 17] = [
         index_name: "Nội tiết - Chuyển hóa - Miễn dịch",
         desc_target: "endocrineDesc",
         doctor_target: "endocrineDoctor",
-        default_normal: true,
         is_internal_medicine: true,
     },
     BodyPartSpec {
@@ -93,7 +84,6 @@ const BODY_PART_SPECS: [BodyPartSpec; 17] = [
         index_name: "Máu",
         desc_target: "bloodDesc",
         doctor_target: "bloodDoctor",
-        default_normal: true,
         is_internal_medicine: true,
     },
     BodyPartSpec {
@@ -101,7 +91,6 @@ const BODY_PART_SPECS: [BodyPartSpec; 17] = [
         index_name: "Ngoại khoa",
         desc_target: "surgeryDesc",
         doctor_target: "surgeryDoctor",
-        default_normal: true,
         is_internal_medicine: false,
     },
     BodyPartSpec {
@@ -109,7 +98,6 @@ const BODY_PART_SPECS: [BodyPartSpec; 17] = [
         index_name: "Sản phụ khoa",
         desc_target: "maternityDesc",
         doctor_target: "maternityDoctor",
-        default_normal: true,
         is_internal_medicine: false,
     },
     BodyPartSpec {
@@ -117,7 +105,6 @@ const BODY_PART_SPECS: [BodyPartSpec; 17] = [
         index_name: "Mắt",
         desc_target: "eyeDesc",
         doctor_target: "eyeDoctor",
-        default_normal: true,
         is_internal_medicine: false,
     },
     BodyPartSpec {
@@ -125,7 +112,6 @@ const BODY_PART_SPECS: [BodyPartSpec; 17] = [
         index_name: "Tai mũi họng",
         desc_target: "earNoseThroatDesc",
         doctor_target: "earNoseThroatDoctor",
-        default_normal: true,
         is_internal_medicine: false,
     },
     BodyPartSpec {
@@ -133,7 +119,6 @@ const BODY_PART_SPECS: [BodyPartSpec; 17] = [
         index_name: "Răng hàm mặt",
         desc_target: "toothDesc",
         doctor_target: "toothDoctor",
-        default_normal: true,
         is_internal_medicine: false,
     },
     BodyPartSpec {
@@ -141,7 +126,6 @@ const BODY_PART_SPECS: [BodyPartSpec; 17] = [
         index_name: "Hàm trên",
         desc_target: "upperJawDesc",
         doctor_target: "toothDoctor",
-        default_normal: false,
         is_internal_medicine: false,
     },
     BodyPartSpec {
@@ -149,7 +133,6 @@ const BODY_PART_SPECS: [BodyPartSpec; 17] = [
         index_name: "Hàm dưới",
         desc_target: "lowerJawDesc",
         doctor_target: "toothDoctor",
-        default_normal: false,
         is_internal_medicine: false,
     },
     BodyPartSpec {
@@ -157,7 +140,6 @@ const BODY_PART_SPECS: [BodyPartSpec; 17] = [
         index_name: "Da liễu",
         desc_target: "dermatologyDesc",
         doctor_target: "dermatologyDoctor",
-        default_normal: true,
         is_internal_medicine: false,
     },
 ];
@@ -584,13 +566,10 @@ pub fn vn_date_to_utc_iso(raw: &str) -> Option<String> {
 }
 
 fn build_body_parts(row: &RowResult, mapping: &MappingConfig) -> Vec<Value> {
-    let normal_desc = mapping.defaults.normal_desc_value.trim();
     let internal_med_doc = effective_str(row, mapping, "internalMedicineDoctor");
     let mut parts = Vec::new();
     for spec in BODY_PART_SPECS {
-        let desc = effective_str(row, mapping, spec.desc_target).or_else(|| {
-            (spec.default_normal && !normal_desc.is_empty()).then(|| normal_desc.to_string())
-        });
+        let desc = effective_str(row, mapping, spec.desc_target);
         let recording_user = effective_str(row, mapping, spec.doctor_target).or_else(|| {
             if spec.is_internal_medicine {
                 internal_med_doc.clone()

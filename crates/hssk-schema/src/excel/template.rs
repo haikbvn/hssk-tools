@@ -33,6 +33,7 @@ const BANNER_ROW: u32 = 0; // Excel Row 1
 const HEADER_ROW: u32 = 1; // Excel Row 2
 const HINT_ROW: u32 = 2; // Excel Row 3 (Autofilter sits here)
 const FIRST_DATA_ROW: u32 = 3; // Excel Row 4 (Example row 1 when enabled)
+const EXAMPLE_NORMAL_TEXT: &str = "Bình thường";
 
 /// Rows 4..(3 + DATA_ROWS) (0-based 3..=1002) are the editable data block.
 pub const DATA_ROWS: u32 = 1000;
@@ -459,9 +460,6 @@ fn mapped_inline_hint(
     }
     if target == "bmi" {
         return "Tự động\n(không cần nhập)".to_string();
-    }
-    if field_meta.is_some_and(|f| f.is_desc) {
-        return format!("Để trống =\n{normal_text}");
     }
     if is_code_int_field(field_meta, target, spec.col_type) {
         if let Some(FieldDefault::Fixed(d)) = field_meta.map(|f| f.default_value) {
@@ -1072,7 +1070,7 @@ fn build_guide_sheet(wb: &mut Workbook, ctx: &GuideContext<'_>) -> Result<(), Xl
     r += 1;
 
     let id_col = mapping.identifier.column.as_str();
-    let normal_text = mapping.defaults.normal_desc_value.as_str();
+    let normal_text = EXAMPLE_NORMAL_TEXT;
 
     let fmt_col_letter = Format::new()
         .set_font_name(FONT_NAME)
@@ -1229,7 +1227,7 @@ fn build_workbook(
     let cols = build_template_columns(schema, mapping, mode);
     let spans = compute_section_spans(&cols);
     let id_col = mapping.identifier.column.as_str();
-    let normal_text = mapping.defaults.normal_desc_value.as_str();
+    let normal_text = EXAMPLE_NORMAL_TEXT;
 
     let id_col_idx = cols
         .iter()
@@ -2522,7 +2520,7 @@ fn build_official_4row_workbook(
         })
         .collect();
 
-    let normal_text = mapping.defaults.normal_desc_value.as_str();
+    let normal_text = EXAMPLE_NORMAL_TEXT;
 
     for row in OFFICIAL_FIRST_DATA_ROW..=last_data_row {
         let is_example_row = options.examples && row < OFFICIAL_FIRST_DATA_ROW + 2;

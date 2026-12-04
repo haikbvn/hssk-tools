@@ -776,11 +776,11 @@ impl ModuleConfigPanel {
                 raw_map.insert(key.clone(), json_val);
             }
             let coerced = coerce_record_values(&raw_map, &mapping.defaults.medical_record_info);
-            match self.services.mapping_service.save_record_defaults(
-                self.module.as_ref(),
-                &coerced,
-                &mapping.defaults.normal_desc_value,
-            ) {
+            match self
+                .services
+                .mapping_service
+                .save_record_defaults(self.module.as_ref(), &coerced)
+            {
                 Ok(_path) => {
                     if let Ok(resolved) = self
                         .services

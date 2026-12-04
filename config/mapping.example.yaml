@@ -110,7 +110,6 @@ search:
   multi_match: skip
 
 defaults:
-  normal_desc_value: "Bình thường" # fanned out to every *Desc organ field
   medicalRecordInfo:
     typeOfExamination: 100
     reasonCode: 93

@@ -176,7 +176,6 @@ search:
   allow_create_patient: false
 
 defaults:
-  normal_desc_value: "Bình thường"
   medicalRecordInfo:
     healthfacilitiesId: null
     typeOfExamination: 100

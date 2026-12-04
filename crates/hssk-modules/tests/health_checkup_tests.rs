@@ -707,25 +707,30 @@ fn full_nine_key_dto_snapshot_and_field_normalizers() {
     assert_eq!(dto["medicalRecords"]["occupationalRiskId"], Value::Null);
     assert_eq!(dto["medicalPatientDetails"]["bmi"], json!("22.49"));
 
-    // Body parts: 15 normal + hamTren (upperJawDesc="Tốt") = 16 (hamDuoi omitted)
+    // Body parts: only Excel-filled organs emit (eye + hamTren = 2; blank organs omitted)
     let parts = dto["medicalRecordsBodyParts"].as_array().unwrap();
-    assert_eq!(parts.len(), 16);
+    assert_eq!(parts.len(), 2);
     let eye = parts
         .iter()
         .find(|p| p["bodyPartName"] == "khamcoQuan.Mat")
         .expect("capital M khamcoQuan.Mat");
     assert_eq!(eye["description"], json!("Cận nhẹ 1.0D"));
     assert_eq!(eye["recordingUser"], json!("BS. Mắt"));
-    assert!(
-        parts
-            .iter()
-            .any(|p| p["bodyPartName"] == "khamcoQuan.hamTren")
-    );
-    assert!(
-        !parts
-            .iter()
-            .any(|p| p["bodyPartName"] == "khamcoQuan.hamDuoi")
-    );
+    let upper_jaw = parts
+        .iter()
+        .find(|p| p["bodyPartName"] == "khamcoQuan.hamTren")
+        .expect("khamcoQuan.hamTren present");
+    assert_eq!(upper_jaw["description"], json!("Tốt"));
+    for omitted in [
+        "khamcoQuan.tuanHoan",
+        "khamcoQuan.hoHap",
+        "khamcoQuan.hamDuoi",
+    ] {
+        assert!(
+            !parts.iter().any(|p| p["bodyPartName"] == omitted),
+            "blank organ {omitted} must be omitted instead of auto-filled"
+        );
+    }
 
     // Labs & imaging
     let cls = &dto["formKhamCanLamSang"];
@@ -1379,11 +1384,27 @@ fn internal_medicine_doctor_fans_out_to_nine_parts_with_override_and_excludes_ot
             "expected internalMedicineDoctor on {bp}"
         );
     }
-    // Non-internal-medicine parts never inherit internalMedicineDoctor
     assert_eq!(
         find_doc("khamcoQuan.ngoaiKhoa").as_deref(),
         Some("BS. Ngoại")
     );
+    // Parts included solely due to recordingUser have null description when Excel cell is blank
+    for bp in [
+        "khamcoQuan.tuanHoan",
+        "khamcoQuan.hoHap",
+        "khamcoQuan.ngoaiKhoa",
+    ] {
+        let part = parts
+            .iter()
+            .find(|p| p["bodyPartName"] == bp)
+            .unwrap_or_else(|| panic!("expected {bp} to be present"));
+        assert_eq!(
+            part["description"],
+            Value::Null,
+            "blank organ description for {bp} must stay null"
+        );
+    }
+    // Non-internal-medicine parts never inherit internalMedicineDoctor and are omitted when blank
     for bp in [
         "khamcoQuan.sanPhuKhoa",
         "khamcoQuan.Mat",
@@ -1391,10 +1412,9 @@ fn internal_medicine_doctor_fans_out_to_nine_parts_with_override_and_excludes_ot
         "khamcoQuan.rangHamMat",
         "khamcoQuan.daLieu",
     ] {
-        assert_eq!(
-            find_doc(bp),
-            None,
-            "unexpected internalMedicineDoctor on {bp}"
+        assert!(
+            !parts.iter().any(|p| p["bodyPartName"] == bp),
+            "unexpected blank non-internal-medicine part {bp}"
         );
     }
 }

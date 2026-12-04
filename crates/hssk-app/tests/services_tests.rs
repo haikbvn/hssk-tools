@@ -208,8 +208,8 @@ fn mapping_profile_service_fallback_order_errors_and_defaults() {
         .with_workspace_config_dir(Some(ws_cfg.clone()));
     let mut ws_yaml = module.default_mapping_yaml().to_string();
     ws_yaml = ws_yaml.replace(
-        "normal_desc_value: \"Bình thường\"",
-        "normal_desc_value: \"WS_NORM\"",
+        "reasonsMedicalexamination: \"Khám sức khoẻ\"",
+        "reasonsMedicalexamination: \"WS_REASON\"",
     );
     let ws_mapping_path = ws_cfg.join("mapping.yaml");
     fs::write(&ws_mapping_path, &ws_yaml).unwrap();
@@ -219,14 +219,21 @@ fn mapping_profile_service_fallback_order_errors_and_defaults() {
         resolved_ws.source,
         MappingSource::WorkspaceConfig(ws_mapping_path.clone())
     );
-    assert_eq!(resolved_ws.config.defaults.normal_desc_value, "WS_NORM");
+    assert_eq!(
+        resolved_ws
+            .config
+            .defaults
+            .medical_record_info
+            .get("reasonsMedicalexamination"),
+        Some(&json!("WS_REASON"))
+    );
 
     // 3. Per-module module_config_dir(id) wins over workspace config/
     let mod_mapping_path = svc.active_mapping_path(module.id()).unwrap();
     fs::create_dir_all(mod_mapping_path.parent().unwrap()).unwrap();
     let mod_yaml = module.default_mapping_yaml().replace(
-        "normal_desc_value: \"Bình thường\"",
-        "normal_desc_value: \"MOD_NORM\"",
+        "reasonsMedicalexamination: \"Khám sức khoẻ\"",
+        "reasonsMedicalexamination: \"MOD_REASON\"",
     );
     fs::write(&mod_mapping_path, &mod_yaml).unwrap();
 
@@ -235,7 +242,14 @@ fn mapping_profile_service_fallback_order_errors_and_defaults() {
         resolved_mod.source,
         MappingSource::ModuleConfig(mod_mapping_path.clone())
     );
-    assert_eq!(resolved_mod.config.defaults.normal_desc_value, "MOD_NORM");
+    assert_eq!(
+        resolved_mod
+            .config
+            .defaults
+            .medical_record_info
+            .get("reasonsMedicalexamination"),
+        Some(&json!("MOD_REASON"))
+    );
 
     // 4. Explicit override path: missing -> MappingResolveError::NotFound
     let missing_path = dir.path().join("does_not_exist.yaml");
@@ -260,9 +274,7 @@ fn mapping_profile_service_fallback_order_errors_and_defaults() {
     fs::remove_file(&mod_mapping_path).unwrap();
     let mut rec_info = Map::new();
     rec_info.insert("healthfacilitiesId".to_string(), json!("27084"));
-    let saved_path = svc
-        .save_record_defaults(&module, &rec_info, "Bình thường")
-        .unwrap();
+    let saved_path = svc.save_record_defaults(&module, &rec_info).unwrap();
     assert_eq!(saved_path, mod_mapping_path);
     assert_eq!(
         svc.extract_default_facility(&module, None).as_deref(),

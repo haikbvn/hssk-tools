@@ -332,7 +332,6 @@ search:
   multi_match: skip
 
 defaults:
-  normal_desc_value: "Bình thường"
   medicalRecordInfo:
     heartDesc: "Bình thường"
     treatmentDirection: "Bình thường"
@@ -493,12 +492,11 @@ fn mapping_loading_validation_overlay_filtering_and_defaults_save() {
     // Lossless save_record_defaults_for_schema preserves comments and column order
     let mut rec = base_cfg.defaults.medical_record_info.clone();
     rec.insert("treatmentDirection".into(), json!("Theo dõi thêm"));
-    save_record_defaults_for_schema(&base_path, &rec, "Không bất thường", &schema).unwrap();
+    save_record_defaults_for_schema(&base_path, &rec, &schema).unwrap();
 
     let updated_text = fs::read_to_string(&base_path).unwrap();
     assert!(updated_text.contains("# Test module mapping"));
     let reloaded = load_mapping_for_schema(&base_path, None, &schema).unwrap();
-    assert_eq!(reloaded.defaults.normal_desc_value, "Không bất thường");
     assert_eq!(
         reloaded
             .defaults
@@ -510,6 +508,28 @@ fn mapping_loading_validation_overlay_filtering_and_defaults_save() {
         reloaded.columns.keys().collect::<Vec<_>>(),
         base_cfg.columns.keys().collect::<Vec<_>>()
     );
+
+    // Legacy `normal_desc_value` in defaults is tolerated on parse, real typos are rejected,
+    // and saving strips the legacy key cleanly.
+    let legacy_yaml = TEST_BASE_MAPPING_YAML.replace(
+        "defaults:\n",
+        "defaults:\n  normal_desc_value: \"Bình thường\"\n",
+    );
+    let legacy_parsed = parse_mapping_for_schema(&legacy_yaml, None, &schema, "legacy").unwrap();
+    assert_eq!(
+        legacy_parsed.defaults.medical_record_info.get("heartDesc"),
+        Some(&json!("Bình thường"))
+    );
+
+    let typo_yaml = TEST_BASE_MAPPING_YAML.replace("defaults:\n", "defaults:\n  unknownKey: 1\n");
+    assert!(parse_mapping_for_schema(&typo_yaml, None, &schema, "typo").is_err());
+
+    let legacy_path = dir.path().join("legacy_mapping.yaml");
+    fs::write(&legacy_path, &legacy_yaml).unwrap();
+    save_record_defaults_for_schema(&legacy_path, &rec, &schema).unwrap();
+    let cleaned_text = fs::read_to_string(&legacy_path).unwrap();
+    assert!(!cleaned_text.contains("normal_desc_value"));
+    assert!(cleaned_text.contains("# Test module mapping"));
 }
 
 #[test]
