@@ -437,7 +437,7 @@ fn template_four_row_and_failed_rows_one_row_round_trip_cleanly() {
 
     // Full round-trip into builder::build on example row 0
     let mut transport = MockTransport::with_json(vec![
-        json!({ "data": [{ "id": 15, "groupType": 3, "nameVi": "Khám sức khỏe định kỳ" }] }),
+        json!({ "data": [{ "id": 100, "groupType": 3, "nameVi": "Khám sức khỏe" }] }),
         json!({ "data": [{ "objectId": 100, "codeVi": "100", "nameVi": "Khám sức khỏe để phân loại sức khỏe để đi học, đi làm việc" }] }),
         json!({ "data": [{ "icd10Id": 88, "codeVi": "Z00.0", "nameVi": "Khám tổng quát" }] }),
         json!({ "data": [] }), // healthcheck-details -> fallback
@@ -533,7 +533,7 @@ fn zero_weight_height_produces_null_bmi_and_soft_warnings() {
     assert!(!coerced.values.contains_key("bmi"));
 
     let mut transport = MockTransport::with_json(vec![
-        json!({ "data": [{ "id": 15, "groupType": 3, "nameVi": "Khám sức khỏe định kỳ" }] }),
+        json!({ "data": [{ "id": 100, "groupType": 3, "nameVi": "Khám sức khỏe" }] }),
         json!({ "data": [{ "icd10Id": 999, "codeVi": "Z00.0", "nameVi": "Khám sức khỏe chung" }] }),
         json!({ "data": [] }), // healthcheck-details -> static fallback
     ]);
@@ -627,7 +627,7 @@ fn full_nine_key_dto_snapshot_and_field_normalizers() {
         .insert("reasonCode".into(), json!("Khám định kỳ công ty"));
 
     let mut transport = MockTransport::with_json(vec![
-        json!({ "data": [{ "id": 15, "groupType": 3, "nameVi": "Khám sức khỏe định kỳ" }] }),
+        json!({ "data": [{ "id": 100, "groupType": 3, "nameVi": "Khám sức khỏe" }] }),
         json!({ "data": [{ "objectId": 42, "codeVi": "KSK", "nameVi": "Khám định kỳ công ty" }] }),
         json!({ "data": [{ "icd10Id": 88, "codeVi": "Z00.0", "nameVi": "Khám tổng quát" }] }),
         json!({ "data": [
@@ -683,15 +683,20 @@ fn full_nine_key_dto_snapshot_and_field_normalizers() {
     .unwrap();
     let dto = &built.payload;
 
-    // 9 top-level keys
+    // 9 top-level keys (defaults: typeOfExamination=100, blank examinationHour & reasonsMedicalexamination)
     assert_eq!(dto.as_object().unwrap().len(), 9);
     assert_eq!(dto["medicalRecordId"], Value::Null);
     assert_eq!(dto["formDonThuoc"], json!([]));
     assert_eq!(
         dto["medicalRecords"]["examinationDate"],
-        json!("17/06/2026 08:00:00")
+        json!("17-06-2026")
     );
-    assert_eq!(dto["medicalRecords"]["examinationHour"], json!("08:00"));
+    assert_eq!(dto["medicalRecords"]["examinationHour"], Value::Null);
+    assert_eq!(dto["medicalRecords"]["typeOfExamination"], json!(100));
+    assert_eq!(
+        dto["medicalRecords"]["reasonsMedicalexamination"],
+        Value::Null
+    );
     assert_eq!(dto["medicalRecords"]["reasonCode"], json!(42));
     assert_eq!(dto["medicalRecords"]["physicalType"], json!(1));
     assert_eq!(dto["medicalRecords"]["heartType"], json!(2));
@@ -750,15 +755,15 @@ fn full_nine_key_dto_snapshot_and_field_normalizers() {
         json!("DN4010123456789")
     );
 
-    // Without examinationHour -> dd-MM-yyyy
-    let mut mapping_no_hr = mapping;
-    mapping_no_hr
+    // With explicit examinationHour: "08:00" -> dd/MM/yyyy HH:mm:ss
+    let mut mapping_with_hr = mapping;
+    mapping_with_hr
         .defaults
         .medical_record_info
-        .remove("examinationHour");
-    let built_no_hr = block_on_ready(builder::build(
+        .insert("examinationHour".to_string(), json!("08:00"));
+    let built_with_hr = block_on_ready(builder::build(
         &row,
-        &mapping_no_hr,
+        &mapping_with_hr,
         Some(&existing_patient),
         &insurance,
         None,
@@ -768,12 +773,12 @@ fn full_nine_key_dto_snapshot_and_field_normalizers() {
     ))
     .unwrap();
     assert_eq!(
-        built_no_hr.payload["medicalRecords"]["examinationDate"],
-        json!("17-06-2026")
+        built_with_hr.payload["medicalRecords"]["examinationDate"],
+        json!("17/06/2026 08:00:00")
     );
     assert_eq!(
-        built_no_hr.payload["medicalRecords"]["examinationHour"],
-        Value::Null
+        built_with_hr.payload["medicalRecords"]["examinationHour"],
+        json!("08:00")
     );
 
     // Second build reused CatalogCache (zero extra GETs!)
@@ -833,7 +838,7 @@ fn allow_create_patient_false_vs_true_with_2025_admin_catalogs() {
 
     let mut t_create = MockTransport::with_json(vec![
         json!({ "content": [] }), // search -> not found
-        json!({ "data": [{ "id": 15, "groupType": 3, "nameVi": "Khám sức khỏe" }] }),
+        json!({ "data": [{ "id": 100, "groupType": 3, "nameVi": "Khám sức khỏe" }] }),
         json!({ "data": [{ "icd10Id": 10, "codeVi": "Z00.0", "nameVi": "Khám chung" }] }),
         json!({ "data": [] }), // healthcheck-details -> fallback
         json!({ "data": [{ "provinceId": "01", "nameVi": "Thành phố Hà Nội" }] }),
@@ -901,7 +906,7 @@ fn batch_runner_dry_run_live_code_10000_failure_and_isolated_ledger() {
             "jobId": 4
         } }),
         json!({ "data": [] }), // insurance
-        json!({ "data": [{ "id": 15, "groupType": 3 }] }),
+        json!({ "data": [{ "id": 100, "groupType": 3, "nameVi": "Khám sức khỏe" }] }),
         json!({ "data": [{ "objectId": 100, "codeVi": "100", "nameVi": "Khám sức khỏe để phân loại sức khỏe để đi học, đi làm việc" }] }),
         json!({ "data": [{ "icd10Id": 10, "codeVi": "Z00.0", "nameVi": "Khám chung" }] }),
         json!({ "data": [] }), // healthcheck-details
@@ -954,7 +959,7 @@ fn batch_runner_dry_run_live_code_10000_failure_and_isolated_ledger() {
             "jobId": 4
         } }),
         json!({ "data": [] }),
-        json!({ "data": [{ "id": 15, "groupType": 3 }] }),
+        json!({ "data": [{ "id": 100, "groupType": 3, "nameVi": "Khám sức khỏe" }] }),
         json!({ "data": [{ "objectId": 100, "codeVi": "100", "nameVi": "Khám sức khỏe để phân loại sức khỏe để đi học, đi làm việc" }, { "objectId": 104, "codeVi": "104", "nameVi": "Khám sức khỏe theo yêu cầu" }] }),
         json!({ "data": [{ "icd10Id": 10, "codeVi": "Z00.0", "nameVi": "Khám chung" }] }),
         json!({ "data": [] }),
@@ -1316,7 +1321,7 @@ fn internal_medicine_doctor_fans_out_to_nine_parts_with_override_and_excludes_ot
         .insert("surgeryDoctor".into(), json!("BS. Ngoại"));
 
     let mut transport = MockTransport::with_json(vec![
-        json!({ "data": [{ "id": 15, "groupType": 3 }] }),
+        json!({ "data": [{ "id": 100, "groupType": 3, "nameVi": "Khám sức khỏe" }] }),
         json!({ "data": [{ "icd10Id": 10, "codeVi": "Z00.0", "nameVi": "Khám chung" }] }),
         json!({ "data": [] }),
     ]);
@@ -1409,7 +1414,7 @@ fn other_labs_afp_cea_psa_and_default_other_names_emit_sequential_orders() {
     );
 
     let mut transport = MockTransport::with_json(vec![
-        json!({ "data": [{ "id": 15, "groupType": 3 }] }),
+        json!({ "data": [{ "id": 100, "groupType": 3, "nameVi": "Khám sức khỏe" }] }),
         json!({ "data": [{ "icd10Id": 10, "codeVi": "Z00.0", "nameVi": "Khám chung" }] }),
         json!({ "data": [{ "serviceId": 6, "serviceCode": "H37", "indexName": "X-quang", "orderNumber": 1, "unit": null }] }),
     ]);

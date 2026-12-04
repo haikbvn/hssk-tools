@@ -1207,7 +1207,7 @@ pub async fn build(
     let finish_date_str = format_finish_examination_date(&raw_finish_date)?;
 
     let raw_type_exam = effective_val(row, mapping, "typeOfExamination")
-        .unwrap_or_else(|| Value::Number(15.into()));
+        .unwrap_or_else(|| Value::Number(100.into()));
     let type_of_exam = catalogs
         .resolve_exam_type(transport, &raw_type_exam)
         .await?;

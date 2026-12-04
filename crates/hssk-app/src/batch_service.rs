@@ -13,7 +13,9 @@ use hssk_jobs::mode::ExecutionMode;
 use hssk_jobs::operation::BatchMode;
 use hssk_jobs::runner::{BatchRunner, Callbacks, RunOptions, RunOutcome};
 use hssk_modules::catalogs::{
-    CATALOG_KEY_EXAM_OBJECTS, CATALOG_KEY_JOBS, CATALOG_KEY_PROVINCES_NEW, fetch_live_catalog_json,
+    CATALOG_KEY_EXAM_OBJECTS, CATALOG_KEY_EXAM_TYPES, CATALOG_KEY_JOBS, CATALOG_KEY_PROVINCES_NEW,
+    ExamTypeOption, builtin_exam_types, fetch_live_catalog_json, filter_exam_types_group3,
+    parse_exam_types_json,
 };
 use hssk_modules::traits::ClinicalModule;
 use hssk_platform::api::client::ApiClient;
@@ -372,6 +374,95 @@ impl BatchService {
             raw_map,
             cached_entries,
         })
+    }
+
+    /// Load cached examination types (`groupType == 3`) from SQLite, falling back to the
+    /// built-in seed when missing or empty.
+    pub fn load_cached_exam_types(&self) -> Vec<ExamTypeOption> {
+        match self.store.get_catalog(CATALOG_KEY_EXAM_TYPES) {
+            Ok(Some(entry)) => filter_exam_types_group3(&parse_exam_types_json(&entry.items_json)),
+            Ok(None) => builtin_exam_types(),
+            Err(err) => {
+                tracing::warn!(error = %err, "failed to read cached exam_types; using seed");
+                builtin_exam_types()
+            }
+        }
+    }
+
+    /// Synchronize examination types (`groupType == 3`) using a 24-hour SQLite `catalog_cache`,
+    /// fetching from `/api/v1/resource/cats-type-examination/get-all` when stale or forced,
+    /// and falling back gracefully to cached or built-in seed entries offline or on error.
+    pub async fn sync_exam_types_async(
+        &self,
+        token: Option<&str>,
+        force_refresh: bool,
+    ) -> Vec<ExamTypeOption> {
+        let mut client_storage: Option<ApiClient> = None;
+        if let Some(tok) = token.map(str::trim).filter(|t| !t.is_empty()) {
+            let profile = load_profile(&self.settings);
+            match ApiClient::new(tok, self.settings.clone(), CancellationToken::new(), None) {
+                Ok(client) => {
+                    client_storage = Some(client.with_profile(profile.as_ref()));
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "exam_types sync client unavailable; using fallback");
+                }
+            }
+        }
+        self.sync_exam_types_with_transport(
+            client_storage.as_mut().map(|c| c as DynTransport<'_>),
+            force_refresh,
+        )
+        .await
+    }
+
+    /// Testable variant of [`Self::sync_exam_types_async`] accepting an optional [`DynTransport`].
+    pub async fn sync_exam_types_with_transport(
+        &self,
+        transport: Option<DynTransport<'_>>,
+        force_refresh: bool,
+    ) -> Vec<ExamTypeOption> {
+        let cached = match self.store.get_catalog(CATALOG_KEY_EXAM_TYPES) {
+            Ok(entry) => entry,
+            Err(err) => {
+                tracing::warn!(error = %err, "failed to read cached exam_types");
+                None
+            }
+        };
+
+        let now = Utc::now();
+        if !force_refresh
+            && let Some(ref entry) = cached
+            && is_catalog_fresh(entry, now)
+        {
+            return filter_exam_types_group3(&parse_exam_types_json(&entry.items_json));
+        }
+
+        if let Some(transport) = transport {
+            match fetch_live_catalog_json(transport, CATALOG_KEY_EXAM_TYPES).await {
+                Ok(Some(json)) => {
+                    let fetched_at = Utc::now().to_rfc3339();
+                    if let Err(err) =
+                        self.store
+                            .upsert_catalog(CATALOG_KEY_EXAM_TYPES, &json, &fetched_at)
+                    {
+                        tracing::warn!(error = %err, "failed to persist exam_types catalog cache");
+                    }
+                    return filter_exam_types_group3(&parse_exam_types_json(&json));
+                }
+                Ok(None) => {
+                    tracing::warn!("exam_types live fetch returned no payload; using fallback");
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "failed to sync exam_types; using fallback");
+                }
+            }
+        }
+
+        cached
+            .as_ref()
+            .map(|entry| filter_exam_types_group3(&parse_exam_types_json(&entry.items_json)))
+            .unwrap_or_else(builtin_exam_types)
     }
 
     /// Clear all ledger entries belonging to `module_id` without affecting other modules.

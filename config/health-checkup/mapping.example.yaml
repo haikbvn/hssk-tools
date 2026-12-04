@@ -179,7 +179,7 @@ defaults:
   normal_desc_value: "Bình thường"
   medicalRecordInfo:
     healthfacilitiesId: null
-    typeOfExamination: 15
-    examinationHour: "08:00"
-    reasonsMedicalexamination: "Khám sức khỏe định kỳ"
+    typeOfExamination: 100
+    examinationHour: ""
+    reasonsMedicalexamination: ""
   medicalPatientDetailInfo: {}

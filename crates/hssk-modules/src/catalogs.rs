@@ -14,9 +14,12 @@ use hssk_schema::excel::template::{
     ExamObjectCatalogRow, JobCatalogRow, ProvinceCatalogRow, TemplateCatalogData, WardCatalogRow,
 };
 
-use crate::health_checkup::api::{EXAM_OBJECT_PATH, JOBS_PATH, PROVINCES_NEW_PATH, normalize_vi};
+use crate::health_checkup::api::{
+    EXAM_OBJECT_PATH, JOBS_PATH, PROVINCES_NEW_PATH, TYPE_EXAM_PATH, normalize_vi,
+};
 
 pub const CATALOG_KEY_EXAM_OBJECTS: &str = "exam_objects";
+pub const CATALOG_KEY_EXAM_TYPES: &str = "exam_types";
 pub const CATALOG_KEY_PROVINCES_NEW: &str = "provinces_new";
 pub const CATALOG_KEY_WARDS_NEW: &str = "wards_new";
 pub const CATALOG_KEY_JOBS: &str = "jobs";
@@ -29,6 +32,35 @@ pub const HEALTH_CHECKUP_CATALOG_KEYS: &[&str] = &[
 ];
 
 const VN_ADMIN_2025_TSV: &str = include_str!("data/vn_admin_2025.tsv");
+
+/// Built-in seed DTO for a health-checkup examination type (`cats-type-examination/get-all`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExamTypeOption {
+    pub id: i64,
+    pub group_type: Option<i64>,
+    pub code: Option<String>,
+    pub name: String,
+}
+
+/// Built-in offline seed for `cats-type-examination/get-all` (`groupType == 3`).
+pub const BUILTIN_EXAM_TYPES: &[(i64, Option<i64>, &str)] = &[
+    (100, Some(3), "Khám sức khỏe"),
+    (15, Some(3), "Khám sức khỏe định kỳ"),
+    (16, Some(3), "Khám sàng lọc"),
+];
+
+/// Return the built-in examination types (`groupType == 3`) as [`ExamTypeOption`] entries.
+pub fn builtin_exam_types() -> Vec<ExamTypeOption> {
+    BUILTIN_EXAM_TYPES
+        .iter()
+        .map(|&(id, group_type, name)| ExamTypeOption {
+            id,
+            group_type,
+            code: None,
+            name: name.to_string(),
+        })
+        .collect()
+}
 
 /// Built-in seed DTO for a health-checkup examination object (`DM Mã đối tượng KSK`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -284,6 +316,7 @@ pub async fn fetch_live_catalog_json(
     let paged_query = [("page", "1".to_string()), ("size", "500".to_string())];
     let (path, query): (&str, &[(&str, String)]) = match catalog_key {
         CATALOG_KEY_EXAM_OBJECTS => (EXAM_OBJECT_PATH, &[]),
+        CATALOG_KEY_EXAM_TYPES => (TYPE_EXAM_PATH, &[]),
         CATALOG_KEY_PROVINCES_NEW => (PROVINCES_NEW_PATH, &paged_query),
         CATALOG_KEY_JOBS => (JOBS_PATH, &paged_query),
         CATALOG_KEY_WARDS_NEW => return Ok(None),
@@ -320,6 +353,14 @@ fn first_str(map: &Map<String, Value>, keys: &[&str]) -> Option<String> {
         .find_map(|k| map.get(*k).and_then(value_as_clean_string))
 }
 
+fn value_as_i64(val: &Value) -> Option<i64> {
+    match val {
+        Value::Number(n) => n.as_i64().or_else(|| n.as_u64().map(|u| u as i64)),
+        Value::String(s) => s.trim().parse::<i64>().ok(),
+        _ => None,
+    }
+}
+
 fn is_deleted(map: &Map<String, Value>) -> bool {
     map.get("isDelete").and_then(Value::as_bool) == Some(true)
 }
@@ -333,6 +374,51 @@ fn parse_catalog_items(raw_json: &str) -> Vec<Map<String, Value>> {
         return Vec::new();
     };
     find_patient_list(&parsed, None)
+}
+
+/// Parse raw `cats-type-examination/get-all` JSON into deduplicated [`ExamTypeOption`] items,
+/// skipping `isDelete == true` records.
+pub fn parse_exam_types_json(raw_json: &str) -> Vec<ExamTypeOption> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for m in parse_catalog_items(raw_json) {
+        if is_deleted(&m) {
+            continue;
+        }
+        let Some(id) = ["typeOfExaminationId", "id", "typeId"]
+            .iter()
+            .find_map(|k| m.get(*k).and_then(value_as_i64))
+        else {
+            continue;
+        };
+        if !seen.insert(id) {
+            continue;
+        }
+        let group_type = m.get("groupType").and_then(value_as_i64);
+        let code = first_str(&m, &["code", "codeVi"]);
+        let name = first_str(&m, &["nameVi", "name", "typeName"]).unwrap_or_default();
+        out.push(ExamTypeOption {
+            id,
+            group_type,
+            code,
+            name,
+        });
+    }
+    out
+}
+
+/// Filter examination types strictly to `groupType == 3`, falling back to built-in seed if empty.
+pub fn filter_exam_types_group3(items: &[ExamTypeOption]) -> Vec<ExamTypeOption> {
+    let g3: Vec<ExamTypeOption> = items
+        .iter()
+        .filter(|t| t.group_type == Some(3))
+        .cloned()
+        .collect();
+    if g3.is_empty() {
+        builtin_exam_types()
+    } else {
+        g3
+    }
 }
 
 fn parse_exam_objects(raw_cached: &HashMap<String, String>) -> Vec<ExamObjectCatalogRow> {
@@ -929,5 +1015,58 @@ mod tests {
         assert_eq!(data.jobs.len(), 1);
         assert_eq!(data.jobs[0].code, "04");
         assert_eq!(data.jobs[0].name, "04 - Công nhân kỹ thuật");
+    }
+
+    #[test]
+    fn exam_types_builtin_parse_and_filter_group3_work() {
+        let builtin = builtin_exam_types();
+        assert_eq!(builtin.len(), 3);
+        assert_eq!(builtin[0].id, 100);
+        assert_eq!(builtin[0].group_type, Some(3));
+        assert_eq!(builtin[0].name, "Khám sức khỏe");
+        assert_eq!(builtin[1].id, 15);
+        assert_eq!(builtin[2].id, 16);
+
+        let raw = json!({
+            "data": [
+                { "typeOfExaminationId": 100, "groupType": 3, "code": "KSK", "nameVi": "Khám sức khỏe" },
+                { "id": 100, "groupType": 3, "nameVi": "Duplicate ID" },
+                { "id": 15, "groupType": 3, "codeVi": "KSKDK", "name": "Khám sức khỏe định kỳ" },
+                { "typeId": "16", "groupType": "3", "typeName": "Khám sàng lọc" },
+                { "id": 200, "groupType": 1, "nameVi": "Khám ngoại trú" },
+                { "id": 300, "groupType": 3, "nameVi": "Đã xoá", "isDelete": true },
+                { "groupType": 3, "nameVi": "Missing ID" }
+            ]
+        })
+        .to_string();
+
+        let parsed = parse_exam_types_json(&raw);
+        assert_eq!(parsed.len(), 4);
+        assert_eq!(parsed[0].id, 100);
+        assert_eq!(parsed[0].code.as_deref(), Some("KSK"));
+        assert_eq!(parsed[0].name, "Khám sức khỏe");
+        assert_eq!(parsed[1].id, 15);
+        assert_eq!(parsed[1].code.as_deref(), Some("KSKDK"));
+        assert_eq!(parsed[2].id, 16);
+        assert_eq!(parsed[2].group_type, Some(3));
+        assert_eq!(parsed[3].id, 200);
+        assert_eq!(parsed[3].group_type, Some(1));
+
+        let g3 = filter_exam_types_group3(&parsed);
+        assert_eq!(g3.len(), 3);
+        assert!(g3.iter().all(|item| item.group_type == Some(3)));
+        assert_eq!(
+            g3.iter().map(|i| i.id).collect::<Vec<_>>(),
+            vec![100, 15, 16]
+        );
+
+        let non_g3 = vec![ExamTypeOption {
+            id: 99,
+            group_type: Some(2),
+            code: None,
+            name: "Other".to_string(),
+        }];
+        assert_eq!(filter_exam_types_group3(&non_g3), builtin);
+        assert_eq!(filter_exam_types_group3(&[]), builtin);
     }
 }
