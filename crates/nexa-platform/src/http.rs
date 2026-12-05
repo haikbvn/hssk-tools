@@ -1,0 +1,210 @@
+//! Shared HTTP client construction, throttling config, header profiles, and `Retry-After` parsing.
+
+use std::time::{Duration, SystemTime};
+
+use reqwest::header::{
+    HeaderMap, HeaderName, HeaderValue, ORIGIN, REFERER, RETRY_AFTER, USER_AGENT,
+};
+use reqwest::{Client, redirect};
+
+use crate::config::{env_non_empty, env_parse};
+
+/// Per-client HTTP throttling, retry, and timeout configuration.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HttpThrottleConfig {
+    pub request_delay: f64,
+    pub jitter: f64,
+    pub max_retries: u32,
+    pub backoff_base: f64,
+    pub backoff_cap: f64,
+    pub circuit_breaker_threshold: usize,
+    pub connect_timeout: f64,
+    pub read_timeout: f64,
+}
+
+impl Default for HttpThrottleConfig {
+    fn default() -> Self {
+        Self {
+            request_delay: 1.0,
+            jitter: 0.3,
+            max_retries: 4,
+            backoff_base: 2.0,
+            backoff_cap: 30.0,
+            circuit_breaker_threshold: 5,
+            connect_timeout: 10.0,
+            read_timeout: 30.0,
+        }
+    }
+}
+
+impl HttpThrottleConfig {
+    /// Load throttle overrides from `<prefix>_*` env vars, falling back to `fallback` per field.
+    pub fn from_env_with_prefix(prefix: &str, fallback: &Self) -> Self {
+        let p = prefix.trim_end_matches('_');
+        let mut cfg = fallback.clone();
+
+        if let Some(v) = env_parse::<f64>(&format!("{p}_REQUEST_DELAY")) {
+            cfg.request_delay = v;
+        }
+        if let Some(v) = env_parse::<f64>(&format!("{p}_JITTER")) {
+            cfg.jitter = v;
+        }
+        if let Some(v) = env_parse::<u32>(&format!("{p}_MAX_RETRIES")) {
+            cfg.max_retries = v;
+        }
+        if let Some(v) = env_parse::<f64>(&format!("{p}_BACKOFF_BASE")) {
+            cfg.backoff_base = v;
+        }
+        if let Some(v) = env_parse::<f64>(&format!("{p}_BACKOFF_CAP")) {
+            cfg.backoff_cap = v;
+        }
+        if let Some(v) = env_parse::<usize>(&format!("{p}_CIRCUIT_BREAKER_THRESHOLD")) {
+            cfg.circuit_breaker_threshold = v;
+        }
+        if let Some(v) = env_parse::<f64>(&format!("{p}_CONNECT_TIMEOUT")) {
+            cfg.connect_timeout = v;
+        }
+        if let Some(v) = env_parse::<f64>(&format!("{p}_READ_TIMEOUT")) {
+            cfg.read_timeout = v;
+        }
+
+        cfg
+    }
+}
+
+/// HTTP header profile for authentication and API requests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HeaderProfile {
+    /// Clean native client headers (`User-Agent: nexa/<version>`).
+    #[default]
+    Native,
+    /// Browser-shaped fallback headers enabled via `*_AUTH_HEADER_PROFILE=browser`.
+    Browser,
+}
+
+impl HeaderProfile {
+    pub fn from_env_str(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "browser" => Self::Browser,
+            _ => Self::Native,
+        }
+    }
+
+    pub fn from_env_var(key: &str) -> Self {
+        match env_non_empty(key) {
+            Some(v) => Self::from_env_str(&v),
+            None => Self::Native,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Native => "native",
+            Self::Browser => "browser",
+        }
+    }
+
+    /// Native User-Agent value (`nexa/<version>`).
+    pub fn native_user_agent() -> String {
+        format!("nexa/{}", crate::crate_version())
+    }
+}
+
+/// Build a redirect-disabled HTTP client with explicit connect and request timeouts.
+pub fn build_http_client(
+    default_headers: Option<HeaderMap>,
+    connect_timeout_secs: f64,
+    read_timeout_secs: f64,
+) -> Result<Client, reqwest::Error> {
+    let connect_timeout = Duration::from_secs_f64(connect_timeout_secs.max(0.1));
+    let read_timeout = Duration::from_secs_f64(read_timeout_secs.max(0.1));
+
+    let mut builder = Client::builder()
+        .redirect(redirect::Policy::none())
+        .connect_timeout(connect_timeout)
+        .timeout(read_timeout);
+
+    if let Some(headers) = default_headers {
+        builder = builder.default_headers(headers);
+    }
+
+    builder.build()
+}
+
+/// Insert `Origin` and `Referer` headers derived from `origin_url`.
+pub fn insert_origin_and_referer(headers: &mut HeaderMap, origin_url: &str) {
+    let origin = origin_url.trim_end_matches('/');
+    if let Ok(origin_val) = HeaderValue::from_str(origin) {
+        headers.insert(ORIGIN, origin_val);
+    }
+    let referer = format!("{origin}/");
+    if let Ok(ref_val) = HeaderValue::from_str(&referer) {
+        headers.insert(REFERER, ref_val);
+    }
+}
+
+/// Insert browser-shaped `User-Agent` and `sec-ch-ua*` headers.
+pub fn insert_browser_fingerprint_headers(headers: &mut HeaderMap) {
+    #[cfg(target_os = "windows")]
+    {
+        headers.insert(
+            USER_AGENT,
+            HeaderValue::from_static(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+            ),
+        );
+        headers.insert(
+            HeaderName::from_static("sec-ch-ua-platform"),
+            HeaderValue::from_static("\"Windows\""),
+        );
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        headers.insert(
+            USER_AGENT,
+            HeaderValue::from_static(
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+            ),
+        );
+        headers.insert(
+            HeaderName::from_static("sec-ch-ua-platform"),
+            HeaderValue::from_static("\"macOS\""),
+        );
+    }
+    headers.insert(
+        HeaderName::from_static("sec-ch-ua"),
+        HeaderValue::from_static(
+            "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"Google Chrome\";v=\"158\"",
+        ),
+    );
+    headers.insert(
+        HeaderName::from_static("sec-ch-ua-mobile"),
+        HeaderValue::from_static("?0"),
+    );
+}
+
+/// Parse numeric or RFC 7231 HTTP-date `Retry-After` into non-negative seconds.
+pub fn parse_retry_after(headers: &HeaderMap) -> Option<f64> {
+    let raw = headers.get(RETRY_AFTER)?.to_str().ok()?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if let Ok(secs) = raw.parse::<f64>()
+        && secs.is_finite()
+    {
+        return Some(secs.max(0.0));
+    }
+    if let Ok(then) = httpdate::parse_http_date(raw) {
+        let delay = match then.duration_since(SystemTime::now()) {
+            Ok(d) => d.as_secs_f64(),
+            Err(_) => 0.0,
+        };
+        return Some(delay.max(0.0));
+    }
+    None
+}
+
+/// Parse `Retry-After` as whole seconds rounded up via ceiling.
+pub fn parse_retry_after_secs(headers: &HeaderMap) -> Option<u64> {
+    parse_retry_after(headers).map(|s| s.ceil() as u64)
+}
