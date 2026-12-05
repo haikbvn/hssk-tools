@@ -51,6 +51,12 @@ Baseline verified at `3443084`: `.venv/bin/pytest -q` → 488 passed;
 | 015d | [Phase 4: full GPUI desktop workspace, virtualized results table & dialogs](015d-phase4-gpui-workspace-and-dialogs.md) | P1 | XL | 015c | DONE — merged to `main` (`c4a4785`) |
 | 015e | [Phase 5: 3-target native packaging, CI matrix, Polar doc cleanup & cutover](015e-phase5-packaging-ci-and-cutover.md) | P1 | L | 015d | DONE — merged to `main` (`01eb57f`; manual pre-release gates remain; Step 5 Python retirement completed by `016`) |
 | 016 | [Greenfield v2.0 7-crate extensible architecture, SQLite WAL, v1 retirement & clinical UX](016-layered-extensible-architecture.md) | P1 | XL | 015d, 015e | DONE (pending final verification gate; supersedes `009`, `010`, and `015e` Step 5) |
+| 017 | [Master: Refactor & rebrand `hssk-tools` into **Nexa** (multi-tool platform)](017-nexa-multi-tool-platform.md) | P1 | XL | 016 | TODO — master spec; execute via `017a`–`017e` |
+| 017a | [Phase 1: foundation crates (`nexa-platform`, `nexa-sdk`, `nexa-tabular`, `nexa-batch`)](017a-foundation-crates.md) | P1 | L | 016 | DONE |
+| 017b | [Phase 2: `nexa-tool-hssk` extraction & cross-tool `nexa-app` runtime](017b-hssk-tool-and-app-runtime.md) | P1 | L | 017a | TODO |
+| 017c | [Phase 3: unified `nexa` CLI & workspace-first multi-tool `nexa-gui` shell](017c-cli-and-gui-shell.md) | P1 | L | 017b | TODO |
+| 017d | [Phase 4: cross-surface Tool Management (`nexa tools` CLI & `ToolManagerView` GUI)](017d-tool-management-cli-and-gui.md) | P1 | M | 017c | TODO |
+| 017e | [Phase 5: legacy `hssk-*` removal, `.gitignore`, CI, packaging & docs cutover](017e-cutover-packaging-ci-and-docs.md) | P1 | M | 017d | TODO |
 
 Status values: TODO | IN PROGRESS | DONE | BLOCKED (with one-line reason) | REJECTED (with one-line rationale — finding fixed independently or approach abandoned)
 
@@ -104,6 +110,7 @@ Status values: TODO | IN PROGRESS | DONE | BLOCKED (with one-line reason) | REJE
   `main`.
 - `009` and `010` are folded directly into **016** for the greenfield Rust v2.0 release (`hssk-app::autofill_service` backed by SQLite `ledger_entries` + `hssk-jobs::report::FailedRowsSink`).
 - **016** implements Option 2 (Full Greenfield v2.0 Blueprint) across a 7-crate workspace (`hssk-platform`, `hssk-schema`, `hssk-jobs`, `hssk-modules`, `hssk-app`, `hssk-cli`, `hssk-gui`) with embedded SQLite WAL (`hssk.db`) and pluggable `ClinicalModule` / `RecordSchema` / `ExportRunner` seams, retires transitional Python/PyInstaller/QSettings baggage (`015e` Step 5), keeps native macOS/Windows installers (`015e`) and external HSSK API contracts intact, and delivers `009` (`Mã hồ sơ` auto-fill), `010` (`failed_rows.xlsx`), and Direction B (Run History browser).
+- **017 (`017` master spec + `017a`–`017e`)** evolves the 7-crate `hssk-*` workspace into **Nexa** (8 crates: `nexa-platform`, `nexa-sdk`, `nexa-tabular`, `nexa-batch`, `nexa-tool-hssk`, `nexa-app`, `nexa-cli`, `nexa-gui`), launches directly into `WorkspaceShellView` after Terms, scopes HSSK login to a modal `HsskLoginDialog`, moves CLI commands under `nexa <tool> <action>`, adds cross-surface Tool Management (`nexa tools` + `ToolManagerView` backed by `ToolManagementService` and SQLite `tool_preferences`), and keeps `crates/hssk-*` and `config/health-checkup/` compiling cleanly until `017e` cutover. Execute strictly in order `017a` → `017b` → `017c` → `017d` → `017e`.
 
 ## Direction findings (2026-07-11 `next` audit) — grounded but not planned this round
 
