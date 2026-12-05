@@ -11,6 +11,8 @@ members = [
     "crates/nexa-sdk",
     "crates/nexa-tabular",
     "crates/nexa-batch",
+    "crates/nexa-tool-hssk",
+    "crates/nexa-app",
 ]
 resolver = "2"
 

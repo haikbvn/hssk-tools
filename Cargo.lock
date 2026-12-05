@@ -4759,6 +4759,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
+name = "nexa-app"
+version = "2.0.0"
+dependencies = [
+ "indexmap",
+ "nexa-batch",
+ "nexa-platform",
+ "nexa-sdk",
+ "nexa-tabular",
+ "nexa-tool-hssk",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "wiremock",
+ "zeroize",
+]
+
+[[package]]
 name = "nexa-batch"
 version = "2.0.0"
 dependencies = [
@@ -4836,6 +4856,33 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "yaml-edit",
+]
+
+[[package]]
+name = "nexa-tool-hssk"
+version = "2.0.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "calamine",
+ "chrono",
+ "indexmap",
+ "nexa-batch",
+ "nexa-platform",
+ "nexa-sdk",
+ "nexa-tabular",
+ "regex",
+ "reqwest",
+ "rust_xlsxwriter",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "wiremock",
+ "zeroize",
 ]
 
 [[package]]

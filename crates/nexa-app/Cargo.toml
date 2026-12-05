@@ -1,0 +1,25 @@
+[package]
+name = "nexa-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+nexa-platform = { path = "../nexa-platform" }
+nexa-sdk = { path = "../nexa-sdk" }
+nexa-tool-hssk = { path = "../nexa-tool-hssk" }
+
+indexmap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+nexa-batch = { path = "../nexa-batch" }
+nexa-tabular = { path = "../nexa-tabular" }
+tempfile.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+wiremock.workspace = true
+zeroize.workspace = true

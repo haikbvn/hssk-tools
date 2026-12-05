@@ -1,0 +1,32 @@
+[package]
+name = "nexa-tool-hssk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+nexa-platform = { path = "../nexa-platform" }
+nexa-sdk = { path = "../nexa-sdk" }
+nexa-tabular = { path = "../nexa-tabular" }
+nexa-batch = { path = "../nexa-batch" }
+
+async-trait.workspace = true
+base64.workspace = true
+calamine.workspace = true
+chrono.workspace = true
+indexmap.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+rust_xlsxwriter.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+wiremock.workspace = true
