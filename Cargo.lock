@@ -4759,6 +4759,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
+name = "nexa-batch"
+version = "2.0.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "csv",
+ "indexmap",
+ "nexa-platform",
+ "nexa-tabular",
+ "rust_xlsxwriter",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "nexa-platform"
 version = "2.0.0"
 dependencies = [
