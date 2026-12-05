@@ -1,0 +1,12 @@
+[package]
+name = "nexa-sdk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+nexa-platform = { path = "../nexa-platform" }
+
+serde.workspace = true
+serde_json.workspace = true

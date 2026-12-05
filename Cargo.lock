@@ -4791,6 +4791,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexa-sdk"
+version = "2.0.0"
+dependencies = [
+ "nexa-platform",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "nexa-tabular"
+version = "2.0.0"
+dependencies = [
+ "calamine",
+ "chrono",
+ "csv",
+ "indexmap",
+ "nexa-platform",
+ "regex",
+ "rust_xlsxwriter",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "yaml-edit",
+]
+
+[[package]]
 name = "nix"
 version = "0.31.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -8,6 +8,8 @@ members = [
     "crates/hssk-cli",
     "crates/hssk-gui",
     "crates/nexa-platform",
+    "crates/nexa-sdk",
+    "crates/nexa-tabular",
 ]
 resolver = "2"
 
