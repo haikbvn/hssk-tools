@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
@@ -12,6 +13,7 @@ use gpui_kit::{
     ParentElement as _, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
     Styled as _, Window, div, px, rems,
 };
+use nexa_app::ManagedToolSnapshot;
 use nexa_platform::events::Language;
 use nexa_sdk::{ToolCategory, ToolIcon};
 
@@ -368,9 +370,11 @@ const CATEGORY_ORDER: [ToolCategory; 3] = [
     ToolCategory::DataAndReports,
 ];
 
-/// Build dynamic [`ToolCategory`] sections (hiding empty categories) followed by the
-/// workspace utility section (*Run History*, *Settings*).
+/// Build dynamic **`Pinned`** and [`ToolCategory`] sections (hiding empty categories and
+/// disabled tools, deduplicating [`NavTarget`]s) followed by the workspace utility section
+/// (*Run History*, *Settings*, *Manage Tools*).
 pub fn build_workspace_nav_sections(
+    snapshots: &[ManagedToolSnapshot],
     entries: &[ToolNavEntry],
     lang: Language,
     active: &NavTarget,
@@ -378,26 +382,66 @@ pub fn build_workspace_nav_sections(
     on_select: NavSelectHandler,
 ) -> Vec<NavRailSection> {
     let mut sections = Vec::new();
+    let mut seen_targets = HashSet::new();
+
+    let make_item = |entry: &ToolNavEntry| {
+        let target = entry.target.clone();
+        let is_active = *active == target;
+        let cb = on_select.clone();
+        NavRailItem {
+            id: nav_rail_element_id(&target),
+            label: SharedString::from(entry.label.clone()),
+            icon: tool_icon_to_icon_name(entry.icon),
+            badge: None,
+            active: is_active,
+            disabled: disabled || entry.disabled,
+            on_click: Rc::new(move |window, cx| cb(target.clone(), window, cx)),
+        }
+    };
+
+    let mut pinned_snaps: Vec<&ManagedToolSnapshot> = snapshots
+        .iter()
+        .filter(|snap| snap.enabled && snap.pinned)
+        .collect();
+    pinned_snaps.sort_by_key(|snap| (snap.sort_order.unwrap_or(i64::MAX), snap.registration_index));
+
+    let mut pinned_items = Vec::new();
+    for snap in pinned_snaps {
+        for entry in entries
+            .iter()
+            .filter(|e| e.target.tool_id() == Some(snap.id()))
+        {
+            if seen_targets.insert(entry.target.clone()) {
+                pinned_items.push(make_item(entry));
+            }
+        }
+    }
+    if !pinned_items.is_empty() {
+        sections.push(NavRailSection {
+            title: SharedString::from(tr(lang, TextKey::NavCategoryPinned)),
+            items: pinned_items,
+        });
+    }
 
     for category in CATEGORY_ORDER {
-        let items: Vec<NavRailItem> = entries
+        let mut cat_snaps: Vec<&ManagedToolSnapshot> = snapshots
             .iter()
-            .filter(|entry| entry.category == category)
-            .map(|entry| {
-                let target = entry.target.clone();
-                let is_active = *active == target;
-                let cb = on_select.clone();
-                NavRailItem {
-                    id: nav_rail_element_id(&target),
-                    label: SharedString::from(entry.label.clone()),
-                    icon: tool_icon_to_icon_name(entry.icon),
-                    badge: None,
-                    active: is_active,
-                    disabled: disabled || entry.disabled,
-                    on_click: Rc::new(move |window, cx| cb(target.clone(), window, cx)),
-                }
-            })
+            .filter(|snap| snap.enabled && !snap.pinned && snap.category() == category)
             .collect();
+        cat_snaps
+            .sort_by_key(|snap| (snap.sort_order.unwrap_or(i64::MAX), snap.registration_index));
+
+        let mut items = Vec::new();
+        for snap in cat_snaps {
+            for entry in entries
+                .iter()
+                .filter(|e| e.target.tool_id() == Some(snap.id()))
+            {
+                if seen_targets.insert(entry.target.clone()) {
+                    items.push(make_item(entry));
+                }
+            }
+        }
 
         if !items.is_empty() {
             sections.push(NavRailSection {
@@ -408,7 +452,8 @@ pub fn build_workspace_nav_sections(
     }
 
     let cb_hist = on_select.clone();
-    let cb_settings = on_select;
+    let cb_settings = on_select.clone();
+    let cb_mgr = on_select;
     let utility_items = vec![
         NavRailItem {
             id: nav_rail_element_id(&NavTarget::History),
@@ -427,6 +472,15 @@ pub fn build_workspace_nav_sections(
             active: *active == NavTarget::Settings,
             disabled: false,
             on_click: Rc::new(move |window, cx| cb_settings(NavTarget::Settings, window, cx)),
+        },
+        NavRailItem {
+            id: nav_rail_element_id(&NavTarget::ToolManager),
+            label: SharedString::from(tr(lang, TextKey::NavToolManager)),
+            icon: IconName::SlidersHorizontal,
+            badge: None,
+            active: *active == NavTarget::ToolManager,
+            disabled: false,
+            on_click: Rc::new(move |window, cx| cb_mgr(NavTarget::ToolManager, window, cx)),
         },
     ];
 
@@ -476,7 +530,51 @@ pub fn build_help_nav_section(
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
+    use nexa_sdk::{AuthRequirement, ToolAuthStatus, ToolCapabilities, ToolDescriptor};
+
     use super::*;
+
+    fn test_snapshot(
+        id: &'static str,
+        category: ToolCategory,
+        icon: ToolIcon,
+        enabled: bool,
+        pinned: bool,
+        sort_order: Option<i64>,
+        registration_index: usize,
+    ) -> ManagedToolSnapshot {
+        ManagedToolSnapshot {
+            descriptor: ToolDescriptor {
+                id,
+                cli_command: id,
+                category,
+                icon,
+                auth: AuthRequirement::None,
+                capabilities: ToolCapabilities {
+                    runs_offline: true,
+                    uses_network: false,
+                    supports_batch_jobs: false,
+                    records_run_history: false,
+                    has_cli: true,
+                    has_gui: true,
+                },
+            },
+            display_name: id.to_string(),
+            description: String::new(),
+            enabled,
+            pinned,
+            sort_order,
+            registration_index,
+            auth_status: ToolAuthStatus::NotRequired,
+            workflows: Vec::new(),
+            cached_catalog_count: 0,
+            kv_entry_count: 0,
+            config_dir: PathBuf::new(),
+            output_dir: PathBuf::new(),
+        }
+    }
 
     #[test]
     fn nav_target_element_id_is_deterministic_per_target() {
@@ -516,6 +614,26 @@ mod tests {
 
     #[test]
     fn build_workspace_nav_sections_groups_by_category_and_hides_empty_categories() {
+        let snapshots = vec![
+            test_snapshot(
+                "pdf-merge",
+                ToolCategory::LocalUtilities,
+                ToolIcon::FileText,
+                true,
+                false,
+                None,
+                0,
+            ),
+            test_snapshot(
+                "hssk",
+                ToolCategory::PortalIntegrations,
+                ToolIcon::Stethoscope,
+                true,
+                false,
+                None,
+                1,
+            ),
+        ];
         let entries = vec![
             ToolNavEntry {
                 target: NavTarget::Tool {
@@ -544,6 +662,7 @@ mod tests {
             workflow_id: None,
         };
         let sections = build_workspace_nav_sections(
+            &snapshots,
             &entries,
             Language::En,
             &active,
@@ -564,9 +683,148 @@ mod tests {
         assert!(sections[1].items[0].active);
 
         assert_eq!(sections[2].title.as_ref(), "Tools");
-        assert_eq!(sections[2].items.len(), 2);
+        assert_eq!(sections[2].items.len(), 3);
         assert_eq!(sections[2].items[0].label.as_ref(), "Run History");
         assert_eq!(sections[2].items[1].label.as_ref(), "Settings");
+        assert_eq!(sections[2].items[2].label.as_ref(), "Manage Tools");
+        assert_eq!(sections[2].items[2].icon, IconName::SlidersHorizontal);
+        assert_eq!(
+            sections[2].items[2].id,
+            ElementId::Name("nav-tool-manager".into())
+        );
+    }
+
+    #[test]
+    fn build_workspace_nav_sections_curates_pinned_order_hides_disabled_and_keeps_utilities() {
+        let snapshots = vec![
+            test_snapshot(
+                "local-b",
+                ToolCategory::LocalUtilities,
+                ToolIcon::FolderOpen,
+                true,
+                false,
+                Some(1),
+                0,
+            ),
+            test_snapshot(
+                "local-a",
+                ToolCategory::LocalUtilities,
+                ToolIcon::FileText,
+                true,
+                false,
+                Some(0),
+                1,
+            ),
+            test_snapshot(
+                "pinned-tool",
+                ToolCategory::PortalIntegrations,
+                ToolIcon::Globe,
+                true,
+                true,
+                Some(0),
+                2,
+            ),
+            test_snapshot(
+                "disabled-pinned",
+                ToolCategory::PortalIntegrations,
+                ToolIcon::ShieldCheck,
+                false,
+                true,
+                Some(1),
+                3,
+            ),
+            test_snapshot(
+                "disabled-report",
+                ToolCategory::DataAndReports,
+                ToolIcon::Table,
+                false,
+                false,
+                None,
+                4,
+            ),
+        ];
+        let entries = vec![
+            ToolNavEntry {
+                target: NavTarget::tool("local-b", None),
+                category: ToolCategory::LocalUtilities,
+                label: "Local B".into(),
+                icon: ToolIcon::FolderOpen,
+                disabled: false,
+            },
+            ToolNavEntry {
+                target: NavTarget::tool("local-a", None),
+                category: ToolCategory::LocalUtilities,
+                label: "Local A".into(),
+                icon: ToolIcon::FileText,
+                disabled: false,
+            },
+            ToolNavEntry {
+                target: NavTarget::tool("pinned-tool", None),
+                category: ToolCategory::PortalIntegrations,
+                label: "Pinned Portal".into(),
+                icon: ToolIcon::Globe,
+                disabled: false,
+            },
+            ToolNavEntry {
+                target: NavTarget::tool("disabled-pinned", None),
+                category: ToolCategory::PortalIntegrations,
+                label: "Disabled Pinned".into(),
+                icon: ToolIcon::ShieldCheck,
+                disabled: false,
+            },
+            ToolNavEntry {
+                target: NavTarget::tool("disabled-report", None),
+                category: ToolCategory::DataAndReports,
+                label: "Disabled Report".into(),
+                icon: ToolIcon::Table,
+                disabled: false,
+            },
+        ];
+
+        let sections = build_workspace_nav_sections(
+            &snapshots,
+            &entries,
+            Language::En,
+            &NavTarget::ToolManager,
+            false,
+            Rc::new(|_, _, _| {}),
+        );
+
+        // Expect: Pinned + LocalUtilities + Tools (PortalIntegrations empty after pinning; DataAndReports disabled).
+        assert_eq!(sections.len(), 3);
+        assert_eq!(sections[0].title.as_ref(), "Pinned");
+        assert_eq!(sections[0].items.len(), 1);
+        assert_eq!(sections[0].items[0].label.as_ref(), "Pinned Portal");
+
+        assert_eq!(sections[1].title.as_ref(), "Local Utilities");
+        assert_eq!(sections[1].items.len(), 2);
+        // Preserves sort_order: local-a (0) before local-b (1).
+        assert_eq!(sections[1].items[0].label.as_ref(), "Local A");
+        assert_eq!(sections[1].items[1].label.as_ref(), "Local B");
+
+        assert_eq!(sections[2].title.as_ref(), "Tools");
+        assert_eq!(sections[2].items.len(), 3);
+        assert!(sections[2].items[2].active); // ToolManager is active
+
+        // When zero tools are enabled, Manage Tools / History / Settings remain accessible.
+        let all_disabled: Vec<ManagedToolSnapshot> = snapshots
+            .into_iter()
+            .map(|mut s| {
+                s.enabled = false;
+                s
+            })
+            .collect();
+        let empty_sections = build_workspace_nav_sections(
+            &all_disabled,
+            &entries,
+            Language::Vi,
+            &NavTarget::ToolManager,
+            false,
+            Rc::new(|_, _, _| {}),
+        );
+        assert_eq!(empty_sections.len(), 1);
+        assert_eq!(empty_sections[0].items.len(), 3);
+        assert_eq!(empty_sections[0].items[2].label.as_ref(), "Quản lý công cụ");
     }
 
     #[test]

@@ -5,6 +5,7 @@ pub mod menus;
 pub mod root;
 pub mod settings_view;
 pub mod terms_view;
+pub mod tool_manager_view;
 pub mod workspace_shell;
 
 pub use menus::build_app_menus;

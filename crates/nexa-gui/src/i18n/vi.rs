@@ -515,5 +515,69 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         TextKey::CatalogStatusSyncedLive => "Đã đồng bộ danh mục mới nhất từ HSSK",
         TextKey::CatalogStatusCachedFresh => "Dùng danh mục đệm (< 24h)",
         TextKey::CatalogStatusOfflineSeed => "Dùng danh mục chuẩn tích hợp 2025",
+
+        // Manage Tools view & disabled-tool History notice
+        TextKey::ToolMgrSearchPlaceholder => "Tìm công cụ, lệnh CLI, quy trình…",
+        TextKey::ToolMgrTabAll => "Tất cả",
+        TextKey::ToolMgrTabEnabled => "Đang bật",
+        TextKey::ToolMgrTabDisabled => "Đang tắt",
+        TextKey::ToolMgrTabPinned => "Đã ghim",
+        TextKey::ToolMgrCatAll => "Danh mục: Tất cả",
+        TextKey::ToolMgrBadgeEnabled => "Đang bật",
+        TextKey::ToolMgrBadgeDisabled => "Đã tắt",
+        TextKey::ToolMgrBadgePinned => "Đã ghim",
+        TextKey::ToolMgrTipBusyToggle => "Không thể tắt khi công cụ này đang chạy tác vụ.",
+        TextKey::ToolMgrEmptyListTitle => "Không có công cụ phù hợp",
+        TextKey::ToolMgrEmptyListDesc => "Thử xoá từ khoá tìm kiếm hoặc đổi bộ lọc danh mục.",
+        TextKey::ToolMgrEmptyInspectorTitle => "Chọn một công cụ",
+        TextKey::ToolMgrEmptyInspectorDesc => {
+            "Chọn một công cụ ở danh sách bên trái để xem thông tin, xác thực và bảo trì."
+        }
+        TextKey::ToolMgrClearFilters => "Xoá bộ lọc",
+        TextKey::ToolMgrBtnOpen => "Mở",
+        TextKey::ToolMgrBtnPin => "Ghim",
+        TextKey::ToolMgrBtnUnpin => "Bỏ ghim",
+        TextKey::ToolMgrBtnMoveUp => "Di chuyển lên trong thanh bên",
+        TextKey::ToolMgrBtnMoveDown => "Di chuyển xuống trong thanh bên",
+        TextKey::ToolMgrBtnOpenGuide => "Mở hướng dẫn sử dụng",
+        TextKey::ToolMgrBtnOpenConfigFolder => "Mở thư mục cấu hình",
+        TextKey::ToolMgrOverflowTip => "Thêm tuỳ chọn",
+        TextKey::ToolMgrSecCapabilities => "Khả năng & Quy trình",
+        TextKey::ToolMgrLblCategory => "Danh mục",
+        TextKey::ToolMgrLblConnectivity => "Kết nối",
+        TextKey::ToolMgrValOffline => "Ngoại tuyến",
+        TextKey::ToolMgrValNetwork => "Trực tuyến (HTTPS)",
+        TextKey::ToolMgrValOfflineAndNetwork => "Ngoại tuyến & Trực tuyến",
+        TextKey::ToolMgrLblCli => "Lệnh CLI",
+        TextKey::ToolMgrTipCopyCli => "Sao chép lệnh CLI",
+        TextKey::ToolMgrCopiedCli => "Đã sao chép lệnh CLI.",
+        TextKey::ToolMgrLblWorkflows => "Quy trình",
+        TextKey::ToolMgrNoWorkflows => "Công cụ đơn quy trình",
+        TextKey::ToolMgrSecAuth => "Xác thực",
+        TextKey::ToolMgrLblProvider => "Nhà cung cấp",
+        TextKey::ToolMgrLblAuthStatus => "Trạng thái",
+        TextKey::ToolMgrLblAccount => "Tài khoản / Cơ sở",
+        TextKey::ToolMgrBtnSignIn => "Đăng nhập…",
+        TextKey::ToolMgrBtnSwitchAccount => "Đổi tài khoản…",
+        TextKey::ToolMgrBtnSignOut => "Đăng xuất",
+        TextKey::ToolMgrSecMaintenance => "Bảo trì & Đặt lại",
+        TextKey::ToolMgrLblCachedCatalogs => "Danh mục đệm",
+        TextKey::ToolMgrLblKvEntries => "Mục cấu hình cục bộ",
+        TextKey::ToolMgrLblConfigDir => "Thư mục cấu hình",
+        TextKey::ToolMgrLblOutputDir => "Thư mục báo cáo",
+        TextKey::ToolMgrBtnClearCache => "Xoá bộ nhớ đệm",
+        TextKey::ToolMgrBtnResetPrefs => "Đặt lại tuỳ chọn…",
+        TextKey::ToolMgrResetDlgBody => {
+            "Thao tác này sẽ xoá bộ nhớ đệm danh mục, tuỳ chọn riêng của công cụ và đặt lại trạng thái ghim/thứ tự thanh bên."
+        }
+        TextKey::ToolMgrResetDlgPreservedNote => {
+            "Sổ cái chống trùng, lịch sử chạy và các tệp mapping*.yaml luôn được giữ nguyên."
+        }
+        TextKey::ToolMgrResetChkSession => "Đăng xuất luôn tài khoản đã lưu",
+        TextKey::ToolMgrResetBtnConfirm => "Đặt lại tuỳ chọn",
+        TextKey::HistNoticeToolDisabled => {
+            "Công cụ sở hữu lượt chạy này đang bị tắt. Hãy bật lại để nạp tệp dòng lỗi."
+        }
+        TextKey::HistBtnEnableAndLoad => "Bật & Nạp",
     }
 }

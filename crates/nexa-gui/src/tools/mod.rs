@@ -353,8 +353,11 @@ mod tests {
     use std::sync::Arc;
 
     use gpui_kit::assets::IconName;
+    use nexa_app::ManagedToolSnapshot;
     use nexa_platform::events::Language;
-    use nexa_sdk::{ToolCategory, ToolIcon};
+    use nexa_sdk::{
+        AuthRequirement, ToolAuthStatus, ToolCapabilities, ToolCategory, ToolDescriptor, ToolIcon,
+    };
 
     use super::*;
     use crate::shared::components::nav_rail::build_workspace_nav_sections;
@@ -470,8 +473,54 @@ mod tests {
         assert_eq!(found.icon, ToolIcon::Download);
 
         // NavRail grouping hides empty PortalIntegrations and renders LocalUtilities + DataAndReports + Tools.
+        let mock_snap = |id: &'static str, category: ToolCategory, icon: ToolIcon, reg: usize| {
+            ManagedToolSnapshot {
+                descriptor: ToolDescriptor {
+                    id,
+                    cli_command: id,
+                    category,
+                    icon,
+                    auth: AuthRequirement::None,
+                    capabilities: ToolCapabilities {
+                        runs_offline: true,
+                        uses_network: false,
+                        supports_batch_jobs: false,
+                        records_run_history: false,
+                        has_cli: true,
+                        has_gui: true,
+                    },
+                },
+                display_name: id.to_string(),
+                description: String::new(),
+                enabled: true,
+                pinned: false,
+                sort_order: None,
+                registration_index: reg,
+                auth_status: ToolAuthStatus::NotRequired,
+                workflows: Vec::new(),
+                cached_catalog_count: 0,
+                kv_entry_count: 0,
+                config_dir: PathBuf::new(),
+                output_dir: PathBuf::new(),
+            }
+        };
+        let snapshots = vec![
+            mock_snap(
+                "pdf-merge",
+                ToolCategory::LocalUtilities,
+                ToolIcon::FileText,
+                0,
+            ),
+            mock_snap(
+                "excel-audit",
+                ToolCategory::DataAndReports,
+                ToolIcon::Table,
+                1,
+            ),
+        ];
         let entries = registry.nav_entries(Language::En);
         let sections = build_workspace_nav_sections(
+            &snapshots,
             &entries,
             Language::En,
             &export_target,
@@ -492,6 +541,6 @@ mod tests {
         assert!(sections[1].items[1].active);
 
         assert_eq!(sections[2].title.as_ref(), "Tools");
-        assert_eq!(sections[2].items.len(), 2);
+        assert_eq!(sections[2].items.len(), 3);
     }
 }

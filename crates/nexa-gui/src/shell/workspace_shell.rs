@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
@@ -19,24 +19,25 @@ use gpui_kit::{
     ObjectFit, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
     StyledImage as _, Subscription, Window, div, img, px, relative, rems,
 };
+use nexa_app::{ManagedToolSnapshot, ToolResetScope};
 use nexa_platform::events::Language;
 use nexa_platform::maintenance::{find_old_runs, purge_runs};
-use nexa_platform::ui_settings::ThemePreference;
+use nexa_platform::ui_settings::{ThemePreference, UiSettings};
 use nexa_platform::updater::RELEASES_PAGE_URL;
 use serde_json::{Map, Value, json};
 
 use crate::i18n::{TextKey, tr};
 use crate::shared::actions::{
     CloseTab, CopySelection, ExportSupportBundle, OpenAbout, OpenFile, OpenPreferences,
-    OpenPrivacy, OpenReportsRoot, OpenSecurity, OpenSponsor, OpenTerms, OpenUserGuide,
-    PurgeOldReports, QuitApp, StartAction, StopAction, ToggleSidebar, ValidateAction,
-    WORKSPACE_KEY_CONTEXT,
+    OpenPrivacy, OpenReportsRoot, OpenSecurity, OpenSponsor, OpenTerms, OpenToolManager,
+    OpenUserGuide, PurgeOldReports, QuitApp, StartAction, StopAction, ToggleSidebar,
+    ValidateAction, WORKSPACE_KEY_CONTEXT,
 };
 use crate::shared::assets::ASSET_APP_ICON;
 use crate::shared::components::{
-    BannerAction, EmptyState, ErrorBanner, ErrorBannerKind, NavHelpAction, NavRail,
-    TitlebarTabStrip, WorkspaceTabItem, WorkspaceTabState, build_help_nav_section,
-    build_workspace_nav_sections, nav_target_element_id, tool_icon_to_icon_name,
+    BannerAction, ErrorBanner, ErrorBannerKind, NavHelpAction, NavRail, TitlebarTabStrip,
+    WorkspaceTabItem, WorkspaceTabState, build_help_nav_section, build_workspace_nav_sections,
+    nav_target_element_id, tool_icon_to_icon_name,
 };
 use crate::shared::dialogs::{
     about::open_about_dialog, legal::open_legal_dialog, sponsor::open_sponsor_dialog,
@@ -50,6 +51,7 @@ use crate::shell::guide_view::{GuideEvent, GuideTab, GuideView};
 use crate::shell::history_view::{HistoryView, HistoryViewEvent};
 use crate::shell::root::AppServices;
 use crate::shell::settings_view::{SettingsEvent, SettingsView};
+use crate::shell::tool_manager_view::{ToolManagerEvent, ToolManagerView};
 use crate::tools::{
     GuiToolInstance, HistoryArtifactRequest, NavTarget, ShellEventSink, ToolCommand, ToolNavEntry,
     ToolShellEvent, ToolStatusSlot,
@@ -59,6 +61,12 @@ use crate::tools::{
 pub enum WorkspaceEvent {
     LanguageChanged(Language),
     ThemeChanged(ThemePreference),
+}
+
+#[derive(Clone)]
+enum ShellNoticeAction {
+    OpenUrl(String),
+    EnableToolAndLoadHistory(HistoryArtifactRequest),
 }
 
 fn next_theme(pref: ThemePreference) -> ThemePreference {
@@ -96,13 +104,15 @@ pub struct WorkspaceShellView {
     sidebar_collapsed: bool,
 
     mounted_tools: BTreeMap<&'static str, Box<dyn GuiToolInstance>>,
+    tool_snapshots: Vec<ManagedToolSnapshot>,
     updater: Entity<UpdaterController>,
     history_ctrl: Entity<HistoryController>,
+    tool_manager_view: Entity<ToolManagerView>,
     history_view: Entity<HistoryView>,
     settings_view: Entity<SettingsView>,
     guide_view: Entity<GuideView>,
 
-    shell_notice: Option<(ErrorBannerKind, String, Option<String>)>,
+    shell_notice: Option<(ErrorBannerKind, String, Option<ShellNoticeAction>)>,
 
     _subs: Vec<Subscription>,
 }
@@ -142,13 +152,26 @@ impl WorkspaceShellView {
                 services.tokio_rt.clone(),
             )
         });
+        let tool_manager_view = cx.new(|cx| ToolManagerView::new(lang, services.clone(), cx));
         let history_view = cx.new(|cx| {
             HistoryView::new(lang, services.registry().clone(), history_ctrl.clone(), cx)
         });
         let settings_view = cx.new(|cx| SettingsView::new(services.clone(), window, cx));
         let guide_view = cx.new(|cx| GuideView::new(lang, services.registry().clone(), cx));
 
-        let enabled_ids = Self::resolve_enabled_tool_ids(&services, lang);
+        let tool_snapshots = services
+            .tool_manager()
+            .list_snapshots(lang)
+            .unwrap_or_default();
+        let enabled_ids: Vec<&'static str> = if tool_snapshots.is_empty() {
+            Self::resolve_enabled_tool_ids(&services, lang)
+        } else {
+            tool_snapshots
+                .iter()
+                .filter(|s| s.enabled)
+                .map(|s| s.id())
+                .collect()
+        };
         let initial_target = Self::resolve_initial_target(
             &services,
             &enabled_ids,
@@ -167,12 +190,21 @@ impl WorkspaceShellView {
         );
 
         let obs_updater = cx.observe(&updater, |_, _, cx| cx.notify());
+        let obs_tool_manager = cx.observe(&tool_manager_view, |_, _, cx| cx.notify());
         let obs_settings = cx.observe(&settings_view, |_, _, cx| cx.notify());
         let obs_guide = cx.observe(&guide_view, |_, _, cx| cx.notify());
         let obs_theme = cx.observe_global::<gpui_kit::component::Theme>(|this, cx| {
             let zoom = this.services.current_ui_zoom();
             this.settings_view.update(cx, |s, cx| s.sync_zoom(zoom, cx));
         });
+
+        let sub_tool_manager = cx.subscribe_in(
+            &tool_manager_view,
+            window,
+            |this, _, ev: &ToolManagerEvent, window, cx| {
+                this.handle_tool_manager_event(ev.clone(), window, cx);
+            },
+        );
 
         let sub_history = cx.subscribe_in(
             &history_view,
@@ -262,17 +294,21 @@ impl WorkspaceShellView {
             tab_state,
             sidebar_collapsed: initial_ui.sidebar_collapsed,
             mounted_tools: BTreeMap::new(),
+            tool_snapshots,
             updater,
             history_ctrl,
+            tool_manager_view,
             history_view,
             settings_view,
             guide_view,
             shell_notice: None,
             _subs: vec![
                 obs_updater,
+                obs_tool_manager,
                 obs_settings,
                 obs_guide,
                 obs_theme,
+                sub_tool_manager,
                 sub_history,
                 sub_updater,
                 sub_settings,
@@ -353,10 +389,248 @@ impl WorkspaceShellView {
     }
 
     fn enabled_nav_entries(&self) -> Vec<ToolNavEntry> {
-        let enabled_ids = Self::resolve_enabled_tool_ids(&self.services, self.lang);
+        let enabled_ids: Vec<&str> = self
+            .tool_snapshots
+            .iter()
+            .filter(|s| s.enabled)
+            .map(|s| s.id())
+            .collect();
         self.services
             .gui_tools
             .nav_entries_for_tools(&enabled_ids, self.lang)
+    }
+
+    fn refresh_tool_snapshots(&mut self, cx: &mut Context<Self>) {
+        if let Ok(snaps) = self.services.tool_manager().list_snapshots(self.lang) {
+            self.tool_snapshots = snaps;
+        }
+        self.sync_busy_tools(cx);
+    }
+
+    fn is_tool_busy(&self, tool_id: &str, cx: &App) -> bool {
+        self.mounted_tools
+            .get(tool_id)
+            .is_some_and(|inst| inst.is_busy(cx))
+    }
+
+    fn sync_busy_tools(&self, cx: &mut Context<Self>) {
+        let busy: HashSet<String> = self
+            .mounted_tools
+            .iter()
+            .filter(|(_, inst)| inst.is_busy(cx))
+            .map(|(id, _)| (*id).to_string())
+            .collect();
+        self.tool_manager_view
+            .update(cx, |v, cx| v.set_busy_tools(busy, cx));
+    }
+
+    fn apply_tool_reset(
+        &mut self,
+        tool_id: &str,
+        clear_session: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_tool_busy(tool_id, cx) {
+            self.sync_busy_tools(cx);
+            return;
+        }
+        let scope = ToolResetScope {
+            cache: true,
+            preferences: true,
+            session: clear_session,
+        };
+        if let Err(err) = self.services.tool_manager().reset_tool(tool_id, scope) {
+            self.shell_notice = Some((ErrorBannerKind::Error, err.to_string(), None));
+            cx.notify();
+            return;
+        }
+        let updated_ui = if let Ok(mut u) = self.services.ui_settings.lock() {
+            u.tool_settings.remove(tool_id);
+            u.clone()
+        } else {
+            UiSettings::default()
+        };
+        if let Some(inst) = self.mounted_tools.get_mut(tool_id) {
+            if clear_session {
+                inst.on_session_cleared(window, cx);
+            }
+            inst.on_tool_reset(&updated_ui, window, cx);
+        }
+        self.refresh_tool_snapshots(cx);
+        self.tool_manager_view.update(cx, |v, cx| v.refresh(cx));
+        cx.notify();
+    }
+
+    fn handle_tool_manager_event(
+        &mut self,
+        ev: ToolManagerEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match ev {
+            ToolManagerEvent::OpenTool {
+                tool_id,
+                workflow_id,
+            } => {
+                if !matches!(self.services.tool_manager().is_enabled(&tool_id), Ok(true)) {
+                    return;
+                }
+                let target = self.services.gui_tools.resolve_target(
+                    Some(&tool_id),
+                    workflow_id.as_deref(),
+                    self.lang,
+                );
+                self.select_nav_target(target, window, cx);
+            }
+            ToolManagerEvent::ToggleEnabled { tool_id, enabled } => {
+                if !enabled && self.is_tool_busy(&tool_id, cx) {
+                    self.sync_busy_tools(cx);
+                    return;
+                }
+                if let Err(err) = self.services.tool_manager().set_enabled(&tool_id, enabled) {
+                    self.shell_notice = Some((ErrorBannerKind::Error, err.to_string(), None));
+                    self.refresh_tool_snapshots(cx);
+                    self.tool_manager_view.update(cx, |v, cx| v.refresh(cx));
+                    cx.notify();
+                    return;
+                }
+                if !enabled {
+                    if let Some(mut inst) = self.mounted_tools.remove(tool_id.as_str()) {
+                        inst.persist_state(cx);
+                        inst.stop_all(cx);
+                    }
+                    self.tab_state.evict_matching(
+                        |t| matches!(t, NavTarget::Tool { tool_id: tid, .. } if tid == &tool_id),
+                        NavTarget::ToolManager,
+                    );
+                    let next = self.tab_state.active().clone();
+                    if self.nav_target != next {
+                        self.activate_target(next, window, cx);
+                    }
+                }
+                self.refresh_tool_snapshots(cx);
+                self.tool_manager_view.update(cx, |v, cx| v.refresh(cx));
+                cx.notify();
+            }
+            ToolManagerEvent::TogglePinned { tool_id, pinned } => {
+                if let Err(err) = self.services.tool_manager().set_pinned(&tool_id, pinned) {
+                    self.shell_notice = Some((ErrorBannerKind::Error, err.to_string(), None));
+                }
+                self.refresh_tool_snapshots(cx);
+                self.tool_manager_view.update(cx, |v, cx| v.refresh(cx));
+                cx.notify();
+            }
+            ToolManagerEvent::MoveInSidebar { tool_id, dir } => {
+                if let Err(err) = self.services.tool_manager().move_in_sidebar(&tool_id, dir) {
+                    self.shell_notice = Some((ErrorBannerKind::Error, err.to_string(), None));
+                }
+                self.refresh_tool_snapshots(cx);
+                self.tool_manager_view.update(cx, |v, cx| v.refresh(cx));
+                cx.notify();
+            }
+            ToolManagerEvent::OpenAuthDialog(tool_id) => {
+                if self.is_tool_busy(&tool_id, cx) {
+                    self.sync_busy_tools(cx);
+                    return;
+                }
+                if matches!(self.services.tool_manager().is_enabled(&tool_id), Ok(false))
+                    && let Err(err) = self.services.tool_manager().set_enabled(&tool_id, true)
+                {
+                    self.shell_notice = Some((ErrorBannerKind::Error, err.to_string(), None));
+                    cx.notify();
+                    return;
+                }
+                if let Some(key) = self.ensure_tool_mounted(&tool_id, window, cx)
+                    && let Some(inst) = self.mounted_tools.get_mut(key)
+                    && inst.supports_auth_dialog()
+                {
+                    let _ = inst.open_auth_dialog(window, cx);
+                }
+                self.refresh_tool_snapshots(cx);
+                self.tool_manager_view.update(cx, |v, cx| v.refresh(cx));
+                cx.notify();
+            }
+            ToolManagerEvent::SignOutTool(tool_id) => {
+                if self.is_tool_busy(&tool_id, cx) {
+                    self.sync_busy_tools(cx);
+                    return;
+                }
+                let scope = ToolResetScope {
+                    cache: false,
+                    preferences: false,
+                    session: true,
+                };
+                if let Err(err) = self.services.tool_manager().reset_tool(&tool_id, scope) {
+                    self.shell_notice = Some((ErrorBannerKind::Error, err.to_string(), None));
+                    cx.notify();
+                    return;
+                }
+                if let Some(inst) = self.mounted_tools.get_mut(tool_id.as_str()) {
+                    inst.on_session_cleared(window, cx);
+                }
+                self.refresh_tool_snapshots(cx);
+                self.tool_manager_view.update(cx, |v, cx| v.refresh(cx));
+                cx.notify();
+            }
+            ToolManagerEvent::ClearCache(tool_id) => {
+                if self.is_tool_busy(&tool_id, cx) {
+                    self.sync_busy_tools(cx);
+                    return;
+                }
+                let scope = ToolResetScope {
+                    cache: true,
+                    preferences: false,
+                    session: false,
+                };
+                if let Err(err) = self.services.tool_manager().reset_tool(&tool_id, scope) {
+                    self.shell_notice = Some((ErrorBannerKind::Error, err.to_string(), None));
+                }
+                self.refresh_tool_snapshots(cx);
+                self.tool_manager_view.update(cx, |v, cx| v.refresh(cx));
+                cx.notify();
+            }
+            ToolManagerEvent::ResetPreferences {
+                tool_id,
+                clear_session,
+            } => {
+                self.apply_tool_reset(&tool_id, clear_session, window, cx);
+            }
+            ToolManagerEvent::OpenGuide(tool_id) => {
+                self.open_guide_tab(
+                    GuideTab::Tool {
+                        tool_id,
+                        workflow_id: None,
+                    },
+                    window,
+                    cx,
+                );
+            }
+            ToolManagerEvent::OpenConfigFolder(path) => {
+                let _ = std::fs::create_dir_all(&path);
+                if let Err(err) = open::that(&path) {
+                    self.shell_notice = Some((ErrorBannerKind::Error, err.to_string(), None));
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    fn enable_tool_and_load_history(
+        &mut self,
+        req: HistoryArtifactRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.shell_notice = None;
+        if let Err(err) = self.services.tool_manager().set_enabled(&req.tool_id, true) {
+            self.shell_notice = Some((ErrorBannerKind::Error, err.to_string(), None));
+            cx.notify();
+            return;
+        }
+        self.refresh_tool_snapshots(cx);
+        self.tool_manager_view.update(cx, |v, cx| v.refresh(cx));
+        self.handle_history_artifact_request(req, window, cx);
     }
 
     /// Lazily mount a registered enabled tool if it is not already mounted.
@@ -399,6 +673,8 @@ impl WorkspaceShellView {
         match ev {
             ToolShellEvent::RunCompleted => {
                 self.history_ctrl.update(cx, |h, cx| h.refresh(cx));
+                self.refresh_tool_snapshots(cx);
+                self.tool_manager_view.update(cx, |v, cx| v.refresh(cx));
             }
             ToolShellEvent::OpenGuide {
                 tool_id,
@@ -421,6 +697,8 @@ impl WorkspaceShellView {
                 cx.notify();
             }
             ToolShellEvent::StateChanged => {
+                self.refresh_tool_snapshots(cx);
+                self.tool_manager_view.update(cx, |v, cx| v.refresh(cx));
                 cx.notify();
             }
         }
@@ -432,6 +710,19 @@ impl WorkspaceShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(
+            self.services.tool_manager().is_enabled(&req.tool_id),
+            Ok(false)
+        ) {
+            self.shell_notice = Some((
+                ErrorBannerKind::Info,
+                tr(self.lang, TextKey::HistNoticeToolDisabled).to_string(),
+                Some(ShellNoticeAction::EnableToolAndLoadHistory(req)),
+            ));
+            cx.notify();
+            return;
+        }
+
         if let Some(inst) = self.mounted_tools.get(req.tool_id.as_str())
             && inst.is_busy(cx)
         {
@@ -551,12 +842,15 @@ impl WorkspaceShellView {
             for inst in self.mounted_tools.values_mut() {
                 inst.set_language(new_lang, window, cx);
             }
+            self.tool_manager_view
+                .update(cx, |v, cx| v.set_language(new_lang, cx));
             self.history_view
                 .update(cx, |h, cx| h.set_language(new_lang, cx));
             self.settings_view
                 .update(cx, |s, cx| s.set_language(new_lang, cx));
             self.guide_view
                 .update(cx, |g, cx| g.set_language(new_lang, cx));
+            self.refresh_tool_snapshots(cx);
             cx.emit(WorkspaceEvent::LanguageChanged(new_lang));
             cx.notify();
         }
@@ -659,7 +953,7 @@ impl WorkspaceShellView {
             self.shell_notice = Some((
                 ErrorBannerKind::Info,
                 tr(self.lang, TextKey::UpdateDownloaded).to_string(),
-                Some(RELEASES_PAGE_URL.to_string()),
+                Some(ShellNoticeAction::OpenUrl(RELEASES_PAGE_URL.to_string())),
             ));
         }
 
@@ -885,7 +1179,10 @@ impl WorkspaceShellView {
                 }
                 self.services.save_ui_settings();
             }
-            NavTarget::ToolManager => {}
+            NavTarget::ToolManager => {
+                self.refresh_tool_snapshots(cx);
+                self.tool_manager_view.update(cx, |v, cx| v.refresh(cx));
+            }
             NavTarget::History => {
                 self.history_view.update(cx, |h, cx| h.refresh(cx));
             }
@@ -1009,7 +1306,7 @@ impl WorkspaceShellView {
             }
             NavTarget::ToolManager => (
                 tr(lang, TextKey::NavToolManager).to_string(),
-                IconName::Blocks,
+                IconName::SlidersHorizontal,
             ),
             NavTarget::History => (tr(lang, TextKey::NavHistory).to_string(), IconName::Clock),
             NavTarget::Settings => (
@@ -1127,10 +1424,20 @@ impl WorkspaceShellView {
                         if !tools_for_plus.is_empty() {
                             menu = menu.separator();
                         }
+                        let ws_m = ws_plus.clone();
                         let ws_h = ws_plus.clone();
                         let ws_s = ws_plus.clone();
                         let ws_g = ws_plus.clone();
                         menu.item(
+                            PopupMenuItem::new(tr(lang, TextKey::NavToolManager))
+                                .icon(Icon::new(IconName::SlidersHorizontal))
+                                .on_click(move |_, window, cx| {
+                                    let _ = ws_m.update(cx, |v, cx| {
+                                        v.select_nav_target(NavTarget::ToolManager, window, cx);
+                                    });
+                                }),
+                        )
+                        .item(
                             PopupMenuItem::new(tr(lang, TextKey::NavHistory))
                                 .icon(Icon::new(IconName::Clock))
                                 .on_click(move |_, window, cx| {
@@ -1437,24 +1744,6 @@ impl WorkspaceShellView {
             }
         }
     }
-
-    fn render_tool_manager_placeholder(&self) -> AnyElement {
-        div()
-            .flex_1()
-            .size_full()
-            .p_6()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                EmptyState::new(
-                    IconName::Blocks,
-                    tr(self.lang, TextKey::ToolManagerPlaceholderTitle),
-                )
-                .description(tr(self.lang, TextKey::ToolManagerPlaceholderDesc)),
-            )
-            .into_any_element()
-    }
 }
 
 impl Render for WorkspaceShellView {
@@ -1493,7 +1782,7 @@ impl Render for WorkspaceShellView {
         let drag_border_color = theme.info;
         let drag_bg_tint = surface_tint(theme.info, is_dark);
 
-        let notice_el = self.shell_notice.clone().map(|(kind, text, link_url)| {
+        let notice_el = self.shell_notice.clone().map(|(kind, text, action)| {
             let ws = cx.entity().downgrade();
             let mut banner =
                 ErrorBanner::new(kind, text).on_dismiss("ws-notice-dismiss", move |_, cx| {
@@ -1502,15 +1791,33 @@ impl Render for WorkspaceShellView {
                         cx.notify();
                     });
                 });
-            if let Some(url) = link_url {
-                banner = banner.action(BannerAction {
-                    id: ElementId::Name("ws-notice-open-link".into()),
-                    label: tr(lang, TextKey::UpdateOpenInBrowser).into(),
-                    icon: Some(IconName::ExternalLink),
-                    on_click: Rc::new(move |_, _| {
-                        let _ = open::that(&url);
-                    }),
-                });
+            if let Some(act) = action {
+                match act {
+                    ShellNoticeAction::OpenUrl(url) => {
+                        banner = banner.action(BannerAction {
+                            id: ElementId::Name("ws-notice-open-link".into()),
+                            label: tr(lang, TextKey::UpdateOpenInBrowser).into(),
+                            icon: Some(IconName::ExternalLink),
+                            on_click: Rc::new(move |_, _| {
+                                let _ = open::that(&url);
+                            }),
+                        });
+                    }
+                    ShellNoticeAction::EnableToolAndLoadHistory(req) => {
+                        let ws_enable = cx.entity().downgrade();
+                        banner = banner.primary_action(BannerAction {
+                            id: ElementId::Name("ws-notice-enable-tool-history".into()),
+                            label: tr(lang, TextKey::HistBtnEnableAndLoad).into(),
+                            icon: Some(IconName::RotateCcw),
+                            on_click: Rc::new(move |window, cx| {
+                                let req = req.clone();
+                                let _ = ws_enable.update(cx, |v, cx| {
+                                    v.enable_tool_and_load_history(req, window, cx);
+                                });
+                            }),
+                        });
+                    }
+                }
             }
             banner.into_any_element()
         });
@@ -1520,6 +1827,7 @@ impl Render for WorkspaceShellView {
 
         let ws_nav = cx.entity().downgrade();
         let mut nav_sections = build_workspace_nav_sections(
+            &self.tool_snapshots,
             &nav_entries,
             lang,
             &self.nav_target,
@@ -1550,9 +1858,9 @@ impl Render for WorkspaceShellView {
 
         let active_content = match &self.nav_target {
             NavTarget::Tool { .. } => {
-                tool_content.unwrap_or_else(|| self.render_tool_manager_placeholder())
+                tool_content.unwrap_or_else(|| self.tool_manager_view.clone().into_any_element())
             }
-            NavTarget::ToolManager => self.render_tool_manager_placeholder(),
+            NavTarget::ToolManager => self.tool_manager_view.clone().into_any_element(),
             NavTarget::History => self.history_view.clone().into_any_element(),
             NavTarget::Settings => self.settings_view.clone().into_any_element(),
             NavTarget::Guide => self.guide_view.clone().into_any_element(),
@@ -1575,6 +1883,9 @@ impl Render for WorkspaceShellView {
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _window, cx| {
                 this.toggle_sidebar(cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenToolManager, window, cx| {
+                this.select_nav_target(NavTarget::ToolManager, window, cx);
             }))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                 this.close_active_tab(window, cx);

@@ -525,5 +525,71 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::CatalogStatusSyncedLive => "Catalogs synced live from HSSK",
         TextKey::CatalogStatusCachedFresh => "Using cached catalogs (< 24h)",
         TextKey::CatalogStatusOfflineSeed => "Using built-in 2025 seed catalogs",
+
+        // Manage Tools view & disabled-tool History notice
+        TextKey::ToolMgrSearchPlaceholder => "Search tools, CLI commands, workflows…",
+        TextKey::ToolMgrTabAll => "All",
+        TextKey::ToolMgrTabEnabled => "Enabled",
+        TextKey::ToolMgrTabDisabled => "Disabled",
+        TextKey::ToolMgrTabPinned => "Pinned",
+        TextKey::ToolMgrCatAll => "Category: All",
+        TextKey::ToolMgrBadgeEnabled => "Enabled",
+        TextKey::ToolMgrBadgeDisabled => "Disabled",
+        TextKey::ToolMgrBadgePinned => "Pinned",
+        TextKey::ToolMgrTipBusyToggle => "Cannot disable while a job is running in this tool.",
+        TextKey::ToolMgrEmptyListTitle => "No matching tools",
+        TextKey::ToolMgrEmptyListDesc => {
+            "Try clearing your search query or changing the active filters."
+        }
+        TextKey::ToolMgrEmptyInspectorTitle => "Select a tool",
+        TextKey::ToolMgrEmptyInspectorDesc => {
+            "Select a tool from the list to inspect capabilities, authentication, and maintenance."
+        }
+        TextKey::ToolMgrClearFilters => "Clear filters",
+        TextKey::ToolMgrBtnOpen => "Open",
+        TextKey::ToolMgrBtnPin => "Pin",
+        TextKey::ToolMgrBtnUnpin => "Unpin",
+        TextKey::ToolMgrBtnMoveUp => "Move Up in Sidebar",
+        TextKey::ToolMgrBtnMoveDown => "Move Down in Sidebar",
+        TextKey::ToolMgrBtnOpenGuide => "Open User Guide",
+        TextKey::ToolMgrBtnOpenConfigFolder => "Open Config Folder",
+        TextKey::ToolMgrOverflowTip => "More actions",
+        TextKey::ToolMgrSecCapabilities => "Capabilities & Workflows",
+        TextKey::ToolMgrLblCategory => "Category",
+        TextKey::ToolMgrLblConnectivity => "Connectivity",
+        TextKey::ToolMgrValOffline => "Offline",
+        TextKey::ToolMgrValNetwork => "Network (HTTPS)",
+        TextKey::ToolMgrValOfflineAndNetwork => "Offline & Network",
+        TextKey::ToolMgrLblCli => "CLI command",
+        TextKey::ToolMgrTipCopyCli => "Copy CLI command",
+        TextKey::ToolMgrCopiedCli => "CLI command copied.",
+        TextKey::ToolMgrLblWorkflows => "Workflows",
+        TextKey::ToolMgrNoWorkflows => "Single-workflow tool",
+        TextKey::ToolMgrSecAuth => "Authentication",
+        TextKey::ToolMgrLblProvider => "Provider",
+        TextKey::ToolMgrLblAuthStatus => "Status",
+        TextKey::ToolMgrLblAccount => "Account / Org",
+        TextKey::ToolMgrBtnSignIn => "Sign In…",
+        TextKey::ToolMgrBtnSwitchAccount => "Switch Account…",
+        TextKey::ToolMgrBtnSignOut => "Sign Out",
+        TextKey::ToolMgrSecMaintenance => "Maintenance & Reset",
+        TextKey::ToolMgrLblCachedCatalogs => "Cached catalogs",
+        TextKey::ToolMgrLblKvEntries => "Local KV entries",
+        TextKey::ToolMgrLblConfigDir => "Config directory",
+        TextKey::ToolMgrLblOutputDir => "Output directory",
+        TextKey::ToolMgrBtnClearCache => "Clear Cache",
+        TextKey::ToolMgrBtnResetPrefs => "Reset Preferences…",
+        TextKey::ToolMgrResetDlgBody => {
+            "This clears cached catalogs, tool-specific preferences, and restores default sidebar pinning and ordering."
+        }
+        TextKey::ToolMgrResetDlgPreservedNote => {
+            "Your deduplication ledger, run history, and mapping*.yaml files are always preserved."
+        }
+        TextKey::ToolMgrResetChkSession => "Also sign out saved account",
+        TextKey::ToolMgrResetBtnConfirm => "Reset preferences",
+        TextKey::HistNoticeToolDisabled => {
+            "The tool that owns this run is currently disabled. Enable it to load failed rows."
+        }
+        TextKey::HistBtnEnableAndLoad => "Enable & Load",
     }
 }

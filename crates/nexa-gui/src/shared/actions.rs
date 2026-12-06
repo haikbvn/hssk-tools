@@ -13,6 +13,7 @@ gpui_kit::actions!(
         StopAction,
         CopySelection,
         ToggleSidebar,
+        OpenToolManager,
         CloseTab,
         OpenReportsRoot,
         PurgeOldReports,
@@ -42,10 +43,10 @@ pub fn app_key_bindings(is_mac: bool) -> Vec<KeyBinding> {
             "ctrl-q",
         )
     };
-    let (zoom_eq, zoom_plus, zoom_minus, zoom_zero) = if is_mac {
-        ("cmd-=", "cmd-+", "cmd--", "cmd-0")
+    let (zoom_eq, zoom_plus, zoom_minus, zoom_zero, tool_mgr) = if is_mac {
+        ("cmd-=", "cmd-+", "cmd--", "cmd-0", "cmd-shift-x")
     } else {
-        ("ctrl-=", "ctrl-+", "ctrl--", "ctrl-0")
+        ("ctrl-=", "ctrl-+", "ctrl--", "ctrl-0", "ctrl-shift-x")
     };
     vec![
         KeyBinding::new(open, OpenFile, Some(WORKSPACE_KEY_CONTEXT)),
@@ -55,6 +56,7 @@ pub fn app_key_bindings(is_mac: bool) -> Vec<KeyBinding> {
         KeyBinding::new(stop, StopAction, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new(copy, CopySelection, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new(toggle_sidebar, ToggleSidebar, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new(tool_mgr, OpenToolManager, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new(close_tab, CloseTab, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new(quit, QuitApp, None),
         KeyBinding::new(zoom_eq, ZoomIn, None),
@@ -75,7 +77,7 @@ mod tests {
 
     #[test]
     fn app_key_bindings_parse_for_mac_and_non_mac() {
-        assert_eq!(app_key_bindings(true).len(), 13);
-        assert_eq!(app_key_bindings(false).len(), 13);
+        assert_eq!(app_key_bindings(true).len(), 14);
+        assert_eq!(app_key_bindings(false).len(), 14);
     }
 }
