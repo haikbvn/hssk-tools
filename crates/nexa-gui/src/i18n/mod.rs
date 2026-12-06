@@ -408,6 +408,17 @@ fn render_parts(
                 Language::En => format!("no patient found for {query}"),
             }
         }
+        MessageCode::RowUnverifiedPatient => {
+            let query = param_text(params, "query");
+            match lang {
+                Language::Vi => format!(
+                    "kết quả tìm kiếm cho {query} không khớp chính xác mã định danh trả về"
+                ),
+                Language::En => format!(
+                    "search candidate(s) for {query} did not match echoed identifiers"
+                ),
+            }
+        }
         MessageCode::RowMultiMatch => {
             let count = param_text(params, "count");
             let query = param_text(params, "query");
@@ -429,6 +440,26 @@ fn render_parts(
             match lang {
                 Language::Vi => format!("khớp với {query} không có trường patientId"),
                 Language::En => format!("match for {query} has no patientId field"),
+            }
+        }
+        MessageCode::RowUncertainOutcome => match lang {
+            Language::Vi => {
+                if d.is_empty() {
+                    "Không xác định được kết quả gửi — hãy kiểm tra trên website xem hồ sơ đã tồn tại chưa trước khi gửi lại".to_string()
+                } else {
+                    format!(
+                        "Không xác định được kết quả gửi ({d}) — hãy kiểm tra trên website xem hồ sơ đã tồn tại chưa trước khi gửi lại"
+                    )
+                }
+            }
+            Language::En => {
+                if d.is_empty() {
+                    "Send outcome uncertain — verify on the website whether the record exists before re-sending".to_string()
+                } else {
+                    format!(
+                        "Send outcome uncertain ({d}) — verify on the website whether the record exists before re-sending"
+                    )
+                }
             }
         }
         MessageCode::CoerceCannotParse => {

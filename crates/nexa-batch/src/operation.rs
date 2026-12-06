@@ -61,6 +61,16 @@ impl ApiTransport for NoopTransport {
         ))
     }
 
+    async fn post_multipart_text_once(
+        &mut self,
+        _path: &str,
+        _fields: &[(&str, String)],
+    ) -> Result<Value, NexaError> {
+        Err(NexaError::Config(
+            "offline batch cannot issue HTTP requests".into(),
+        ))
+    }
+
     fn is_cancelled(&self) -> bool {
         false
     }
@@ -225,6 +235,7 @@ pub trait BatchOperation: Send {
     fn mode(&self) -> BatchMode;
     fn uses_ledger(&self) -> bool;
     fn dedup_key(&self, row: &RawRow) -> String;
+    fn set_execution_mode(&mut self, _dry_run: bool) {}
 
     async fn prepare_row(
         &mut self,

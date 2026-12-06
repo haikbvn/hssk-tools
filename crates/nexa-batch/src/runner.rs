@@ -404,6 +404,7 @@ impl BatchRunner {
         }
         let total = raw_rows.len();
         let dry_run = opts.mode.is_dry_run();
+        op.set_execution_mode(dry_run);
         let mode = op.mode();
         let uses_ledger = op.uses_ledger();
         let namespace = ledger_namespace(tool_id, workflow_id);
@@ -534,6 +535,15 @@ impl BatchRunner {
                     emit(r, &mut results, &mut counts);
                     continue;
                 }
+                Err(NexaError::UnverifiedPatientMatch { message, msg }) => {
+                    let mut r = RowResult::new(row.row_index, identifier, RowStatus::Failed);
+                    r.msgs = vec![msg.unwrap_or_else(|| {
+                        Msg::new(MessageCode::Passthrough).with_detail(message)
+                    })];
+                    r.warnings = coerced.warnings;
+                    emit(r, &mut results, &mut counts);
+                    continue;
+                }
                 Err(NexaError::MultiMatch { message, msg, .. }) => {
                     let mut r = RowResult::new(row.row_index, identifier, RowStatus::MultiMatch);
                     r.msgs = vec![msg.unwrap_or_else(|| {
@@ -652,6 +662,18 @@ impl BatchRunner {
                             aborted = true;
                             abort_reason = msg;
                             break;
+                        }
+                        Err(NexaError::UncertainOutcome { message, msg }) => {
+                            let mut r =
+                                RowResult::new(row.row_index, row_ident, RowStatus::PendingVerify);
+                            r.patient_id = prepared.patient_id;
+                            r.record_id = prepared.record_id;
+                            r.msgs = vec![msg.unwrap_or_else(|| {
+                                Msg::new(MessageCode::RowPendingVerify).with_detail(message)
+                            })];
+                            r.warnings = combined_warnings;
+                            emit(r, &mut results, &mut counts);
+                            continue;
                         }
                         Err(err) => {
                             let mut r = RowResult::new(row.row_index, row_ident, RowStatus::Failed);

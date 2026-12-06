@@ -706,3 +706,157 @@ async fn post_multipart_text_aborts_immediately_on_401() {
     assert!(matches!(err, NexaError::AuthExpired(_)));
     assert_eq!(client.consecutive_failures(), 0);
 }
+
+#[tokio::test]
+async fn post_multipart_text_once_does_not_retry_on_502_or_body_read_error() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/create-once"))
+        .respond_with(ResponseTemplate::new(502))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mut client = ThrottledApiClient::new(
+        server.uri(),
+        native_headers(),
+        fast_throttle(),
+        CancellationToken::new(),
+        None,
+    )
+    .unwrap()
+    .with_bearer_token("tok")
+    .unwrap();
+
+    let err_502 = client
+        .post_multipart_text_once("/create-once", &[("dto", "{}".to_string())])
+        .await
+        .unwrap_err();
+    assert!(matches!(err_502, NexaError::UncertainOutcome { .. }));
+    assert_eq!(client.consecutive_failures(), 1);
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+
+    // Simulate HTTP 200 whose response body is truncated mid-stream -> resp.text() error, 0 retries.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = hits.clone();
+    let accept_task = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        hits_srv.fetch_add(1, Ordering::SeqCst);
+        let mut buf = [0u8; 4096];
+        let _ = sock.read(&mut buf).await;
+        let _ = sock
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{\"partial\":")
+            .await;
+        let _ = sock.shutdown().await;
+    });
+
+    let mut body_err_client = ThrottledApiClient::new(
+        format!("http://{addr}"),
+        native_headers(),
+        fast_throttle(),
+        CancellationToken::new(),
+        None,
+    )
+    .unwrap()
+    .with_bearer_token("tok")
+    .unwrap();
+
+    let err_body = body_err_client
+        .post_multipart_text_once("/create-body-eof", &[("dto", "{}".to_string())])
+        .await
+        .unwrap_err();
+    accept_task.await.unwrap();
+    assert!(matches!(err_body, NexaError::UncertainOutcome { .. }));
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert_eq!(body_err_client.consecutive_failures(), 1);
+
+    // Simulate post-connect read timeout before response headers -> req.send() error (!is_connect), 0 retries.
+    let slow_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let slow_addr = slow_listener.local_addr().unwrap();
+    let slow_hits = Arc::new(AtomicUsize::new(0));
+    let slow_hits_srv = slow_hits.clone();
+    let slow_task = tokio::spawn(async move {
+        let (mut sock, _) = slow_listener.accept().await.unwrap();
+        slow_hits_srv.fetch_add(1, Ordering::SeqCst);
+        let mut buf = [0u8; 4096];
+        let _ = sock.read(&mut buf).await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    });
+
+    let mut slow_throttle = fast_throttle();
+    slow_throttle.read_timeout = 0.05;
+    let mut timeout_client = ThrottledApiClient::new(
+        format!("http://{slow_addr}"),
+        native_headers(),
+        slow_throttle,
+        CancellationToken::new(),
+        None,
+    )
+    .unwrap()
+    .with_bearer_token("tok")
+    .unwrap();
+
+    let err_timeout = timeout_client
+        .post_multipart_text_once("/create-timeout", &[("dto", "{}".to_string())])
+        .await
+        .unwrap_err();
+    slow_task.await.unwrap();
+    assert!(matches!(err_timeout, NexaError::UncertainOutcome { .. }));
+    assert_eq!(slow_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(timeout_client.consecutive_failures(), 1);
+}
+
+#[tokio::test]
+async fn post_multipart_text_once_retries_on_429_and_idempotent_post_json_retries_on_502() {
+    let server = MockServer::start().await;
+
+    let seq_once = SeqResponder(Arc::new(Mutex::new(vec![
+        ResponseTemplate::new(429).insert_header("Retry-After", "0.01"),
+        ResponseTemplate::new(200).set_body_json(json!({"created": true})),
+    ])));
+    Mock::given(method("POST"))
+        .and(path("/create-429"))
+        .respond_with(seq_once)
+        .expect(2)
+        .mount(&server)
+        .await;
+
+    let seq_search = SeqResponder(Arc::new(Mutex::new(vec![
+        ResponseTemplate::new(502),
+        ResponseTemplate::new(200).set_body_json(json!({"items": []})),
+    ])));
+    Mock::given(method("POST"))
+        .and(path("/search-502"))
+        .respond_with(seq_search)
+        .expect(2)
+        .mount(&server)
+        .await;
+
+    let mut client = ThrottledApiClient::new(
+        server.uri(),
+        native_headers(),
+        fast_throttle(),
+        CancellationToken::new(),
+        None,
+    )
+    .unwrap()
+    .with_bearer_token("tok")
+    .unwrap();
+
+    let dyn_t: DynTransport<'_> = &mut client;
+    let create_ok = dyn_t
+        .post_multipart_text_once("/create-429", &[("dto", "{}".to_string())])
+        .await
+        .unwrap();
+    assert_eq!(create_ok, json!({"created": true}));
+
+    let search_ok = dyn_t.post_json("/search-502", &json!({})).await.unwrap();
+    assert_eq!(search_ok, json!({"items": []}));
+    assert_eq!(client.consecutive_failures(), 0);
+}

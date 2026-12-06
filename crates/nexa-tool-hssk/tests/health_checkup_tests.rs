@@ -37,8 +37,8 @@ use nexa_tool_hssk::health_checkup::HealthCheckupModule;
 use nexa_tool_hssk::health_checkup::api::{
     CREATE_PATH, CatalogCache, DELETE_4210_PATH, EXAM_OBJECT_PATH, HEALTHCHECK_DETAILS_PATH,
     ICD10_PATH, JOBS_PATH, PATIENT_DETAIL_PATH, PATIENT_INSURANCE_PATH, PROVINCES_NEW_PATH,
-    SEARCH_PATH, TYPE_EXAM_PATH, WARDS_NEW_PATH, fetch_patient_detail, fetch_patient_insurance,
-    normalize_vi,
+    SEARCH_PATH, TYPE_EXAM_PATH, WARDS_NEW_PATH, delete_checkup_record, fetch_patient_detail,
+    fetch_patient_insurance, normalize_vi, sync_create_checkup,
 };
 use nexa_tool_hssk::health_checkup::builder::{
     self, parse_blood_abo, parse_blood_rh, parse_gender_id, parse_grade, vn_date_to_utc_iso,
@@ -2161,4 +2161,111 @@ fn create_op_isolates_search_api_error_and_propagates_auth_expired() {
     };
     let err = block_on_ready(op_auth_err.prepare_row(&row, &mut t_auth_err)).unwrap_err();
     assert!(matches!(err, NexaError::AuthExpired(_)));
+}
+
+#[test]
+fn unverified_patient_match_does_not_trigger_allow_create_patient() {
+    let mut mapping = default_mapping();
+    mapping.search.allow_create_patient = true;
+    let row = minimal_valid_row("001");
+
+    let mut op = HealthCheckupModule
+        .make_batch_op_with_profile(BatchMode::Create, mapping, Some(test_profile()))
+        .unwrap();
+    let mut transport = MockTransport::with_json(vec![json!({
+        "data": {
+            "content": [{
+                "patientId": 9999,
+                "citizenIdentification": "999",
+                "fullname": "Conflicting Patient"
+            }]
+        }
+    })]);
+
+    let prep = block_on_ready(op.prepare_row(&row, &mut transport)).unwrap();
+    let early = prep
+        .early_outcome
+        .expect("conflicting singleton must fail early rather than creating a new patient");
+    assert_eq!(early.status, RowStatus::Failed);
+    assert_eq!(early.msgs[0].code, MessageCode::RowUnverifiedPatient);
+    assert!(
+        prep.artifacts
+            .iter()
+            .any(|(name, _)| name == "search_response_row_4.json")
+    );
+    assert_eq!(transport.calls.len(), 1);
+}
+
+#[test]
+fn ensure_json_object_success_rejects_error_envelopes_and_non_objects() {
+    // 1. sync_create_checkup rejects explicit error flags / bad codes as ApiError,
+    //    and non-objects as UncertainOutcome.
+    for err_payload in [
+        json!({ "success": false, "message": "denied" }),
+        json!({ "error": true, "message": "boom" }),
+        json!({ "code": 500, "message": "server fail" }),
+        json!({ "code": "400", "message": "bad request" }),
+    ] {
+        let mut t = MockTransport::with_json(vec![err_payload]);
+        let err = block_on_ready(sync_create_checkup(&mut t, &json!({}))).unwrap_err();
+        assert!(
+            matches!(err, NexaError::ApiError { .. }),
+            "expected ApiError, got {err:?}"
+        );
+    }
+
+    for non_obj in [Value::Null, json!("<html>login</html>"), json!([1, 2])] {
+        let mut t = MockTransport::with_json(vec![non_obj]);
+        let err = block_on_ready(sync_create_checkup(&mut t, &json!({}))).unwrap_err();
+        assert!(
+            matches!(err, NexaError::UncertainOutcome { .. }),
+            "expected UncertainOutcome, got {err:?}"
+        );
+    }
+
+    for ok_payload in [
+        json!({ "code": 0, "data": { "medicalRecordId": 11 } }),
+        json!({ "code": "200", "medicalRecordId": 22 }),
+        json!({ "status": "ok" }),
+        json!({}),
+    ] {
+        let mut t = MockTransport::with_json(vec![ok_payload]);
+        assert!(block_on_ready(sync_create_checkup(&mut t, &json!({}))).is_ok());
+    }
+
+    // 2. delete_checkup_record rejects error flags, bad codes, and non-objects as ApiError.
+    for bad_del in [
+        json!("<html>login</html>"),
+        Value::Null,
+        json!({ "success": false }),
+        json!({ "code": 500 }),
+    ] {
+        let mut t = MockTransport::with_json(vec![bad_del]);
+        let err = block_on_ready(delete_checkup_record(&mut t, &json!(123))).unwrap_err();
+        assert!(
+            matches!(err, NexaError::ApiError { .. }),
+            "expected ApiError on delete, got {err:?}"
+        );
+    }
+}
+
+#[test]
+fn create_op_live_mode_rejects_column_dc_when_account_profile_missing() {
+    let mapping = default_mapping();
+    let mut row = minimal_valid_row("079099000123");
+    row.raw.insert(
+        OFFICIAL_FACILITY_COLUMN_HEADER.to_string(),
+        CellValue::String("99999".to_string()),
+    );
+
+    let mut op = HealthCheckupModule
+        .make_batch_op_with_profile(BatchMode::Create, mapping, None)
+        .unwrap();
+    let mut transport = MockTransport::with_json(vec![]);
+    let prep = block_on_ready(op.prepare_row(&row, &mut transport)).unwrap();
+    let early = prep
+        .early_outcome
+        .expect("live prepare_row with profile=None and populated Column DC must fail early");
+    assert_eq!(early.status, RowStatus::Invalid);
+    assert!(transport.calls.is_empty());
 }

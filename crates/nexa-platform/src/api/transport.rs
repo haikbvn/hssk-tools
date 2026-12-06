@@ -30,5 +30,15 @@ pub trait ApiTransport: Send {
         ))
     }
 
+    /// Issue a non-idempotent `POST` with `multipart/form-data` UTF-8 text fields without retrying
+    /// once request bytes may have reached the server.
+    async fn post_multipart_text_once(
+        &mut self,
+        path: &str,
+        fields: &[(&str, String)],
+    ) -> Result<Value, NexaError> {
+        self.post_multipart_text(path, fields).await
+    }
+
     fn is_cancelled(&self) -> bool;
 }

@@ -15,13 +15,16 @@ use nexa_batch::runner::{BatchRunner, Callbacks, RunOptions, RunOutcome};
 use nexa_platform::api::transport::DynTransport;
 use nexa_platform::config::AppSettings;
 use nexa_platform::errors::NexaError;
+use nexa_platform::events::Msg;
 use nexa_platform::secrets::{OsKeyringStore, SecretStore, decode_exp};
 use nexa_platform::storage::{CachedCatalog, SqliteStore, StateStore, ledger_namespace};
+use nexa_tabular::excel::coerce::{coerce_row, extract_row_facility_code};
+use nexa_tabular::excel::reader;
 use nexa_tabular::excel::template::{TemplateMode, TemplateOptions, make_template_with_catalogs};
 use nexa_tabular::mapping::MappingConfig;
 
 use crate::api::HsskApiClient;
-use crate::auth::{ProfileData, load_profile};
+use crate::auth::{ProfileData, ProfileOutcome, load_profile};
 use crate::catalogs::{
     CATALOG_KEY_EXAM_OBJECTS, CATALOG_KEY_EXAM_TYPES, CATALOG_KEY_JOBS, CATALOG_KEY_PROVINCES_NEW,
     ExamTypeOption, builtin_exam_types, fetch_live_catalog_json, filter_exam_types_group3,
@@ -544,10 +547,24 @@ impl HsskBatchService {
             None => session_svc.load_valid_token()?,
         };
         let token_exp_unix = req.token_exp_unix.or_else(|| decode_exp(token.as_str()));
-        let profile = req
+        let profile = match req
             .profile
             .clone()
-            .or_else(|| session_svc.load_cached_profile());
+            .or_else(|| session_svc.load_cached_profile())
+        {
+            Some(p) => Some(p),
+            None => match session_svc.refresh_profile(token.as_str()).await {
+                Ok(ProfileOutcome::Loaded(p)) => Some(p),
+                Ok(ProfileOutcome::Unavailable { reason }) => {
+                    tracing::warn!(reason = %reason, "facility profile unavailable before batch run");
+                    None
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "failed to hydrate facility profile before batch run");
+                    None
+                }
+            },
+        };
 
         let mut client = HsskApiClient::new(
             token.as_str(),
@@ -603,6 +620,28 @@ impl HsskBatchService {
         )?;
 
         let profile = req.profile.or_else(|| load_profile(&self.settings));
+        if req.batch_mode == BatchMode::Create && !req.execution_mode.is_dry_run() {
+            let has_account_facility = profile
+                .as_ref()
+                .and_then(|p| p.healthfacilities_id.as_deref())
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty());
+            if !has_account_facility
+                && workbook_has_populated_facility_column(
+                    &req.input_path,
+                    &mapping,
+                    &*module,
+                    req.limit,
+                )?
+            {
+                return Err(NexaError::Config(
+                    "cannot verify Column DC (Mã Cơ sở KCB thực hiện khám*) in live mode \
+                     because the signed-in account's facility profile is unavailable; \
+                     retry profile hydration or sign in again"
+                        .to_string(),
+                ));
+            }
+        }
         let mut op = module.make_batch_op_with_profile(req.batch_mode, mapping.clone(), profile)?;
 
         if req.reset_ledger && op.uses_ledger() {
@@ -636,6 +675,23 @@ impl HsskBatchService {
         )
         .await
     }
+}
+
+fn workbook_has_populated_facility_column(
+    input_path: &Path,
+    mapping: &MappingConfig,
+    module: &dyn ClinicalModule,
+    limit: Option<usize>,
+) -> Result<bool, NexaError> {
+    let mut rows = reader::read_rows::<fn(Msg)>(input_path, mapping, None)?;
+    if let Some(lim) = limit {
+        rows.truncate(lim);
+    }
+    let schema = module.schema();
+    Ok(rows.iter().any(|raw| {
+        let coerced = coerce_row(raw, mapping, schema);
+        extract_row_facility_code(&coerced, Some("healthfacilitiesId")).is_some()
+    }))
 }
 
 struct LoadedCatalogCache {

@@ -153,7 +153,9 @@ pub enum TextKey {
     TipStartNeedFile,
     TipStartNeedBoth,
     TipStartNeedFacility,
+    TipStartNeedAccountFacility,
     InlineFacilityMissing,
+    InlineAccountFacilityMissing,
 
     // Progress, counters, results table & filters
     ColRow,
@@ -653,7 +655,9 @@ pub const ALL_TEXT_KEYS: &[TextKey] = &[
     TextKey::TipStartNeedFile,
     TextKey::TipStartNeedBoth,
     TextKey::TipStartNeedFacility,
+    TextKey::TipStartNeedAccountFacility,
     TextKey::InlineFacilityMissing,
+    TextKey::InlineAccountFacilityMissing,
     TextKey::ColRow,
     TextKey::ColIdentifier,
     TextKey::ColStatus,

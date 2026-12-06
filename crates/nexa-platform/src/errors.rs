@@ -128,11 +128,17 @@ pub enum NexaError {
     PatientNotFound { message: String, msg: Option<Msg> },
 
     #[error("{message}")]
+    UnverifiedPatientMatch { message: String, msg: Option<Msg> },
+
+    #[error("{message}")]
     MultiMatch {
         message: String,
         candidates: Vec<Value>,
         msg: Option<Msg>,
     },
+
+    #[error("{message}")]
+    UncertainOutcome { message: String, msg: Option<Msg> },
 
     #[error(transparent)]
     Auth(#[from] AuthError),
@@ -174,7 +180,9 @@ impl NexaError {
         match self {
             Self::ConfigStructured { msg, .. }
             | Self::PatientNotFound { msg, .. }
-            | Self::MultiMatch { msg, .. } => msg.as_ref(),
+            | Self::UnverifiedPatientMatch { msg, .. }
+            | Self::MultiMatch { msg, .. }
+            | Self::UncertainOutcome { msg, .. } => msg.as_ref(),
             Self::PayloadInvalid { msg, .. } => Some(msg),
             _ => None,
         }

@@ -7,7 +7,7 @@ use nexa_platform::api::adapters::DriftTracker;
 use nexa_platform::api::transport::DynTransport;
 use nexa_platform::errors::NexaError;
 use nexa_platform::events::{LogEvent, MessageCode, Msg, RowStatus};
-use nexa_tabular::excel::coerce::check_row_facility_mismatch;
+use nexa_tabular::excel::coerce::{check_row_facility_mismatch, extract_row_facility_code};
 use nexa_tabular::excel::reader::{CellValue, RawRow, make_dedup_key};
 use nexa_tabular::mapping::MappingConfig;
 
@@ -64,10 +64,28 @@ fn is_abort_error(err: &NexaError) -> bool {
     )
 }
 
+fn save_row_search_artifact(
+    row_index: usize,
+    last_raw: Option<Value>,
+    artifacts: &mut Vec<(String, Value)>,
+    logs: &mut Vec<LogEvent>,
+) {
+    if let Some(raw_val) = last_raw {
+        let name = format!("search_response_row_{row_index}.json");
+        artifacts.push((name.clone(), raw_val));
+        logs.push(
+            LogEvent::new(Some(MessageCode::LogSearchSavedRow))
+                .with("row", row_index as u64)
+                .with("filename", name),
+        );
+    }
+}
+
 /// [`BatchOperation`] for creating periodic health-checkup records (`health-checkup`).
 pub struct HealthCheckupCreateOp {
     mapping: MappingConfig,
     profile: Option<ProfileData>,
+    dry_run: bool,
     catalogs: CatalogCache,
     drift_tracker: DriftTracker,
     logged_first_search: bool,
@@ -78,6 +96,7 @@ impl HealthCheckupCreateOp {
         Self {
             mapping,
             profile,
+            dry_run: false,
             catalogs: CatalogCache::new(),
             drift_tracker: DriftTracker::new(),
             logged_first_search: false,
@@ -101,6 +120,10 @@ impl BatchOperation for HealthCheckupCreateOp {
 
     fn uses_ledger(&self) -> bool {
         true
+    }
+
+    fn set_execution_mode(&mut self, dry_run: bool) {
+        self.dry_run = dry_run;
     }
 
     fn dedup_key(&self, row: &RawRow) -> String {
@@ -132,13 +155,31 @@ impl BatchOperation for HealthCheckupCreateOp {
             ));
         };
 
-        if let Some(mismatch_msg) = check_row_facility_mismatch(
-            row,
-            self.profile
-                .as_ref()
-                .and_then(|p| p.healthfacilities_id.as_deref()),
-            Some("healthfacilitiesId"),
-        ) {
+        let account_fid = self
+            .profile
+            .as_ref()
+            .and_then(|p| p.healthfacilities_id.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        if !self.dry_run
+            && account_fid.is_none()
+            && extract_row_facility_code(row, Some("healthfacilitiesId")).is_some()
+        {
+            return Ok(PreparedRow::early(
+                row.row_index,
+                identifier,
+                dedup_key,
+                RowStatus::Invalid,
+                vec![Msg::new(MessageCode::Passthrough).with_detail(
+                    "cannot verify Column DC without signed-in account facility profile",
+                )],
+            ));
+        }
+
+        if let Some(mismatch_msg) =
+            check_row_facility_mismatch(row, account_fid, Some("healthfacilitiesId"))
+        {
             return Ok(PreparedRow::early(
                 row.row_index,
                 identifier,
@@ -228,15 +269,7 @@ impl BatchOperation for HealthCheckupCreateOp {
                 if self.mapping.search.allow_create_patient {
                     (None, None, Vec::new())
                 } else {
-                    if let Some(raw_val) = last_raw {
-                        let name = format!("search_response_row_{}.json", row.row_index);
-                        artifacts.push((name.clone(), raw_val));
-                        logs.push(
-                            LogEvent::new(Some(MessageCode::LogSearchSavedRow))
-                                .with("row", row.row_index as u64)
-                                .with("filename", name),
-                        );
-                    }
+                    save_row_search_artifact(row.row_index, last_raw, &mut artifacts, &mut logs);
                     let m = msg
                         .unwrap_or_else(|| Msg::new(MessageCode::Passthrough).with_detail(message));
                     return Ok(PreparedRow::early(
@@ -250,16 +283,22 @@ impl BatchOperation for HealthCheckupCreateOp {
                     .with_artifacts(artifacts));
                 }
             }
+            Err(NexaError::UnverifiedPatientMatch { message, msg }) => {
+                save_row_search_artifact(row.row_index, last_raw, &mut artifacts, &mut logs);
+                let m =
+                    msg.unwrap_or_else(|| Msg::new(MessageCode::Passthrough).with_detail(message));
+                return Ok(PreparedRow::early(
+                    row.row_index,
+                    identifier,
+                    dedup_key,
+                    RowStatus::Failed,
+                    vec![m],
+                )
+                .with_logs(logs)
+                .with_artifacts(artifacts));
+            }
             Err(NexaError::MultiMatch { message, msg, .. }) => {
-                if let Some(raw_val) = last_raw {
-                    let name = format!("search_response_row_{}.json", row.row_index);
-                    artifacts.push((name.clone(), raw_val));
-                    logs.push(
-                        LogEvent::new(Some(MessageCode::LogSearchSavedRow))
-                            .with("row", row.row_index as u64)
-                            .with("filename", name),
-                    );
-                }
+                save_row_search_artifact(row.row_index, last_raw, &mut artifacts, &mut logs);
                 let m =
                     msg.unwrap_or_else(|| Msg::new(MessageCode::Passthrough).with_detail(message));
                 return Ok(PreparedRow::early(

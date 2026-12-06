@@ -26,6 +26,7 @@ const ECHOED_ID_FIELDS: &[&str] = &[
     "identification",
     "citizenIdentification",
     "healthInsuranceNumber",
+    "homePhoneNumber",
     "personalPhoneNumber",
     "householdCode",
 ];
@@ -99,9 +100,11 @@ fn opt_string_field(record: &Map<String, Value>, key: &str) -> Option<String> {
     }
 }
 
-/// Resolve the single patient record for `query`, or return `PatientNotFound` / `MultiMatch`.
+/// Resolve the single patient record for `query`, or return `PatientNotFound` /
+/// `UnverifiedPatientMatch` / `MultiMatch`.
 ///
-/// Refuses ambiguous multi-matches unless `search_spec.multi_match == MultiMatchPolicy::First`.
+/// Refuses unverified candidates whose echoed identifiers do not match `query`, and refuses
+/// ambiguous multi-matches unless `search_spec.multi_match == MultiMatchPolicy::First`.
 pub async fn resolve_patient(
     transport: DynTransport<'_>,
     query: &str,
@@ -123,7 +126,13 @@ pub async fn resolve_patient(
         .filter(|c| echoed_exact(c, query))
         .cloned()
         .collect();
-    let mut pool = if exact.is_empty() { candidates } else { exact };
+    if exact.is_empty() {
+        return Err(NexaError::UnverifiedPatientMatch {
+            message: format!("search candidate(s) for {repr_q} did not match echoed identifiers"),
+            msg: Some(Msg::new(MessageCode::RowUnverifiedPatient).with("query", repr_q)),
+        });
+    }
+    let mut pool = exact;
 
     let chosen = if pool.len() > 1 {
         match search_spec.multi_match {

@@ -158,6 +158,16 @@ impl HsskApiClient {
         self.inner.post_multipart_text(path, fields).await
     }
 
+    /// Issue a non-idempotent sequential `POST` request with `multipart/form-data` UTF-8 text
+    /// fields (no retry after bytes may have reached the server).
+    pub async fn post_multipart_text_once(
+        &mut self,
+        path: &str,
+        fields: &[(&str, String)],
+    ) -> Result<Value, NexaError> {
+        self.inner.post_multipart_text_once(path, fields).await
+    }
+
     /// Issue a sequential `PUT` request.
     pub async fn put(&mut self, path: &str, body: Option<&Value>) -> Result<Value, NexaError> {
         self.inner.put(path, body).await
@@ -197,6 +207,14 @@ impl ApiTransport for HsskApiClient {
         fields: &[(&str, String)],
     ) -> Result<Value, NexaError> {
         ApiTransport::post_multipart_text(&mut self.inner, path, fields).await
+    }
+
+    async fn post_multipart_text_once(
+        &mut self,
+        path: &str,
+        fields: &[(&str, String)],
+    ) -> Result<Value, NexaError> {
+        ApiTransport::post_multipart_text_once(&mut self.inner, path, fields).await
     }
 
     fn is_cancelled(&self) -> bool {

@@ -656,7 +656,7 @@ async fn batch_service_cancellation_during_backoff_writes_partial_report_and_rel
     mount_checkup_support_mocks(&server).await;
     Mock::given(method("POST"))
         .and(path(CREATE_PATH))
-        .respond_with(ResponseTemplate::new(503).insert_header("Retry-After", "30"))
+        .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "30"))
         .expect(1)
         .mount(&server)
         .await;
@@ -1164,5 +1164,363 @@ async fn health_checkup_mismatched_facility_fails_without_network_or_ledger_writ
         received.is_empty(),
         "expected 0 HTTP calls on facility mismatch, got {}",
         received.len()
+    );
+}
+
+#[tokio::test]
+async fn create_http_200_html_stays_pending_verify() {
+    let server = MockServer::start().await;
+    let dir = tempdir().unwrap();
+    let (settings, config) = make_settings_and_config(&server.uri(), dir.path());
+    let ns = test_ledger_ns();
+
+    save_profile(
+        &settings,
+        &ProfileData {
+            display_name: "Trạm Y tế".into(),
+            username: "yt_27084_u".into(),
+            healthfacilities_id: Some("27084".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let xlsx = dir.path().join("html_200.xlsx");
+    write_create_xlsx(&xlsx, &[("079099000123", "17/06/2026")]);
+
+    Mock::given(method("POST"))
+        .and(path(SEARCH_PATH))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {"content": [{"patientId": 372954970, "identification": "079099000123"}]}
+        })))
+        .mount(&server)
+        .await;
+    mount_checkup_support_mocks(&server).await;
+    Mock::given(method("POST"))
+        .and(path(CREATE_PATH))
+        .respond_with(ResponseTemplate::new(200).set_body_string("<html>login</html>"))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let store = Arc::new(SqliteStore::open_in_memory().unwrap());
+    let svc = make_batch_service(settings, config, store.clone());
+    let out = svc
+        .run_batch(
+            base_req(
+                BatchMode::Create,
+                &xlsx,
+                ExecutionMode::Live(LiveConfirmation::from_cli_commit_confirmed()),
+            ),
+            Callbacks::default(),
+        )
+        .await
+        .unwrap();
+
+    assert!(!out.summary.aborted);
+    assert_eq!(out.summary.created(), 0);
+    assert_eq!(out.summary.count(RowStatus::PendingVerify), 1);
+    assert_eq!(out.results[0].status, RowStatus::PendingVerify);
+    assert_eq!(
+        store.get_state(&ns, "079099000123|17/06/2026").unwrap(),
+        Some(LedgerState::Pending)
+    );
+}
+
+#[tokio::test]
+async fn create_valid_json_without_record_id_still_marks_done() {
+    let server = MockServer::start().await;
+    let dir = tempdir().unwrap();
+    let (settings, config) = make_settings_and_config(&server.uri(), dir.path());
+    let ns = test_ledger_ns();
+
+    save_profile(
+        &settings,
+        &ProfileData {
+            display_name: "Trạm Y tế".into(),
+            username: "yt_27084_u".into(),
+            healthfacilities_id: Some("27084".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let xlsx = dir.path().join("ok_no_rid.xlsx");
+    write_create_xlsx(&xlsx, &[("079099000123", "17/06/2026")]);
+
+    Mock::given(method("POST"))
+        .and(path(SEARCH_PATH))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {"content": [{"patientId": 372954970, "identification": "079099000123"}]}
+        })))
+        .mount(&server)
+        .await;
+    mount_checkup_support_mocks(&server).await;
+    Mock::given(method("POST"))
+        .and(path(CREATE_PATH))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"status": "ok"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let logs: Arc<Mutex<Vec<LogEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let logs_cb = logs.clone();
+    let store = Arc::new(SqliteStore::open_in_memory().unwrap());
+    let svc = make_batch_service(settings, config, store.clone());
+    let out = svc
+        .run_batch(
+            base_req(
+                BatchMode::Create,
+                &xlsx,
+                ExecutionMode::Live(LiveConfirmation::from_cli_commit_confirmed()),
+            ),
+            Callbacks {
+                on_log: Arc::new(move |ev| logs_cb.lock().unwrap().push(ev)),
+                ..Callbacks::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(out.summary.created(), 1);
+    assert!(out.results[0].record_id.is_none());
+    assert!(
+        logs.lock()
+            .unwrap()
+            .iter()
+            .any(|e| e.code == Some(MessageCode::LogNoRecordId))
+    );
+    assert_eq!(
+        store.get_state(&ns, "079099000123|17/06/2026").unwrap(),
+        Some(LedgerState::Done)
+    );
+}
+
+#[tokio::test]
+async fn delete_http_200_html_fails_not_deleted() {
+    let server = MockServer::start().await;
+    let dir = tempdir().unwrap();
+    let (settings, config) = make_settings_and_config(&server.uri(), dir.path());
+
+    let xlsx = dir.path().join("del_html.xlsx");
+    write_delete_xlsx(&xlsx, &[("079099000123", Some(388261169))]);
+
+    Mock::given(method("POST"))
+        .and(path(DELETE_4210_PATH))
+        .respond_with(ResponseTemplate::new(200).set_body_string("<html>login</html>"))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let store = Arc::new(SqliteStore::open_in_memory().unwrap());
+    let svc = make_batch_service(settings, config, store);
+    let out = svc
+        .run_batch(
+            base_req(
+                BatchMode::Delete,
+                &xlsx,
+                ExecutionMode::Live(LiveConfirmation::from_cli_commit_confirmed()),
+            ),
+            Callbacks::default(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(out.summary.deleted(), 0);
+    assert_eq!(out.summary.count(RowStatus::Failed), 1);
+    assert_eq!(out.results[0].status, RowStatus::Failed);
+}
+
+#[tokio::test]
+async fn create_http_503_does_not_retry_through_hssk_api_client_and_stays_pending_verify() {
+    let server = MockServer::start().await;
+    let dir = tempdir().unwrap();
+    let (settings, mut config) = make_settings_and_config(&server.uri(), dir.path());
+    config.http.max_retries = 2;
+    let ns = test_ledger_ns();
+
+    save_profile(
+        &settings,
+        &ProfileData {
+            display_name: "Trạm Y tế".into(),
+            username: "yt_27084_u".into(),
+            healthfacilities_id: Some("27084".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let xlsx = dir.path().join("create_503.xlsx");
+    write_create_xlsx(&xlsx, &[("079099000123", "17/06/2026")]);
+
+    Mock::given(method("POST"))
+        .and(path(SEARCH_PATH))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {"content": [{"patientId": 372954970, "identification": "079099000123"}]}
+        })))
+        .mount(&server)
+        .await;
+    mount_checkup_support_mocks(&server).await;
+    Mock::given(method("POST"))
+        .and(path(CREATE_PATH))
+        .respond_with(ResponseTemplate::new(503))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let store = Arc::new(SqliteStore::open_in_memory().unwrap());
+    let svc = make_batch_service(settings, config, store.clone());
+    let out = svc
+        .run_batch(
+            base_req(
+                BatchMode::Create,
+                &xlsx,
+                ExecutionMode::Live(LiveConfirmation::from_cli_commit_confirmed()),
+            ),
+            Callbacks::default(),
+        )
+        .await
+        .unwrap();
+
+    assert!(!out.summary.aborted);
+    assert_eq!(out.summary.created(), 0);
+    assert_eq!(out.summary.count(RowStatus::PendingVerify), 1);
+    assert_eq!(
+        store.get_state(&ns, "079099000123|17/06/2026").unwrap(),
+        Some(LedgerState::Pending)
+    );
+    let create_hits = server
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.url.path() == CREATE_PATH)
+        .count();
+    assert_eq!(create_hits, 1);
+}
+
+#[tokio::test]
+async fn cli_batch_hydrates_missing_profile_and_enforces_column_dc() {
+    let server = MockServer::start().await;
+    let dir = tempdir().unwrap();
+    let (settings, config) = make_settings_and_config(&server.uri(), dir.path());
+
+    // Build a Create workbook with Column DC populated as "99999".
+    let module = HealthCheckupModule;
+    let mapping = HsskMappingService::new(settings.clone())
+        .with_workspace_config_dir(None)
+        .load_for_mode(&module, BatchMode::Create, None)
+        .unwrap();
+    let mut headers: Vec<String> = mapping.columns.keys().cloned().collect();
+    headers.push(OFFICIAL_FACILITY_COLUMN_HEADER.to_string());
+
+    let xlsx = dir.path().join("column_dc_mismatch.xlsx");
+    let mut wb = rust_xlsxwriter::Workbook::new();
+    let ws = wb.add_worksheet();
+    ws.set_name("Dữ liệu").unwrap();
+    for (col_idx, hdr) in headers.iter().enumerate() {
+        ws.write_string(0, col_idx as u16, hdr).unwrap();
+    }
+    for (col_idx, hdr) in headers.iter().enumerate() {
+        let val = match hdr.as_str() {
+            "Họ và tên*" => Some("Nguyễn Văn An"),
+            "Ngày tháng năm sinh*" => Some("01/01/1990"),
+            "Giới tính*" => Some("Nam"),
+            "Số CCCD/Mã định danh công dân*" => Some("079099000123"),
+            "Tỉnh/Thành phố nơi ở hiện tại*" => Some("Thành phố Hà Nội"),
+            "Xã/Phường nơi ở hiện tại*" => Some("Phường Ba Đình"),
+            "Đối tượng Khám sức khỏe*" => {
+                Some("KSK: Khám sức khỏe để phân loại sức khỏe để đi học, đi làm việc")
+            }
+            "Cân nặng (kg)*" => Some("65"),
+            "Chiều cao (cm)*" => Some("170"),
+            "Phân loại thể lực*" => Some("1"),
+            "Ngày khám*" => Some("17/06/2026"),
+            "Phân loại sức khỏe*" => Some("1"),
+            "Mã bệnh theo ICD-10* (Ghi theo mã ICD-10)" => Some("Z00.0"),
+            "Ngày kết luận*" => Some("17/06/2026"),
+            "Bác sĩ kết luận*" => Some("BS. Nguyễn Thị Hoa"),
+            h if h == OFFICIAL_FACILITY_COLUMN_HEADER => Some("99999"),
+            _ => None,
+        };
+        if let Some(text) = val {
+            ws.write_string(1, col_idx as u16, text).unwrap();
+        }
+    }
+    wb.save(&xlsx).unwrap();
+
+    // 1. Even with profile.json absent and sys-users failing (500), live mode MUST refuse
+    //    to bypass populated Column DC rather than silently letting row pass.
+    Mock::given(method("GET"))
+        .and(path("/api/v1/resource/sys-users/"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let store = Arc::new(SqliteStore::open_in_memory().unwrap());
+    let svc = make_batch_service(settings.clone(), config, store);
+    let err = svc
+        .run_batch(
+            base_req(
+                BatchMode::Create,
+                &xlsx,
+                ExecutionMode::Live(LiveConfirmation::from_cli_commit_confirmed()),
+            ),
+            Callbacks::default(),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, nexa_platform::errors::NexaError::Config(ref msg) if msg.contains("Column DC")),
+        "expected NexaError::Config mentioning Column DC, got {err:?}"
+    );
+
+    // 2. When sys-users/?isLogin=true succeeds, missing profile.json is hydrated on demand
+    //    and Column DC mismatch ("99999" != "27084") blocks the row before any patient search/create.
+    server.reset().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/resource/sys-users/"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {
+                "fullname": "Trạm Y tế 27084",
+                "username": "yt_27084_u",
+                "healthfacilitiesId": "27084"
+            }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let out = svc
+        .run_batch(
+            base_req(
+                BatchMode::Create,
+                &xlsx,
+                ExecutionMode::Live(LiveConfirmation::from_cli_commit_confirmed()),
+            ),
+            Callbacks::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(out.summary.count(RowStatus::Invalid), 1);
+    assert_eq!(
+        out.results[0].msgs[0].code,
+        MessageCode::RowFacilityMismatch
+    );
+    assert_eq!(out.results[0].msgs[0].str_param("excel"), "99999");
+    assert_eq!(out.results[0].msgs[0].str_param("account"), "27084");
+    assert!(
+        settings
+            .provider_secrets_dir("hssk")
+            .unwrap()
+            .join("profile.json")
+            .is_file(),
+        "hydrated profile.json should be persisted for subsequent runs"
     );
 }

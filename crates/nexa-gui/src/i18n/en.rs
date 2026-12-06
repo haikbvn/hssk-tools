@@ -197,8 +197,14 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::TipStartNeedFacility => {
             "Missing Health Facility ID (CSYT). Click 'Retry profile' or set healthfacilitiesId in mapping.yaml."
         }
+        TextKey::TipStartNeedAccountFacility => {
+            "Signed-in account Health Facility ID (CSYT) is required before live submission to verify Column DC. Click 'Retry profile'."
+        }
         TextKey::InlineFacilityMissing => {
             "Health Facility ID (CSYT) is missing from both your signed-in profile and mapping.yaml. Click 'Retry profile' in the account menu or set healthfacilitiesId in mapping.yaml."
+        }
+        TextKey::InlineAccountFacilityMissing => {
+            "Signed-in account Health Facility ID (CSYT) is required before live submission to verify Column DC. Click 'Retry profile' in the account menu."
         }
 
         // Progress, counters, results table & filters

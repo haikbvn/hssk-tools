@@ -261,6 +261,7 @@ enum MockBehavior {
     FailPrepareForId { id: String },
     PatientNotFoundForId { id: String },
     FailSendForId { id: String },
+    UncertainSendForId { id: String },
     CancelSendForId { id: String },
 }
 
@@ -378,6 +379,12 @@ impl BatchOperation for MockBatchOp {
                     message: "simulated interrupted send".to_string(),
                     status: Some(502),
                     body: None,
+                });
+            }
+            MockBehavior::UncertainSendForId { id } if id == ident => {
+                return Err(NexaError::UncertainOutcome {
+                    message: "HTTP 502".to_string(),
+                    msg: Some(Msg::new(MessageCode::RowUncertainOutcome).with_detail("HTTP 502")),
                 });
             }
             MockBehavior::CancelSendForId { id } if id == ident => {
@@ -1562,4 +1569,68 @@ fn xlsx_report_sink_handles_zero_rows_with_valid_summary_sheet() {
     summary_map.header_row = 2;
     let summary_rows = reader::read_rows::<fn(_)>(&xlsx_path, &summary_map, None).unwrap();
     assert!(!summary_rows.is_empty());
+}
+
+#[tokio::test]
+async fn send_uncertain_outcome_emits_pending_verify_and_keeps_ledger_pending() {
+    let dir = tempdir().unwrap();
+    let settings = AppSettings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+    let input_path = dir.path().join("uncertain.xlsx");
+    write_test_xlsx(
+        &input_path,
+        &[
+            ("ID-UNCERTAIN", "01/06/2026", None),
+            ("ID-OK", "01/06/2026", None),
+        ],
+    );
+
+    let store = SqliteStore::open_in_memory().unwrap();
+    let mut op = MockBatchOp::new(BatchMode::Create, true);
+    op.behavior = MockBehavior::UncertainSendForId {
+        id: "ID-UNCERTAIN".to_string(),
+    };
+    let mut transport = MockTransport::default();
+    let opts = RunOptions {
+        input_path,
+        mapping: mock_mapping(),
+        mode: ExecutionMode::Live(LiveConfirmation::from_cli_commit_confirmed()),
+        limit: None,
+        settings,
+        throttle: HttpThrottleConfig::default(),
+        retry_pending: false,
+        cancel: CancellationToken::new(),
+        token_exp_unix: None,
+    };
+
+    let out = BatchRunner::run(
+        &mut op,
+        &MockSchema,
+        &mut transport,
+        &store,
+        &opts,
+        &Callbacks::default(),
+    )
+    .await
+    .unwrap();
+
+    assert!(!out.summary.aborted);
+    assert_eq!(out.summary.count(RowStatus::PendingVerify), 1);
+    assert_eq!(out.summary.created(), 1);
+    assert!(out.has_failed_rows_xlsx);
+    assert_eq!(out.results[0].status, RowStatus::PendingVerify);
+    assert_eq!(
+        out.results[0].msgs[0].code,
+        MessageCode::RowUncertainOutcome
+    );
+    assert_eq!(out.results[1].status, RowStatus::Created);
+
+    let ns = ledger_namespace("mock-tool", "mock-clinical");
+    assert_eq!(
+        store.get_state(&ns, "ID-UNCERTAIN|01/06/2026").unwrap(),
+        Some(LedgerState::Pending)
+    );
+    assert_eq!(
+        store.get_state(&ns, "ID-OK|01/06/2026").unwrap(),
+        Some(LedgerState::Done)
+    );
 }

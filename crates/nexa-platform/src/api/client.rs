@@ -19,7 +19,7 @@ use zeroize::Zeroizing;
 
 use crate::api::transport::ApiTransport;
 use crate::errors::NexaError;
-use crate::events::{LogEvent, MessageCode};
+use crate::events::{LogEvent, MessageCode, Msg};
 use crate::http::{HttpThrottleConfig, build_http_client, parse_retry_after};
 
 /// Callback invoked for client log events (such as retry backoff notifications).
@@ -27,6 +27,19 @@ pub type LogCallback = Arc<dyn Fn(LogEvent) + Send + Sync>;
 
 fn is_retryable_status(status: u16) -> bool {
     matches!(status, 429 | 500 | 502 | 503 | 504)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RetryPolicy {
+    Idempotent,
+    NonIdempotentWrite,
+}
+
+fn uncertain_outcome(detail: String) -> NexaError {
+    NexaError::UncertainOutcome {
+        message: detail.clone(),
+        msg: Some(Msg::new(MessageCode::RowUncertainOutcome).with_detail(detail)),
+    }
 }
 
 enum RequestBody<'a> {
@@ -189,8 +202,14 @@ impl ThrottledApiClient {
         path: &str,
         query: Option<&[(&str, String)]>,
     ) -> Result<Value, NexaError> {
-        self.request(Method::GET, path, query, RequestBody::Empty)
-            .await
+        self.request(
+            Method::GET,
+            path,
+            query,
+            RequestBody::Empty,
+            RetryPolicy::Idempotent,
+        )
+        .await
     }
 
     /// Issue a sequential `POST` request. When `body` is `None`, no request body is sent
@@ -200,7 +219,8 @@ impl ThrottledApiClient {
             Some(v) => RequestBody::Json(v),
             None => RequestBody::Empty,
         };
-        self.request(Method::POST, path, None, req_body).await
+        self.request(Method::POST, path, None, req_body, RetryPolicy::Idempotent)
+            .await
     }
 
     /// Issue a sequential `POST` request with `multipart/form-data` UTF-8 text fields.
@@ -209,8 +229,34 @@ impl ThrottledApiClient {
         path: &str,
         fields: &[(&str, String)],
     ) -> Result<Value, NexaError> {
-        self.request(Method::POST, path, None, RequestBody::MultipartText(fields))
-            .await
+        self.request(
+            Method::POST,
+            path,
+            None,
+            RequestBody::MultipartText(fields),
+            RetryPolicy::Idempotent,
+        )
+        .await
+    }
+
+    /// Issue a non-idempotent sequential `POST` with `multipart/form-data` UTF-8 text fields.
+    ///
+    /// Retries only on `429` or pre-send `is_connect()` failures; any post-connect transport
+    /// failure, `5xx`, or response-body read error returns [`NexaError::UncertainOutcome`]
+    /// immediately without retrying.
+    pub async fn post_multipart_text_once(
+        &mut self,
+        path: &str,
+        fields: &[(&str, String)],
+    ) -> Result<Value, NexaError> {
+        self.request(
+            Method::POST,
+            path,
+            None,
+            RequestBody::MultipartText(fields),
+            RetryPolicy::NonIdempotentWrite,
+        )
+        .await
     }
 
     /// Issue a sequential `PUT` request.
@@ -219,13 +265,20 @@ impl ThrottledApiClient {
             Some(v) => RequestBody::Json(v),
             None => RequestBody::Empty,
         };
-        self.request(Method::PUT, path, None, req_body).await
+        self.request(Method::PUT, path, None, req_body, RetryPolicy::Idempotent)
+            .await
     }
 
     /// Issue a sequential `DELETE` request.
     pub async fn delete(&mut self, path: &str) -> Result<Value, NexaError> {
-        self.request(Method::DELETE, path, None, RequestBody::Empty)
-            .await
+        self.request(
+            Method::DELETE,
+            path,
+            None,
+            RequestBody::Empty,
+            RetryPolicy::Idempotent,
+        )
+        .await
     }
 
     async fn wait_interruptible(&self, delay_secs: f64) -> Result<(), NexaError> {
@@ -288,6 +341,7 @@ impl ThrottledApiClient {
         path: &str,
         query: Option<&[(&str, String)]>,
         body: RequestBody<'_>,
+        policy: RetryPolicy,
     ) -> Result<Value, NexaError> {
         if self.consecutive_failures >= self.throttle.circuit_breaker_threshold {
             return Err(NexaError::RateLimited(format!(
@@ -352,6 +406,10 @@ impl ThrottledApiClient {
                 Ok(r) => r,
                 Err(err) => {
                     last_detail = format!("transport error: {err}");
+                    if policy == RetryPolicy::NonIdempotentWrite && !err.is_connect() {
+                        self.consecutive_failures += 1;
+                        return Err(uncertain_outcome(last_detail));
+                    }
                     if attempt < self.throttle.max_retries {
                         self.backoff(attempt, None).await?;
                         continue;
@@ -372,7 +430,16 @@ impl ThrottledApiClient {
                 ));
             }
 
-            if is_retryable_status(status_u16) {
+            if policy == RetryPolicy::NonIdempotentWrite && (500..=599).contains(&status_u16) {
+                self.consecutive_failures += 1;
+                return Err(uncertain_outcome(format!("HTTP {status_u16}")));
+            }
+
+            let should_retry_status = match policy {
+                RetryPolicy::Idempotent => is_retryable_status(status_u16),
+                RetryPolicy::NonIdempotentWrite => status_u16 == 429,
+            };
+            if should_retry_status {
                 last_detail = format!("HTTP {status_u16}");
                 if attempt < self.throttle.max_retries {
                     self.backoff(attempt, retry_after).await?;
@@ -389,6 +456,10 @@ impl ThrottledApiClient {
                 Ok(t) => t,
                 Err(err) => {
                     last_detail = format!("transport error: {err}");
+                    if policy == RetryPolicy::NonIdempotentWrite {
+                        self.consecutive_failures += 1;
+                        return Err(uncertain_outcome(last_detail));
+                    }
                     if attempt < self.throttle.max_retries {
                         self.backoff(attempt, None).await?;
                         continue;
@@ -453,6 +524,14 @@ impl ApiTransport for ThrottledApiClient {
         fields: &[(&str, String)],
     ) -> Result<Value, NexaError> {
         self.post_multipart_text(path, fields).await
+    }
+
+    async fn post_multipart_text_once(
+        &mut self,
+        path: &str,
+        fields: &[(&str, String)],
+    ) -> Result<Value, NexaError> {
+        self.post_multipart_text_once(path, fields).await
     }
 
     fn is_cancelled(&self) -> bool {

@@ -187,8 +187,14 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         TextKey::TipStartNeedFacility => {
             "Chưa có Mã cơ sở y tế (CSYT). Hãy bấm 'Thử tải hồ sơ' hoặc đặt healthfacilitiesId trong mapping.yaml."
         }
+        TextKey::TipStartNeedAccountFacility => {
+            "Chưa có Mã cơ sở y tế (CSYT) từ tài khoản đăng nhập để đối chiếu Cột DC khi gửi thật. Hãy bấm 'Thử tải hồ sơ'."
+        }
         TextKey::InlineFacilityMissing => {
             "Chưa xác định được Mã cơ sở y tế (CSYT) từ hồ sơ đăng nhập hoặc mapping.yaml. Hãy bấm 'Thử tải hồ sơ' trong trình đơn tài khoản hoặc mở file mapping để bổ sung healthfacilitiesId."
+        }
+        TextKey::InlineAccountFacilityMissing => {
+            "Cần Mã cơ sở y tế (CSYT) của tài khoản đang đăng nhập trước khi gửi thật để đối chiếu Cột DC. Hãy bấm 'Thử tải hồ sơ' trong trình đơn tài khoản."
         }
 
         // Progress, counters, results table & filters

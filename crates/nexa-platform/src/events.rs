@@ -48,8 +48,10 @@ pub enum MessageCode {
     RowFetchDetailFailed,
     RowSearchFailed,
     RowNoPatient,
+    RowUnverifiedPatient,
     RowMultiMatch,
     RowMatchNoPatientId,
+    RowUncertainOutcome,
     RowPayloadInvalid,
     RowFacilityMismatch,
     // -- per-cell coercion errors/warnings (RowResult.errors / .warnings) --
@@ -254,6 +256,10 @@ pub fn render_en_parts(
         MessageCode::RowNoPatient => {
             format!("no patient found for {}", param_scalar(params.get("query")))
         }
+        MessageCode::RowUnverifiedPatient => format!(
+            "search candidate(s) for {} did not match echoed identifiers",
+            param_scalar(params.get("query"))
+        ),
         MessageCode::RowMultiMatch => {
             let base = format!(
                 "{} patients match {}",
@@ -270,6 +276,16 @@ pub fn render_en_parts(
             "match for {} has no patientId field",
             param_scalar(params.get("query"))
         ),
+        MessageCode::RowUncertainOutcome => {
+            if d.is_empty() {
+                "send outcome uncertain — verify on the website whether the record exists before re-sending"
+                    .to_string()
+            } else {
+                format!(
+                    "send outcome uncertain ({d}) — verify on the website whether the record exists before re-sending"
+                )
+            }
+        }
         MessageCode::RowPayloadInvalid => format!("payload failed validation: {d}"),
         MessageCode::RowFacilityMismatch => format!(
             "facility code in Excel ('{}') does not match signed-in account ('{}')",

@@ -254,3 +254,70 @@ fn resolve_patient_handles_not_found_and_drift_and_missing_patient_id() {
         Some(MessageCode::RowMatchNoPatientId)
     );
 }
+
+#[test]
+fn resolve_patient_rejects_unverified_singleton_with_conflicting_identifier() {
+    let mut transport = MockTransport::with_json(vec![json!({
+        "data": {
+            "content": [{
+                "patientId": 9999,
+                "citizenIdentification": "999",
+                "fullname": "Conflicting Patient"
+            }]
+        }
+    })]);
+    let err = block_on_ready(resolve_patient(
+        &mut transport,
+        "001",
+        &SearchSpec::default(),
+        None,
+        None,
+    ))
+    .unwrap_err();
+    match err {
+        NexaError::UnverifiedPatientMatch { msg, .. } => {
+            assert_eq!(
+                msg.as_ref().map(|m| m.code),
+                Some(MessageCode::RowUnverifiedPatient)
+            );
+        }
+        other => panic!("expected UnverifiedPatientMatch, got {other:?}"),
+    }
+}
+
+#[test]
+fn resolve_patient_matches_exact_home_phone_number() {
+    let mut transport = MockTransport::with_json(vec![json!({
+        "data": {
+            "content": [{
+                "patientId": 4242,
+                "homePhoneNumber": "0241234567",
+                "fullname": "Home Phone Match"
+            }]
+        }
+    })]);
+    let resolved = block_on_ready(resolve_patient(
+        &mut transport,
+        "0241234567",
+        &SearchSpec::default(),
+        None,
+        None,
+    ))
+    .unwrap();
+    assert_eq!(resolved.patient_id, json!(4242));
+    assert_eq!(resolved.fullname.as_deref(), Some("Home Phone Match"));
+}
+
+#[test]
+fn resolve_patient_returns_patient_not_found_on_empty_list() {
+    let mut transport = MockTransport::with_json(vec![json!({ "data": { "content": [] } })]);
+    let err = block_on_ready(resolve_patient(
+        &mut transport,
+        "001",
+        &SearchSpec::default(),
+        None,
+        None,
+    ))
+    .unwrap_err();
+    assert!(matches!(err, NexaError::PatientNotFound { .. }));
+}

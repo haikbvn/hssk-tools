@@ -6,6 +6,7 @@ use serde_json::{Map, Value};
 
 use nexa_platform::api::transport::DynTransport;
 use nexa_platform::errors::NexaError;
+use nexa_platform::events::{MessageCode, Msg};
 use nexa_tabular::schema::payload_invalid_error;
 
 use crate::api::adapters::{extract_record_id, find_patient_list};
@@ -304,6 +305,10 @@ pub async fn fetch_patient_insurance(
     Ok(find_patient_list(&resp, None))
 }
 
+fn truncated_resp_body(resp: &Value) -> String {
+    resp.to_string().chars().take(1000).collect()
+}
+
 fn check_code_10000(resp: &Value, default_msg: &str) -> Result<(), NexaError> {
     let is_error_code = match resp.get("code") {
         Some(Value::Number(n)) => n.as_i64() == Some(10000) || n.as_u64() == Some(10000),
@@ -320,26 +325,94 @@ fn check_code_10000(resp: &Value, default_msg: &str) -> Result<(), NexaError> {
         return Err(NexaError::ApiError {
             message: format!("API error 10000: {msg}"),
             status: Some(200),
-            body: Some(resp.to_string()),
+            body: Some(truncated_resp_body(resp)),
         });
     }
     Ok(())
 }
 
+fn extract_obj_message(obj: &Map<String, Value>) -> Option<&str> {
+    obj.get("message")
+        .or_else(|| obj.get("msg"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn ensure_json_object_success(resp: &Value, context: &str) -> Result<(), NexaError> {
+    check_code_10000(resp, &format!("{context} returned error code 10000"))?;
+
+    let Some(obj) = resp.as_object() else {
+        let detail = format!("{context} returned non-JSON object response on HTTP 200");
+        return Err(NexaError::UncertainOutcome {
+            message: detail.clone(),
+            msg: Some(Msg::new(MessageCode::RowUncertainOutcome).with_detail(detail)),
+        });
+    };
+
+    if obj.get("success").and_then(Value::as_bool) == Some(false) {
+        let detail = extract_obj_message(obj).unwrap_or("success=false");
+        return Err(NexaError::ApiError {
+            message: format!("{context} error: {detail}"),
+            status: Some(200),
+            body: Some(truncated_resp_body(resp)),
+        });
+    }
+
+    if obj.get("error").and_then(Value::as_bool) == Some(true) {
+        let detail = extract_obj_message(obj).unwrap_or("error=true");
+        return Err(NexaError::ApiError {
+            message: format!("{context} error: {detail}"),
+            status: Some(200),
+            body: Some(truncated_resp_body(resp)),
+        });
+    }
+
+    match obj.get("code") {
+        Some(Value::Number(n)) => {
+            let ok = matches!(n.as_i64(), Some(0 | 200)) || matches!(n.as_u64(), Some(0 | 200));
+            if !ok {
+                let detail = extract_obj_message(obj).unwrap_or("non-success status code");
+                return Err(NexaError::ApiError {
+                    message: format!("{context} returned error code {n}: {detail}"),
+                    status: Some(200),
+                    body: Some(truncated_resp_body(resp)),
+                });
+            }
+        }
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if !matches!(trimmed, "0" | "200") {
+                let detail = extract_obj_message(obj).unwrap_or("non-success status code");
+                return Err(NexaError::ApiError {
+                    message: format!("{context} returned error code '{trimmed}': {detail}"),
+                    status: Some(200),
+                    body: Some(truncated_resp_body(resp)),
+                });
+            }
+        }
+        _ => {}
+    }
+
+    Ok(())
+}
+
 /// POST multipart `dto` JSON string to `/api/v1/medical-record/synchronized-create-medical-record-ex/create`.
 ///
-/// Fails loudly when the portal returns `code == 10000` (even over HTTP 200) so failed sends
-/// are never treated as `CREATED` or marked `done` in the SQLite ledger.
+/// Uses a non-idempotent single-attempt POST (no retry after bytes may have hit the server) and
+/// rejects non-JSON/HTML HTTP 200 payloads (`UncertainOutcome`) as well as error JSON envelopes
+/// (`code == 10000`, `success == false`, `error == true`, or non-`0`/`200` `code`) so failed or
+/// ambiguous sends are never marked `done` in the SQLite ledger.
 pub async fn sync_create_checkup(
     transport: DynTransport<'_>,
     payload: &Value,
 ) -> Result<(Option<Value>, Value), NexaError> {
     let dto_json = serde_json::to_string(payload)?;
     let resp = transport
-        .post_multipart_text(CREATE_PATH, &[("dto", dto_json)])
+        .post_multipart_text_once(CREATE_PATH, &[("dto", dto_json)])
         .await?;
 
-    check_code_10000(&resp, "HSSK API returned error code 10000")?;
+    ensure_json_object_success(&resp, "HSSK API")?;
 
     Ok((extract_record_id(&resp), resp))
 }
@@ -347,15 +420,23 @@ pub async fn sync_create_checkup(
 /// POST JSON `{"medicalRecordId": <id>}` to
 /// `/api/v1/medical-record/medical-record/medical-record-4210/delete-medical-record`.
 ///
-/// Record-only delete (never deletes the underlying patient). Fails loudly when the portal
-/// returns `code == 10000` (even over HTTP 200) so failed deletes never report `Deleted`.
+/// Record-only delete (never deletes the underlying patient). Fails loudly on non-JSON/HTML
+/// responses or error JSON envelopes (`code == 10000`, `success == false`, `error == true`, or
+/// non-`0`/`200` `code`) so failed deletes never report `Deleted`.
 pub async fn delete_checkup_record(
     transport: DynTransport<'_>,
     medical_record_id: &Value,
 ) -> Result<(Value, Value), NexaError> {
     let body = serde_json::json!({ "medicalRecordId": medical_record_id });
     let resp = transport.post_json(DELETE_4210_PATH, &body).await?;
-    check_code_10000(&resp, "HSSK delete API returned error code 10000")?;
+    ensure_json_object_success(&resp, "HSSK delete API").map_err(|err| match err {
+        NexaError::UncertainOutcome { message, .. } => NexaError::ApiError {
+            message,
+            status: Some(200),
+            body: Some(truncated_resp_body(&resp)),
+        },
+        other => other,
+    })?;
     Ok((medical_record_id.clone(), resp))
 }
 

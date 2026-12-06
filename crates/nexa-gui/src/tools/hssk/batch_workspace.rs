@@ -24,9 +24,9 @@ use nexa_platform::ui_settings::{RunMode, UiSettings};
 use nexa_sdk::NexaTool;
 use nexa_tool_hssk::{
     AutofillSummary, BatchMode, CatalogSyncStatus, ClinicalModule, ExecutionMode, GuideSection,
-    HSSK_TOOL_ID, HsskTool, HsskUiSettings, ModuleCapabilities, RunOutcome, TemplateCatalogOptions,
-    TemplateGenerationResult, TemplateMode, TemplateOptions, ValidationReport,
-    has_resolved_facility_id,
+    HSSK_TOOL_ID, HsskTool, HsskUiSettings, ModuleCapabilities, ProfileData, RunOutcome,
+    TemplateCatalogOptions, TemplateGenerationResult, TemplateMode, TemplateOptions,
+    ValidationReport, has_resolved_facility_id,
 };
 use zeroize::Zeroizing;
 
@@ -109,6 +109,25 @@ pub enum StartBlockReason {
     NeedLogin,
     NeedFile,
     NeedFacility,
+}
+
+pub fn has_account_facility_id(profile: Option<&ProfileData>) -> bool {
+    profile
+        .and_then(|p| p.healthfacilities_id.as_deref())
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty())
+}
+
+pub fn has_facility_id_for_run(
+    dry_run: bool,
+    profile: Option<&ProfileData>,
+    mapping_default_facility: Option<&str>,
+) -> bool {
+    if dry_run {
+        has_resolved_facility_id(profile, mapping_default_facility)
+    } else {
+        has_account_facility_id(profile)
+    }
 }
 
 pub fn evaluate_start_readiness(
@@ -1176,6 +1195,17 @@ impl BatchWorkspaceView {
             let b = self.batch.read(cx);
             (b.active_module(), b.batch_mode())
         };
+        if mode == BatchMode::Create
+            && !execution_mode.is_dry_run()
+            && !has_account_facility_id(profile.as_ref())
+        {
+            self.set_notice(
+                ErrorBannerKind::Error,
+                tr(self.lang, TextKey::TipStartNeedAccountFacility),
+                cx,
+            );
+            return;
+        }
         if matches!(mode, BatchMode::Update | BatchMode::Delete) {
             match self
                 .services
@@ -1333,8 +1363,9 @@ impl BatchWorkspaceView {
             .is_some_and(|t| t.is_valid(skew))
     }
 
-    fn has_facility_id(&self, cx: &App) -> bool {
-        has_resolved_facility_id(
+    fn has_facility_id_for_run(&self, dry_run: bool, cx: &App) -> bool {
+        has_facility_id_for_run(
+            dry_run,
             self.session.read(cx).profile(),
             self.mapping_default_facility.as_deref(),
         )
@@ -1347,7 +1378,7 @@ impl BatchWorkspaceView {
             self.has_valid_token(cx),
             b.input_path().is_some(),
             b.batch_mode(),
-            self.has_facility_id(cx),
+            self.has_facility_id_for_run(b.dry_run(), cx),
         )
     }
 
@@ -1361,14 +1392,20 @@ impl BatchWorkspaceView {
         self.start_readiness_with_busy(b.is_busy() || b.is_validation_indicator_visible(), cx)
     }
 
-    fn start_tooltip_for(lang: Language, reason: StartBlockReason) -> &'static str {
+    fn start_tooltip_for(lang: Language, reason: StartBlockReason, dry_run: bool) -> &'static str {
         match reason {
             StartBlockReason::Ready => tr(lang, TextKey::TipStartReady),
             StartBlockReason::Busy => tr(lang, TextKey::TipStartBusy),
             StartBlockReason::NeedBoth => tr(lang, TextKey::TipStartNeedBoth),
             StartBlockReason::NeedLogin => tr(lang, TextKey::TipStartNeedLogin),
             StartBlockReason::NeedFile => tr(lang, TextKey::TipStartNeedFile),
-            StartBlockReason::NeedFacility => tr(lang, TextKey::TipStartNeedFacility),
+            StartBlockReason::NeedFacility => {
+                if dry_run {
+                    tr(lang, TextKey::TipStartNeedFacility)
+                } else {
+                    tr(lang, TextKey::TipStartNeedAccountFacility)
+                }
+            }
         }
     }
 
@@ -2014,7 +2051,7 @@ impl BatchWorkspaceView {
         let start_label =
             format_start_cta_label(lang, dry_run, mode, b.display_validation(), limit);
         let visual_readiness = self.visual_start_readiness(cx);
-        let start_tooltip = Self::start_tooltip_for(lang, visual_readiness);
+        let start_tooltip = Self::start_tooltip_for(lang, visual_readiness, dry_run);
 
         let ws_dry = cx.entity().downgrade();
         let ws_live = cx.entity().downgrade();
@@ -2244,9 +2281,11 @@ impl BatchWorkspaceView {
         let lang = self.lang;
         let b = self.batch.read(cx);
         let mode = b.batch_mode();
+        let dry_run = b.dry_run();
         let has_valid_token = self.has_valid_token(cx);
-        let show_facility_prompt =
-            has_valid_token && mode == BatchMode::Create && !self.has_facility_id(cx);
+        let show_facility_prompt = has_valid_token
+            && mode == BatchMode::Create
+            && !self.has_facility_id_for_run(dry_run, cx);
         let ws = cx.entity().downgrade();
 
         let wrap_banner = |banner: ErrorBanner| {
@@ -2299,33 +2338,35 @@ impl BatchWorkspaceView {
         if show_facility_prompt {
             let ws_retry = ws.clone();
             let ws_cfg = ws.clone();
+            let facility_banner_text = if dry_run {
+                tr(lang, TextKey::InlineFacilityMissing)
+            } else {
+                tr(lang, TextKey::InlineAccountFacilityMissing)
+            };
             return Some(wrap_banner(
-                ErrorBanner::new(
-                    ErrorBannerKind::Warning,
-                    tr(lang, TextKey::InlineFacilityMissing),
-                )
-                .action(BannerAction {
-                    id: gpui_kit::ElementId::Name("bw-retry-profile".into()),
-                    label: tr(lang, TextKey::RetryProfileCta).into(),
-                    icon: Some(IconName::RefreshCw),
-                    on_click: Rc::new(move |_, cx| {
-                        let _ = ws_retry.update(cx, |_, cx| {
-                            cx.emit(BatchWorkspaceEvent::RetryProfile);
-                        });
+                ErrorBanner::new(ErrorBannerKind::Warning, facility_banner_text)
+                    .action(BannerAction {
+                        id: gpui_kit::ElementId::Name("bw-retry-profile".into()),
+                        label: tr(lang, TextKey::RetryProfileCta).into(),
+                        icon: Some(IconName::RefreshCw),
+                        on_click: Rc::new(move |_, cx| {
+                            let _ = ws_retry.update(cx, |_, cx| {
+                                cx.emit(BatchWorkspaceEvent::RetryProfile);
+                            });
+                        }),
+                    })
+                    .action(BannerAction {
+                        id: gpui_kit::ElementId::Name("bw-open-config".into()),
+                        label: tr(lang, TextKey::BtnOpenConfig).into(),
+                        icon: Some(IconName::SlidersHorizontal),
+                        on_click: Rc::new(move |window, cx| {
+                            let _ = ws_cfg.update(cx, |v, cx| {
+                                v.active_tab = WorkspaceTab::Config;
+                                v.config_panel.update(cx, |c, cx| c.on_opened(window, cx));
+                                cx.notify();
+                            });
+                        }),
                     }),
-                })
-                .action(BannerAction {
-                    id: gpui_kit::ElementId::Name("bw-open-config".into()),
-                    label: tr(lang, TextKey::BtnOpenConfig).into(),
-                    icon: Some(IconName::SlidersHorizontal),
-                    on_click: Rc::new(move |window, cx| {
-                        let _ = ws_cfg.update(cx, |v, cx| {
-                            v.active_tab = WorkspaceTab::Config;
-                            v.config_panel.update(cx, |c, cx| c.on_opened(window, cx));
-                            cx.notify();
-                        });
-                    }),
-                }),
             ));
         }
 
@@ -2645,6 +2686,54 @@ mod tests {
             evaluate_start_readiness(false, true, true, BatchMode::Create, true),
             StartBlockReason::Ready
         );
+    }
+
+    #[test]
+    fn facility_readiness_requires_account_profile_for_live_mode_even_with_mapping_default() {
+        let profile_with_id = ProfileData {
+            username: "yt_27084_u".into(),
+            healthfacilities_id: Some("27084".into()),
+            ..Default::default()
+        };
+        let profile_blank_id = ProfileData {
+            username: "yt_u".into(),
+            healthfacilities_id: Some("  ".into()),
+            ..Default::default()
+        };
+
+        // Dry-run allows mapping_default fallback when account profile is missing/blank.
+        assert!(has_facility_id_for_run(true, None, Some("27084")));
+        assert!(has_facility_id_for_run(
+            true,
+            Some(&profile_blank_id),
+            Some("27084")
+        ));
+        assert!(!has_facility_id_for_run(true, None, None));
+
+        // Live mode MUST require account profile facility ID so Column DC guard cannot be bypassed.
+        assert!(!has_facility_id_for_run(false, None, Some("27084")));
+        assert!(!has_facility_id_for_run(
+            false,
+            Some(&profile_blank_id),
+            Some("27084")
+        ));
+        assert_eq!(
+            evaluate_start_readiness(
+                false,
+                true,
+                true,
+                BatchMode::Create,
+                has_facility_id_for_run(false, None, Some("27084")),
+            ),
+            StartBlockReason::NeedFacility
+        );
+
+        assert!(has_facility_id_for_run(
+            false,
+            Some(&profile_with_id),
+            Some("27084")
+        ));
+        assert!(has_facility_id_for_run(false, Some(&profile_with_id), None));
     }
 
     #[test]
