@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Once};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -16,8 +16,85 @@ use crate::config::{AppSettings, validate_segment, write_atomic};
 use crate::errors::AuthError;
 
 pub const KR_SERVICE: &str = "nexa";
+const SECRET_ENVELOPE_VERSION: u8 = 1;
 
 static KEYRING_INIT: Once = Once::new();
+static LAST_SAVED_AT_MS: Mutex<u128> = Mutex::new(0);
+
+#[derive(Serialize, Deserialize)]
+struct SecretEnvelope<T> {
+    _nexa_vault_v: u8,
+    saved_at_ms: u128,
+    data: T,
+}
+
+struct DecodedSecret<T> {
+    value: T,
+    saved_at_ms: u128,
+    is_enveloped: bool,
+}
+
+fn next_saved_at_ms() -> u128 {
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(1)
+        .max(1);
+    let mut last = LAST_SAVED_AT_MS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let next = now_ms.max(last.saturating_add(1));
+    *last = next;
+    next
+}
+
+fn fallback_file_mtime_ms(path: &Path) -> u128 {
+    fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis())
+        .filter(|&ms| ms > 0)
+        .unwrap_or(1)
+}
+
+fn decode_secret<T: DeserializeOwned>(
+    raw: &str,
+    legacy_saved_at_ms: u128,
+) -> Option<DecodedSecret<T>> {
+    if let Ok(env) = serde_json::from_str::<SecretEnvelope<T>>(raw)
+        && env._nexa_vault_v == SECRET_ENVELOPE_VERSION
+    {
+        return Some(DecodedSecret {
+            value: env.data,
+            saved_at_ms: env.saved_at_ms,
+            is_enveloped: true,
+        });
+    }
+    let value = serde_json::from_str::<T>(raw).ok()?;
+    Some(DecodedSecret {
+        value,
+        saved_at_ms: legacy_saved_at_ms,
+        is_enveloped: false,
+    })
+}
+
+fn payload_for_migration(raw: &str, saved_at_ms: u128, is_enveloped: bool) -> String {
+    if is_enveloped {
+        return raw.to_string();
+    }
+    if let Ok(value) = serde_json::from_str::<Value>(raw) {
+        let envelope = SecretEnvelope {
+            _nexa_vault_v: SECRET_ENVELOPE_VERSION,
+            saved_at_ms: saved_at_ms.max(1),
+            data: value,
+        };
+        if let Ok(serialized) = serde_json::to_string(&envelope) {
+            return serialized;
+        }
+    }
+    raw.to_string()
+}
 
 fn ensure_keyring_store_initialized() {
     KEYRING_INIT.call_once(|| {
@@ -250,6 +327,23 @@ impl SecretStore for InMemorySecretStore {
     }
 }
 
+#[cfg(target_os = "windows")]
+const LEGACY_HSSK_KEYRING_USER: &str = "hssk:token";
+
+#[cfg(target_os = "windows")]
+fn windows_legacy_hssk_entries(
+    service: &str,
+    user: &str,
+) -> [Result<keyring_core::Entry, keyring_core::Error>; 2] {
+    let service_mods = HashMap::from([("target", service)]);
+    let legacy = format!("{user}@{service}");
+    let legacy_mods = HashMap::from([("target", legacy.as_str())]);
+    [
+        keyring_core::Entry::new_with_modifiers(service, user, &service_mods),
+        keyring_core::Entry::new_with_modifiers(service, user, &legacy_mods),
+    ]
+}
+
 /// Production OS Keyring store backed by `keyring` + `keyring-core`.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct OsKeyringStore;
@@ -258,86 +352,72 @@ impl SecretStore for OsKeyringStore {
     fn get_secret(&self, service: &str, user: &str) -> Result<Option<String>, String> {
         ensure_keyring_store_initialized();
 
+        let primary = keyring_core::Entry::new(service, user).map_err(|e| e.to_string())?;
+        match primary.get_password() {
+            Ok(secret) => return Ok(Some(secret)),
+            Err(keyring_core::Error::NoEntry) => {}
+            Err(err) => return Err(err.to_string()),
+        }
+
         #[cfg(target_os = "windows")]
-        {
-            let primary_mods = HashMap::from([("target", service)]);
-            let candidates = [
-                keyring_core::Entry::new_with_modifiers(service, user, &primary_mods),
-                {
-                    let legacy = format!("{user}@{service}");
-                    let mods = HashMap::from([("target", legacy.as_str())]);
-                    keyring_core::Entry::new_with_modifiers(service, user, &mods)
-                },
-                keyring_core::Entry::new(service, user),
-            ];
-            for entry_res in candidates {
-                let entry = entry_res.map_err(|e| e.to_string())?;
-                match entry.get_password() {
-                    Ok(secret) => return Ok(Some(secret)),
+        if user == LEGACY_HSSK_KEYRING_USER {
+            for entry_res in windows_legacy_hssk_entries(service, user) {
+                let legacy_entry = entry_res.map_err(|e| e.to_string())?;
+                match legacy_entry.get_password() {
+                    Ok(secret) => {
+                        if primary.set_password(&secret).is_ok() {
+                            let _ = legacy_entry.delete_credential();
+                        }
+                        return Ok(Some(secret));
+                    }
                     Err(keyring_core::Error::NoEntry) => continue,
                     Err(err) => return Err(err.to_string()),
                 }
             }
-            Ok(None)
         }
 
-        #[cfg(not(target_os = "windows"))]
-        {
-            let entry = keyring_core::Entry::new(service, user).map_err(|e| e.to_string())?;
-            match entry.get_password() {
-                Ok(secret) => Ok(Some(secret)),
-                Err(keyring_core::Error::NoEntry) => Ok(None),
-                Err(err) => Err(err.to_string()),
-            }
-        }
+        Ok(None)
     }
 
     fn set_secret(&self, service: &str, user: &str, secret: &str) -> Result<(), String> {
         ensure_keyring_store_initialized();
 
-        #[cfg(target_os = "windows")]
-        let entry = {
-            let mods = HashMap::from([("target", service)]);
-            keyring_core::Entry::new_with_modifiers(service, user, &mods)
-                .map_err(|e| e.to_string())?
-        };
-        #[cfg(not(target_os = "windows"))]
         let entry = keyring_core::Entry::new(service, user).map_err(|e| e.to_string())?;
+        entry.set_password(secret).map_err(|e| e.to_string())?;
 
-        entry.set_password(secret).map_err(|e| e.to_string())
+        #[cfg(target_os = "windows")]
+        if user == LEGACY_HSSK_KEYRING_USER {
+            for entry_res in windows_legacy_hssk_entries(service, user) {
+                if let Ok(legacy_entry) = entry_res {
+                    let _ = legacy_entry.delete_credential();
+                }
+            }
+        }
+
+        Ok(())
     }
 
     fn delete_secret(&self, service: &str, user: &str) -> Result<(), String> {
         ensure_keyring_store_initialized();
 
-        #[cfg(target_os = "windows")]
-        {
-            let primary_mods = HashMap::from([("target", service)]);
-            let legacy = format!("{user}@{service}");
-            let legacy_mods = HashMap::from([("target", legacy.as_str())]);
-            for entry_res in [
-                keyring_core::Entry::new_with_modifiers(service, user, &primary_mods),
-                keyring_core::Entry::new_with_modifiers(service, user, &legacy_mods),
-                keyring_core::Entry::new(service, user),
-            ] {
-                if let Ok(entry) = entry_res {
-                    match entry.delete_credential() {
-                        Ok(()) | Err(keyring_core::Error::NoEntry) => {}
-                        Err(err) => return Err(err.to_string()),
-                    }
-                }
-            }
-            Ok(())
+        let entry = keyring_core::Entry::new(service, user).map_err(|e| e.to_string())?;
+        match entry.delete_credential() {
+            Ok(()) | Err(keyring_core::Error::NoEntry) => {}
+            Err(err) => return Err(err.to_string()),
         }
 
-        #[cfg(not(target_os = "windows"))]
-        {
-            let entry = keyring_core::Entry::new(service, user).map_err(|e| e.to_string())?;
-            match entry.delete_credential() {
-                Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
-                Err(err) => Err(err.to_string()),
+        #[cfg(target_os = "windows")]
+        if user == LEGACY_HSSK_KEYRING_USER {
+            for entry_res in windows_legacy_hssk_entries(service, user) {
+                let legacy_entry = entry_res.map_err(|e| e.to_string())?;
+                match legacy_entry.delete_credential() {
+                    Ok(()) | Err(keyring_core::Error::NoEntry) => {}
+                    Err(err) => return Err(err.to_string()),
+                }
             }
         }
+
+        Ok(())
     }
 }
 
@@ -422,9 +502,15 @@ impl<S: SecretStore> ProviderSecretVault<S> {
     /// to `<secrets_dir>/<provider_id>/<key>.json` (`0o600` on Unix) if the keyring fails.
     pub fn save_json_secret<T: Serialize>(&self, key: &str, value: &T) -> Result<(), AuthError> {
         let kr_user = self.keyring_user(key)?;
-        let payload = serde_json::to_string(value).map_err(|err| AuthError::PersistenceFailed {
-            detail: err.to_string(),
-        })?;
+        let envelope = SecretEnvelope {
+            _nexa_vault_v: SECRET_ENVELOPE_VERSION,
+            saved_at_ms: next_saved_at_ms(),
+            data: value,
+        };
+        let payload =
+            serde_json::to_string(&envelope).map_err(|err| AuthError::PersistenceFailed {
+                detail: err.to_string(),
+            })?;
 
         match self.store.set_secret(KR_SERVICE, &kr_user, &payload) {
             Ok(()) => {
@@ -454,27 +540,20 @@ impl<S: SecretStore> ProviderSecretVault<S> {
                         ),
                     }
                 })?;
+                // Best-effort clear any older keyring copy so it cannot shadow the newer file.
+                let _ = self.store.delete_secret(KR_SERVICE, &kr_user);
                 Ok(())
             }
         }
     }
 
-    /// Load a JSON secret from keyring or fallback file (migrating fallback into keyring when
-    /// possible).
+    /// Load a JSON secret from keyring or fallback file, preserving whichever copy is newer and
+    /// reconciling into the keyring when possible.
     pub fn load_json_secret<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
         let kr_user = self.keyring_user(key).ok()?;
-        match self.store.get_secret(KR_SERVICE, &kr_user) {
-            Ok(Some(raw)) => {
-                if let Ok(parsed) = serde_json::from_str::<T>(&raw) {
-                    if let Ok(file_path) = self.item_file_path(key)
-                        && file_path.exists()
-                    {
-                        let _ = fs::remove_file(&file_path);
-                    }
-                    return Some(parsed);
-                }
-            }
-            Ok(None) => {}
+        let kr_candidate = match self.store.get_secret(KR_SERVICE, &kr_user) {
+            Ok(Some(raw)) => decode_secret::<T>(&raw, 0),
+            Ok(None) => None,
             Err(err) => {
                 tracing::warn!(
                     provider = %self.provider_id,
@@ -482,31 +561,75 @@ impl<S: SecretStore> ProviderSecretVault<S> {
                     error = %err,
                     "keyring read failed; checking fallback secret file"
                 );
+                None
             }
+        };
+
+        let file_path = self.item_file_path(key).ok();
+        let file_candidate = file_path.as_ref().and_then(|path| {
+            let raw = fs::read_to_string(path).ok()?;
+            let decoded = decode_secret::<T>(&raw, fallback_file_mtime_ms(path))?;
+            Some((path.clone(), raw, decoded))
+        });
+
+        match (kr_candidate, file_candidate) {
+            (Some(kr), Some((path, file_raw, file))) => {
+                let prefer_file = file.saved_at_ms > kr.saved_at_ms
+                    || (file.saved_at_ms == kr.saved_at_ms && kr.saved_at_ms == 0);
+                if prefer_file {
+                    let payload =
+                        payload_for_migration(&file_raw, file.saved_at_ms, file.is_enveloped);
+                    if self
+                        .store
+                        .set_secret(KR_SERVICE, &kr_user, &payload)
+                        .is_ok()
+                    {
+                        let _ = fs::remove_file(&path);
+                    }
+                    Some(file.value)
+                } else {
+                    let _ = fs::remove_file(&path);
+                    Some(kr.value)
+                }
+            }
+            (Some(kr), None) => {
+                if let Some(path) = file_path
+                    && path.exists()
+                {
+                    let _ = fs::remove_file(&path);
+                }
+                Some(kr.value)
+            }
+            (None, Some((path, file_raw, file))) => {
+                let payload = payload_for_migration(&file_raw, file.saved_at_ms, file.is_enveloped);
+                if self
+                    .store
+                    .set_secret(KR_SERVICE, &kr_user, &payload)
+                    .is_ok()
+                {
+                    let _ = fs::remove_file(&path);
+                }
+                Some(file.value)
+            }
+            (None, None) => None,
         }
-
-        let file_path = self.item_file_path(key).ok()?;
-        let raw = fs::read_to_string(&file_path).ok()?;
-        let parsed = serde_json::from_str::<T>(&raw).ok()?;
-
-        if self.store.set_secret(KR_SERVICE, &kr_user, &raw).is_ok() {
-            let _ = fs::remove_file(&file_path);
-        }
-
-        Some(parsed)
     }
 
     /// Remove a secret from both keyring and fallback file.
     pub fn clear_secret(&self, key: &str) -> Result<(), AuthError> {
         let kr_user = self.keyring_user(key)?;
         let kr_res = self.store.delete_secret(KR_SERVICE, &kr_user);
-        let file_res = match self.item_file_path(key) {
-            Ok(path) => match fs::remove_file(&path) {
-                Ok(()) => Ok(()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(e) => Err(e.to_string()),
-            },
-            Err(e) => Err(e.to_string()),
+        let (fallback_existed, file_res) = match self.item_file_path(key) {
+            Ok(path) => {
+                let existed = path.exists();
+                let res = match fs::remove_file(&path) {
+                    Ok(()) => Ok(()),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                    Err(e) => Err(e.to_string()),
+                };
+                (existed, res)
+            }
+            Err(e) => (false, Err(e.to_string())),
         };
 
         match (kr_res, file_res) {
@@ -514,7 +637,33 @@ impl<S: SecretStore> ProviderSecretVault<S> {
             (Err(e1), Err(e2)) => Err(AuthError::PersistenceFailed {
                 detail: format!("keyring: {e1}; file: {e2}"),
             }),
-            (Err(e), Ok(())) | (Ok(()), Err(e)) => Err(AuthError::PersistenceFailed { detail: e }),
+            (Ok(()), Err(e)) => Err(AuthError::PersistenceFailed { detail: e }),
+            (Err(kr_err), Ok(())) => match self.store.get_secret(KR_SERVICE, &kr_user) {
+                Ok(Some(_)) => Err(AuthError::PersistenceFailed {
+                    detail: format!("keyring delete failed and secret remains readable: {kr_err}"),
+                }),
+                Ok(None) => {
+                    tracing::warn!(
+                        provider = %self.provider_id,
+                        key = %key,
+                        error = %kr_err,
+                        fallback_removed = fallback_existed,
+                        "keyring delete failed, but no secret remains in keyring"
+                    );
+                    Ok(())
+                }
+                Err(read_err) => {
+                    tracing::warn!(
+                        provider = %self.provider_id,
+                        key = %key,
+                        delete_error = %kr_err,
+                        read_error = %read_err,
+                        fallback_removed = fallback_existed,
+                        "keyring unavailable during clear_secret; no fallback secret file remains"
+                    );
+                    Ok(())
+                }
+            },
         }
     }
 

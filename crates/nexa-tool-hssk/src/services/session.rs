@@ -281,9 +281,15 @@ impl HsskSessionService {
     /// Clear persisted token and cached facility profile.
     pub fn logout(&self) -> Result<(), AuthError> {
         let vault = self.vault();
-        vault.clear_secret(HSSK_TOKEN_SECRET_KEY)?;
-        vault.clear_metadata(HSSK_PROFILE_METADATA_KEY)?;
-        Ok(())
+        let secret_res = vault.clear_secret(HSSK_TOKEN_SECRET_KEY);
+        let meta_res = vault.clear_metadata(HSSK_PROFILE_METADATA_KEY);
+        match (secret_res, meta_res) {
+            (Ok(()), Ok(())) => Ok(()),
+            (Err(e1), Err(e2)) => Err(AuthError::PersistenceFailed {
+                detail: format!("secret: {e1}; metadata: {e2}"),
+            }),
+            (Err(e), Ok(())) | (Ok(()), Err(e)) => Err(e),
+        }
     }
 
     /// Check whether the current cached profile or `mapping` satisfies live-push facility rules.

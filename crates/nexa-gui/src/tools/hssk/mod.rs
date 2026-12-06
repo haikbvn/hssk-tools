@@ -20,6 +20,7 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, ExternalPaths, FontWeight,
     IntoElement, ParentElement as _, Styled as _, Subscription, Task, Window, div,
 };
+use nexa_platform::errors::AuthError;
 use nexa_platform::events::Language;
 use nexa_platform::ui_settings::UiSettings;
 use nexa_sdk::{ToolCategory, ToolIcon};
@@ -126,6 +127,7 @@ struct HsskToolCoordinator {
     session: Entity<HsskSessionController>,
     emit: ShellEventSink,
     profile_error: Option<String>,
+    session_error: Option<String>,
     token_low_warned: bool,
     token_expired_logged: bool,
     _subs: Vec<Subscription>,
@@ -148,6 +150,7 @@ impl HsskToolCoordinator {
             |this, _, ev: &SessionEvent, window, cx| match ev {
                 SessionEvent::Authenticated { .. } => {
                     this.profile_error = None;
+                    this.session_error = None;
                     this.token_low_warned = false;
                     this.token_expired_logged = false;
                     (this.emit)(ToolShellEvent::StateChanged, window, cx);
@@ -165,16 +168,30 @@ impl HsskToolCoordinator {
                 }
                 SessionEvent::SignedOut => {
                     this.profile_error = None;
+                    this.session_error = None;
                     this.token_low_warned = false;
                     this.token_expired_logged = false;
                     (this.emit)(ToolShellEvent::StateChanged, window, cx);
                     cx.notify();
                 }
                 SessionEvent::AuthFailed(err) => {
-                    // Only surface profile fetch failure in the workspace banner when we are
-                    // already authenticated with a missing profile; modal login handles its own
-                    // credential/OTP errors inline.
-                    if matches!(
+                    // Surface storage/sign-out persistence failures in the workspace banner even
+                    // outside the login modal; otherwise only show profile fetch failures when
+                    // already authenticated with a missing profile (modal login handles its own
+                    // credential/OTP errors inline).
+                    if matches!(err, AuthError::PersistenceFailed { .. }) {
+                        let msg = match this.lang {
+                            Language::Vi => {
+                                format!("Không thể cập nhật hoặc xoá phiên đăng nhập HSSK: {err}")
+                            }
+                            Language::En => {
+                                format!("Failed to update or clear saved HSSK session: {err}")
+                            }
+                        };
+                        this.session_error = Some(msg);
+                        (this.emit)(ToolShellEvent::StateChanged, window, cx);
+                        cx.notify();
+                    } else if matches!(
                         this.session.read(cx).state(),
                         SessionState::Authenticated { profile: None, .. }
                     ) {
@@ -266,6 +283,7 @@ impl HsskToolCoordinator {
             session,
             emit,
             profile_error: None,
+            session_error: None,
             token_low_warned: false,
             token_expired_logged: false,
             _subs: vec![sub_session, sub_batch, obs_batch, obs_session],
@@ -286,9 +304,17 @@ impl HsskToolCoordinator {
 
     fn clear_session_flags(&mut self, cx: &mut Context<Self>) {
         self.profile_error = None;
+        self.session_error = None;
         self.token_low_warned = false;
         self.token_expired_logged = false;
         cx.notify();
+    }
+
+    fn dismiss_session_error(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.session_error.take().is_some() {
+            (self.emit)(ToolShellEvent::StateChanged, window, cx);
+            cx.notify();
+        }
     }
 
     fn tick_session_ttl(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -404,7 +430,23 @@ impl GuiToolInstance for HsskGuiToolInstance {
     fn render_banners(&mut self, _window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
         let lang = self.coordinator.read(cx).lang;
         let profile_error = self.coordinator.read(cx).profile_error.clone();
+        let session_error = self.coordinator.read(cx).session_error.clone();
         let mut banners = Vec::new();
+
+        if let Some(err) = session_error {
+            let coord_dismiss = self.coordinator.downgrade();
+            banners.push(
+                ErrorBanner::new(ErrorBannerKind::Error, err)
+                    .on_dismiss(
+                        ElementId::Name("hssk-banner-dismiss-session-error".into()),
+                        move |window, cx| {
+                            let _ = coord_dismiss
+                                .update(cx, |c, cx| c.dismiss_session_error(window, cx));
+                        },
+                    )
+                    .into_any_element(),
+            );
+        }
 
         if let (SessionState::Authenticated { profile: None, .. }, Some(err)) =
             (self.session.read(cx).state(), profile_error)

@@ -1,4 +1,5 @@
 use std::fs;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
@@ -15,9 +16,11 @@ use nexa_platform::config::AppSettings;
 use nexa_platform::errors::{AuthError, NexaError};
 use nexa_platform::http::HeaderProfile;
 use nexa_platform::secrets::{
-    Credentials, InMemorySecretStore, KR_SERVICE, OtpCode, ProviderSecretVault, TokenData,
-    decode_exp, mask,
+    Credentials, InMemorySecretStore, KR_SERVICE, OtpCode, ProviderSecretVault, SecretStore,
+    TokenData, decode_exp, mask,
 };
+use nexa_platform::storage::SqliteStore;
+use nexa_sdk::{NexaTool, ToolContext};
 
 use nexa_tool_hssk::api::client::{HsskApiClient, build_api_headers};
 use nexa_tool_hssk::auth::login::{
@@ -28,6 +31,8 @@ use nexa_tool_hssk::auth::profile::{
 };
 use nexa_tool_hssk::auth::{HSSK_PROFILE_METADATA_KEY, HSSK_TOKEN_SECRET_KEY, hssk_vault};
 use nexa_tool_hssk::config::{HSSK_PROVIDER_ID, HsskConfig};
+use nexa_tool_hssk::services::HsskSessionService;
+use nexa_tool_hssk::tool::HsskTool;
 
 fn make_jwt(exp: Option<i64>) -> String {
     let hdr = URL_SAFE_NO_PAD.encode(r#"{"alg":"HS256","typ":"JWT"}"#);
@@ -887,4 +892,68 @@ async fn hssk_api_client_profile_headers_browser_mode_and_nexa_multipart_boundar
     );
     let body_str = std::str::from_utf8(&received[3].body).unwrap();
     assert!(body_str.contains(&dto));
+}
+
+#[test]
+fn logout_clears_profile_metadata_even_when_secret_deletion_fails() {
+    let dir = tempdir().unwrap();
+    let app_settings = test_app_settings(&dir);
+    let mem = Arc::new(InMemorySecretStore::new());
+    let dyn_store: Arc<dyn SecretStore> = Arc::clone(&mem) as Arc<dyn SecretStore>;
+    let vault = hssk_vault(&app_settings, Arc::clone(&dyn_store));
+
+    let token = TokenData::from_token(make_jwt(Some(9_999_999_999)), None);
+    let profile = ProfileData {
+        display_name: "Bệnh viện A".to_string(),
+        username: "admin_1001_a".to_string(),
+        healthfacilities_id: Some("1001".to_string()),
+        ..Default::default()
+    };
+    vault
+        .save_json_secret(HSSK_TOKEN_SECRET_KEY, &token)
+        .unwrap();
+    vault
+        .save_metadata(HSSK_PROFILE_METADATA_KEY, &profile)
+        .unwrap();
+
+    let profile_path = app_settings
+        .provider_secrets_dir(HSSK_PROVIDER_ID)
+        .unwrap()
+        .join(format!("{HSSK_PROFILE_METADATA_KEY}.json"));
+    assert!(profile_path.exists());
+
+    // Simulate keyring delete failure while the token remains readable in keyring.
+    mem.set_fail_writes(true);
+    let session_svc = HsskSessionService::with_secret_store(
+        app_settings.clone(),
+        HsskConfig::default(),
+        Arc::clone(&dyn_store),
+    );
+    let logout_err = session_svc.logout().unwrap_err();
+    assert!(matches!(logout_err, AuthError::PersistenceFailed { .. }));
+    assert!(
+        !profile_path.exists(),
+        "profile.json must be deleted even when keyring secret deletion fails"
+    );
+
+    // Same guarantee for HsskTool::clear_session.
+    vault
+        .save_metadata(HSSK_PROFILE_METADATA_KEY, &profile)
+        .unwrap();
+    assert!(profile_path.exists());
+    let store = Arc::new(SqliteStore::open_in_memory().unwrap());
+    let ctx = ToolContext {
+        settings: app_settings.clone(),
+        store,
+        secrets: Arc::clone(&dyn_store),
+    };
+    let clear_err = HsskTool::new().clear_session(&ctx).unwrap_err();
+    assert!(matches!(
+        clear_err,
+        NexaError::Auth(AuthError::PersistenceFailed { .. })
+    ));
+    assert!(
+        !profile_path.exists(),
+        "HsskTool::clear_session must delete profile.json even when keyring secret deletion fails"
+    );
 }

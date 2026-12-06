@@ -1,6 +1,6 @@
 //! `NexaTool` plugin registration for HSSK (`hososuckhoe.com.vn`).
 
-use nexa_platform::errors::NexaError;
+use nexa_platform::errors::{AuthError, NexaError};
 use nexa_platform::events::Language;
 use nexa_platform::secrets::{TokenData, decode_exp, mask};
 use nexa_sdk::{
@@ -191,8 +191,14 @@ impl NexaTool for HsskTool {
 
     fn clear_session(&self, ctx: &ToolContext) -> Result<(), NexaError> {
         let vault = hssk_vault(&ctx.settings, ctx.secrets.clone());
-        vault.clear_secret(HSSK_TOKEN_SECRET_KEY)?;
-        vault.clear_metadata(HSSK_PROFILE_METADATA_KEY)?;
-        Ok(())
+        let secret_res = vault.clear_secret(HSSK_TOKEN_SECRET_KEY);
+        let meta_res = vault.clear_metadata(HSSK_PROFILE_METADATA_KEY);
+        match (secret_res, meta_res) {
+            (Ok(()), Ok(())) => Ok(()),
+            (Err(e1), Err(e2)) => Err(NexaError::from(AuthError::PersistenceFailed {
+                detail: format!("secret: {e1}; metadata: {e2}"),
+            })),
+            (Err(e), Ok(())) | (Ok(()), Err(e)) => Err(e.into()),
+        }
     }
 }

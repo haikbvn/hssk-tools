@@ -20,7 +20,7 @@ use nexa_platform::api::adapters::DriftTracker;
 use nexa_platform::config::{
     APP_BUNDLE_ID, APP_DISPLAY_NAME, APP_NAME, AppSettings, validate_segment,
 };
-use nexa_platform::errors::NexaError;
+use nexa_platform::errors::{AuthError, NexaError};
 use nexa_platform::events::{
     LogEvent, LogLevel, MessageCode, Msg, RowStatus, Status, param_is_truthy, param_joined_repr,
     param_text, render_en, render_log_en, render_status_en,
@@ -184,6 +184,109 @@ fn provider_secret_vault_isolates_providers_supports_arc_and_0o600_fallback() {
     assert_eq!(otp.as_str(), "004219");
     assert!(!format!("{otp:?}").contains("004219"));
     otp.zeroize();
+}
+
+#[test]
+fn vault_preserves_newer_fallback_secret_over_stale_keyring() {
+    let dir = tempdir().unwrap();
+    let settings = AppSettings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+    let mem = Arc::new(InMemorySecretStore::new());
+    let vault = ProviderSecretVault::new(&settings, Arc::clone(&mem), "hssk");
+
+    // 1. Account A saved normally into keyring.
+    let tok_a = TokenData::from_token("account-a-token-123456", Some(1_900_000_000));
+    vault.save_json_secret("token", &tok_a).unwrap();
+    let fallback_path = settings
+        .provider_secrets_dir("hssk")
+        .unwrap()
+        .join("token.json");
+    assert!(!fallback_path.exists());
+    assert!(mem.snapshot(KR_SERVICE, "hssk:token").is_some());
+
+    // 2. Account B save hits a transient keyring write failure -> writes newer fallback file
+    //    while Account A stays in the keyring (since delete_secret also fails while writes fail).
+    mem.set_fail_writes(true);
+    let tok_b = TokenData::from_token("account-b-token-789012", Some(1_950_000_000));
+    vault.save_json_secret("token", &tok_b).unwrap();
+    assert!(fallback_path.is_file());
+
+    // 3. Keyring recovers: load_json_secret MUST return Account B (never stale Account A) and
+    //    migrate Account B into the keyring before deleting the fallback file.
+    mem.set_fail_writes(false);
+    let loaded = vault.load_json_secret::<TokenData>("token").unwrap();
+    assert_eq!(loaded.token, tok_b.token);
+    assert!(!fallback_path.exists());
+
+    // Subsequent loads continue returning Account B from the keyring.
+    let loaded_again = vault.load_json_secret::<TokenData>("token").unwrap();
+    assert_eq!(loaded_again.token, tok_b.token);
+}
+
+#[test]
+fn vault_reads_legacy_bare_json_and_handles_clear_secret_on_fallback_host() {
+    let dir = tempdir().unwrap();
+    let settings = AppSettings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+    let mem = Arc::new(InMemorySecretStore::new());
+    let vault = ProviderSecretVault::new(&settings, Arc::clone(&mem), "hssk");
+
+    // Legacy bare JSON in keyring (un-enveloped) still deserializes cleanly.
+    let tok_legacy_kr = TokenData::from_token("legacy-kr-token-123456", Some(1_900_000_000));
+    mem.set_secret(
+        KR_SERVICE,
+        "hssk:token",
+        &serde_json::to_string(&tok_legacy_kr).unwrap(),
+    )
+    .unwrap();
+    let loaded_legacy = vault.load_json_secret::<TokenData>("token").unwrap();
+    assert_eq!(loaded_legacy.token, tok_legacy_kr.token);
+
+    // Legacy bare JSON in fallback file beats legacy bare JSON in keyring (mtime / tie-break).
+    let tok_legacy_file = TokenData::from_token("legacy-file-token-987654", Some(1_950_000_000));
+    let fallback_path = settings
+        .ensure_provider_secrets_dir("hssk")
+        .unwrap()
+        .join("token.json");
+    fs::write(
+        &fallback_path,
+        serde_json::to_string(&tok_legacy_file).unwrap(),
+    )
+    .unwrap();
+    let migrated = vault.load_json_secret::<TokenData>("token").unwrap();
+    assert_eq!(migrated.token, tok_legacy_file.token);
+    assert!(!fallback_path.exists());
+
+    // When keyring delete fails AND the secret remains readable via get_secret (Ok(Some(_))),
+    // clear_secret MUST return Err(AuthError::PersistenceFailed).
+    mem.set_fail_writes(true);
+    mem.set_fail_reads(false);
+    let err = vault.clear_secret("token").unwrap_err();
+    assert!(matches!(err, AuthError::PersistenceFailed { .. }));
+    assert_eq!(
+        vault.load_json_secret::<TokenData>("token").unwrap().token,
+        tok_legacy_file.token
+    );
+
+    // On a fallback-only host where the keyring is completely unavailable (reads + writes fail),
+    // saving writes the fallback file and clear_secret succeeds once the fallback file is deleted.
+    let fallback_mem = Arc::new(InMemorySecretStore::new());
+    fallback_mem.set_fail_reads(true);
+    fallback_mem.set_fail_writes(true);
+    let fallback_vault = ProviderSecretVault::new(&settings, fallback_mem, "fallback-only");
+    let tok_fb = TokenData::from_token("fallback-host-token-111111", Some(1_990_000_000));
+    fallback_vault.save_json_secret("token", &tok_fb).unwrap();
+    let fb_path = settings
+        .provider_secrets_dir("fallback-only")
+        .unwrap()
+        .join("token.json");
+    assert!(fb_path.is_file());
+
+    fallback_vault.clear_secret("token").unwrap();
+    assert!(!fb_path.exists());
+    assert!(
+        fallback_vault
+            .load_json_secret::<TokenData>("token")
+            .is_none()
+    );
 }
 
 #[test]
