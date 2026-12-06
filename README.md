@@ -116,17 +116,18 @@ nexa history [--tool hssk] [--workflow health-checkup] [--limit 20]
 nexa hssk login [--username <USER>]            # interactive 2-step password + SMS OTP sign-in
 nexa hssk logout                               # clear saved token and cached facility profile
 nexa hssk modules                              # list HSSK clinical modules and capabilities
-nexa hssk template -o my_template.xlsx         # blank template (--update / --delete / --no-examples / --no-protect / --refresh-catalogs / --offline)
+nexa hssk template -o my_template.xlsx         # blank template (--delete / --no-examples / --no-protect / --refresh-catalogs / --offline; --update reserved for future modules with supports_update: true, rejected by health-checkup)
 nexa hssk validate -i data/input.xlsx          # offline mapping & cell validation (add --delete for delete files)
 nexa hssk autofill -i data/del.xlsx            # offline fill blank Mã hồ sơ from nexa.db (add --online for portal fallback)
 nexa hssk run -i data/input.xlsx               # dry-run create push (--commit, --limit, --delay, --reset-ledger, --retry-pending, --yes)
-nexa hssk update -i data/input.xlsx            # dry-run update push (--commit, --limit, --delay, --yes)
+nexa hssk update -i data/input.xlsx            # dry-run update push (--commit, --limit, --delay, --yes; reserved for future modules with supports_update: true, rejected by health-checkup)
 nexa hssk delete -i data/del.xlsx              # dry-run record-only delete (--commit, --limit, --delay, --yes)
 ```
 
 Runtime behavior can be overridden via `NEXA_*` and `NEXA_HSSK_*` environment variables (or `.env`),
 such as `NEXA_DATA_DIR`, `NEXA_CONFIG_DIR`, `NEXA_HTTP_REQUEST_DELAY`, `NEXA_HSSK_REQUEST_DELAY`,
-and `NEXA_HSSK_AUTH_HEADER_PROFILE=browser`.
+and `NEXA_HSSK_AUTH_HEADER_PROFILE=browser`. See [`.env.example`](.env.example) for all supported
+`NEXA_*` / `NEXA_HSSK_*` variables and defaults.
 
 ## Safety Invariants
 

@@ -2,27 +2,57 @@
 
 ## v2.0.0 — Unreleased
 
-### Native Rust & GPUI desktop rewrite
+### Nexa: Multi-tool Rust & GPUI desktop rewrite
 
-- **Rebuilt natively in Rust + GPUI (`gpui-kit`)** across three workspace crates (`hssk-core`,
-  `hssk-cli`, `hssk-gui`), replacing PySide6, Python, and PyInstaller.
-- **Direct 2-step authentication (`signin_v2` → `check-otp`)** — sign in inside the app or CLI
-  with username, password, and SMS OTP instead of launching an embedded browser, removing the
-  ~130 MB Playwright Chromium bundle from all installers.
-- **Offline mode in the GUI** — generate blank Excel templates and run offline column/cell
+- **Rebuilt natively as Nexa in Rust + GPUI (`gpui-kit`)** across an 8-crate compiler-enforced
+  workspace (`nexa-platform`, `nexa-sdk`, `nexa-tabular`, `nexa-batch`, `nexa-tool-hssk`,
+  `nexa-app`, `nexa-cli`, `nexa-gui`), replacing the Python, PySide6, and PyInstaller stack and
+  establishing a plugin architecture for both offline utilities and external portal integrations.
+- **Workspace-first UI (no mandatory startup login)** — launches directly from first-run Terms into
+  the workspace shell so operators can manage tools, generate Excel templates, and run offline
   validation without signing in first.
-- **Clinical teal UI redesign** — custom clinical teal palette paired with GitHub Primer semantic
-  tokens, automatic Light/Dark OS appearance tracking, live Vietnamese/English language switching
-  (no restart required), drag-and-drop Excel loading, batch-streamed results table, and refreshed
+- **Manage Tools (`nexa tools` + `ToolManagerView`)** — search, filter, enable/disable, pin to the
+  sidebar, reorder tools, inspect live non-network auth status, sign in/out on demand, clear tool
+  caches, and reset tool preferences from either the desktop UI or CLI.
+- **Embedded SQLite WAL state engine (`nexa.db`)** — replaces flat text state files with a
+  transactional SQLite WAL store housing namespaced write-ahead deduplication ledgers
+  (`ledger_entries`), cross-tool run metadata (`runs`), saved export presets, cached catalogs, and
+  per-tool preferences.
+- **Run History browser (`nexa history`)** — browse cross-tool batch and export runs in the desktop
+  History view or CLI, with quick access to output folders and report workbooks.
+- **Actionable `failed_rows.xlsx` export** — batches with failed rows automatically export those
+  input rows with their original columns plus a localized `"Lỗi / Ghi chú"` diagnostic column, with
+  one-click open/reload in the GUI.
+- **Offline and online `Mã hồ sơ` autofill** — `nexa hssk autofill [--online]` and the GUI
+  *"Tự điền Mã hồ sơ"* action populate blank `Mã hồ sơ` cells from `nexa.db` (and optionally the
+  portal API) into `<stem>_autofilled.xlsx` without mutating the source workbook.
+- **Direct 2-step SMS OTP authentication (`signin_v2` → `check-otp`)** — sign in inside the desktop
+  app or CLI using username, password, and SMS OTP without bundling an embedded Chromium browser,
+  storing credentials in the OS keychain via `ProviderSecretVault` (with atomic `0o600` file
+  fallback).
+- **Clinical teal UI redesign** — custom clinical teal palette with Light/Dark/System appearance
+  tracking, live Vietnamese/English language switching (no restart required), UI zoom,
+  drag-and-drop Excel loading, a GUI *Retry pending* (`--retry-pending`) toggle, and refreshed
   Preferences, User Guide, Legal, Support Bundle, Sponsor, and About dialogs.
-- **GUI `--retry-pending` toggle** — Create mode now exposes a *Retry pending* checkbox matching
-  the CLI's `--retry-pending` flag for rows left in `pending` state after an interrupted batch.
-- **Seamless `v1.x` upgrade** — automatically migrates legacy `QSettings` preferences (macOS plist
-  and Windows `HKCU` registry) into `ui-settings.json`, preserves existing `mapping.yaml`,
-  `mapping.update.yaml`, `ledger.jsonl`, `output/` reports, and OS keychain tokens, and removes
-  obsolete `_internal\` and `ms-playwright\` directories during Windows installer upgrades.
-- **Removed Polar license gating** — HSSK Tools is free to run without a license key or online
-  license check.
+- **Removed Polar licensing** — Nexa is free to run without a Polar license key or online license
+  check.
+
+### Breaking Changes (v1.x → v2.0.0)
+
+- **No automatic migration from `v1.x`**: `v2.0.0` drops backward compatibility with `v1.x`. Legacy
+  `v1.x` desktop preferences (macOS plist and Windows `HKCU` registry), JSONL deduplication
+  ledgers, YAML mapping files (`mapping*.yaml`), and `v1.x` OS keychain entries are **not**
+  automatically migrated into `nexa.db`, `ui-settings.json`, or `ProviderSecretVault`.
+- **Required steps when upgrading from `v1.x`**:
+  - Re-sign in to HSSK through the new 2-step SMS OTP flow (`nexa hssk login` or the GUI Sign In
+    dialog).
+  - Re-seed and re-apply any custom column mappings in `mapping.yaml`.
+  - Because `v1.x` deduplication history is not imported into `nexa.db`, run
+    `nexa hssk autofill --online` or verify previously submitted workbooks against the portal before
+    running live pushes to avoid duplicate submissions.
+- **Namespaced CLI & new app paths**: CLI commands are now namespaced under `nexa <tool> <action>`
+  (for example, `nexa hssk run` instead of flat top-level commands), and legacy `v1.x` installer
+  artifacts and bundled browser runtimes are not automatically cleaned up.
 
 ## v1.18.0 — 2026-07-17
 

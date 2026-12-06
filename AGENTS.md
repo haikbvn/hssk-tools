@@ -58,11 +58,11 @@ non-zero with an actionable hint to run `nexa tools enable <id>`.
 - `nexa hssk login [--username <USER>]` — interactive 2-step `signin_v2` → SMS OTP (`check-otp`) login
 - `nexa hssk logout` — clear saved token and cached facility profile from `ProviderSecretVault`
 - `nexa hssk modules` — list registered HSSK clinical modules and their capabilities
-- `nexa hssk template [-o <PATH>] [-m <MAPPING>] [--no-examples] [--no-protect] [--update | --delete] [--refresh-catalogs] [--offline] [--module <ID>]`
+- `nexa hssk template [-o <PATH>] [-m <MAPPING>] [--no-examples] [--no-protect] [--update | --delete] [--refresh-catalogs] [--offline] [--module <ID>]` — `--update` is reserved for future modules with `supports_update: true` (`health-checkup` sets `supports_update: false` and rejects `update`)
 - `nexa hssk validate -i <INPUT> [-m <MAPPING>] [--delete] [--module <ID>]` — offline mapping & cell validation
 - `nexa hssk autofill -i <INPUT> [-o <PATH>] [-m <MAPPING>] [--online] [--delay <SECS>] [--module <ID>]` — fill blank `Mã hồ sơ` cells from `nexa.db` (and optionally portal API with `--online`) into `<stem>_autofilled.xlsx` (or `-o`)
 - `nexa hssk run -i <INPUT> [-m <MAPPING>] [--commit] [--limit <N>] [--delay <SECS>] [--reset-ledger] [--retry-pending] [--yes] [--module <ID>]`
-- `nexa hssk update -i <INPUT> [-m <MAPPING>] [--commit] [--limit <N>] [--delay <SECS>] [--yes] [--module <ID>]`
+- `nexa hssk update -i <INPUT> [-m <MAPPING>] [--commit] [--limit <N>] [--delay <SECS>] [--yes] [--module <ID>]` — reserved for future modules with `supports_update: true` (`health-checkup` sets `supports_update: false` and rejects `update`)
 - `nexa hssk delete -i <INPUT> [-m <MAPPING>] [--commit] [--limit <N>] [--delay <SECS>] [--yes] [--module <ID>]`
 
 ### Runtime configuration & environment variables
