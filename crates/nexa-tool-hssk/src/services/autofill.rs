@@ -20,6 +20,7 @@ use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
+use nexa_batch::RunLock;
 use nexa_batch::operation::BatchMode;
 use nexa_platform::api::transport::DynTransport;
 use nexa_platform::errors::NexaError;
@@ -27,7 +28,7 @@ use nexa_platform::secrets::{OsKeyringStore, SecretStore};
 use nexa_platform::storage::{StateStore, ledger_namespace};
 use nexa_tabular::excel::coerce::coerce_row;
 use nexa_tabular::excel::reader::{
-    self, RawRow, is_template_hint_row, normalize_header_key, resolve_header_row,
+    self, RawRow, is_template_hint_row, make_dedup_key, normalize_header_key, resolve_header_row,
 };
 use nexa_tabular::excel::style;
 use nexa_tabular::mapping::{ColumnSpec, MappingConfig, filter_update_mapping};
@@ -36,6 +37,7 @@ use nexa_tabular::schema::TemplateSection;
 use crate::api::{HsskApiClient, find_patient_list};
 use crate::auth::ProfileData;
 use crate::config::{HSSK_PROVIDER_ID, HsskConfig};
+use crate::health_checkup::ops;
 use crate::patient::resolve_patient;
 use crate::services::mapping::HsskMappingService;
 use crate::services::session::HsskSessionService;
@@ -43,6 +45,9 @@ use crate::traits::ClinicalModule;
 
 /// Portal endpoint queried during online `Mã hồ sơ` autofill to list a patient's records.
 pub const MEDICAL_RECORDS_GET_ALL_PATH: &str = "/api/v1/medical-record/medical-record/get-all";
+
+const ONLINE_RECORDS_PAGE_SIZE: usize = 50;
+const ONLINE_RECORDS_MAX_PAGES: usize = 20;
 
 /// Summary returned by [`HsskAutofillService`] offline and online autofill operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -182,6 +187,7 @@ impl HsskAutofillService {
         delay_override: Option<f64>,
         cancel: CancellationToken,
     ) -> Result<AutofillSummary, NexaError> {
+        let _lock = RunLock::acquire_for_tool(self.mapping_service.settings(), HSSK_PROVIDER_ID)?;
         let mut run_config = self.config.clone();
         if let Some(delay) = delay_override {
             if !delay.is_finite() || delay < 0.0 {
@@ -280,19 +286,22 @@ impl HsskAutofillService {
                     Err(_) => continue,
                 };
 
-            let resp = match transport
-                .post_json(
-                    MEDICAL_RECORDS_GET_ALL_PATH,
-                    &json!({ "patientId": resolved.patient_id, "page": 0, "size": 50 }),
-                )
-                .await
+            let records_fetch = match fetch_all_patient_records(
+                transport,
+                &resolved.patient_id,
+                ONLINE_RECORDS_PAGE_SIZE,
+                ONLINE_RECORDS_MAX_PAGES,
+            )
+            .await
             {
-                Ok(v) => v,
+                Ok(fetch) => fetch,
                 Err(err) if is_abort_error(&err) => return Err(err),
                 Err(_) => continue,
             };
 
-            let records = find_patient_list(&resp, None);
+            let RecordsFetch::Complete(records) = records_fetch else {
+                continue;
+            };
             if let Some(record_id) = match_online_record_id(&records, row_exam_date.as_deref()) {
                 matched_online += 1;
                 state.unmatched_rows.remove(&row.row_index);
@@ -389,6 +398,7 @@ impl HsskAutofillService {
             let raw_key = row.dedup_key(&slim_mapping);
             let mut found = self.store.lookup_record_id(&ns, &raw_key)?;
 
+            let mut coerced_opt = None;
             let mut coerced_key_opt = None;
             if found.is_none() {
                 let coerced = coerce_row(row, &slim_mapping, module.schema());
@@ -396,6 +406,47 @@ impl HsskAutofillService {
                 if coerced_key != raw_key {
                     found = self.store.lookup_record_id(&ns, &coerced_key)?;
                     coerced_key_opt = Some(coerced_key);
+                }
+                coerced_opt = Some(coerced);
+            }
+
+            if found.is_none()
+                && let Some(dcol) = date_col.as_deref()
+            {
+                let dmy_date = row
+                    .raw
+                    .get(dcol)
+                    .and_then(ops::normalize_exam_date_cell)
+                    .or_else(|| row.cell_str(dcol).and_then(ops::normalize_exam_date_str))
+                    .or_else(|| {
+                        coerced_opt
+                            .as_ref()
+                            .and_then(|c| c.exam_date())
+                            .as_deref()
+                            .and_then(ops::normalize_exam_date_str)
+                    });
+                if let Some(dmy) = dmy_date {
+                    let id_raw = row.cell_str(&slim_mapping.identifier.column);
+                    let id_coerced = coerced_opt.as_ref().and_then(|c| c.identifier());
+                    let mut candidate_keys = Vec::with_capacity(2);
+                    if let Some(ident) = id_raw {
+                        candidate_keys.push(make_dedup_key(Some(ident), Some(&dmy)));
+                    }
+                    if let Some(ident_c) = id_coerced.as_deref()
+                        && Some(ident_c) != id_raw
+                    {
+                        candidate_keys.push(make_dedup_key(Some(ident_c), Some(&dmy)));
+                    }
+                    for dmy_key in candidate_keys {
+                        if dmy_key != raw_key
+                            && coerced_key_opt.as_deref() != Some(dmy_key.as_str())
+                        {
+                            found = self.store.lookup_record_id(&ns, &dmy_key)?;
+                            if found.is_some() {
+                                break;
+                            }
+                        }
+                    }
                 }
             }
 
@@ -445,6 +496,136 @@ fn is_abort_error(err: &NexaError) -> bool {
         err,
         NexaError::BatchCancelled | NexaError::AuthExpired(_) | NexaError::RateLimited(_)
     )
+}
+
+enum RecordsFetch {
+    Complete(Vec<Map<String, Value>>),
+    Incomplete,
+}
+
+#[derive(Default, Debug, Clone, Copy)]
+struct PaginationMeta {
+    total_elements: Option<usize>,
+    total_pages: Option<usize>,
+    last: Option<bool>,
+}
+
+fn json_usize(val: Option<&Value>) -> Option<usize> {
+    match val {
+        Some(Value::Number(n)) => n.as_u64().and_then(|u| usize::try_from(u).ok()),
+        Some(Value::String(s)) => s.trim().parse::<usize>().ok(),
+        _ => None,
+    }
+}
+
+fn extract_pagination_meta(data: &Value) -> PaginationMeta {
+    const ENVELOPE_KEYS: &[&str] = &["data", "result", "response", "body", "page"];
+    let Some(map) = data.as_object() else {
+        return PaginationMeta::default();
+    };
+    let meta = PaginationMeta {
+        total_elements: json_usize(map.get("totalElements")),
+        total_pages: json_usize(map.get("totalPages")),
+        last: map.get("last").and_then(Value::as_bool),
+    };
+    if meta.total_elements.is_some() || meta.total_pages.is_some() || meta.last.is_some() {
+        return meta;
+    }
+    for &key in ENVELOPE_KEYS {
+        if let Some(inner) = map.get(key) {
+            let nested = extract_pagination_meta(inner);
+            if nested.total_elements.is_some()
+                || nested.total_pages.is_some()
+                || nested.last.is_some()
+            {
+                return nested;
+            }
+        }
+    }
+    PaginationMeta::default()
+}
+
+/// Paginate `MEDICAL_RECORDS_GET_ALL_PATH` with deduplication by `medicalRecordId`, returning
+/// `Incomplete` if pagination hits `max_pages` or `totalElements` exceeds fetched unique records.
+async fn fetch_all_patient_records(
+    transport: DynTransport<'_>,
+    patient_id: &Value,
+    page_size: usize,
+    max_pages: usize,
+) -> Result<RecordsFetch, NexaError> {
+    if page_size == 0 || max_pages == 0 {
+        return Ok(RecordsFetch::Incomplete);
+    }
+
+    let mut collected: Vec<Map<String, Value>> = Vec::new();
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    let mut observed_total_elements: Option<usize> = None;
+
+    for page in 0..max_pages {
+        if transport.is_cancelled() {
+            return Err(NexaError::BatchCancelled);
+        }
+
+        let resp = transport
+            .post_json(
+                MEDICAL_RECORDS_GET_ALL_PATH,
+                &json!({ "patientId": patient_id, "page": page, "size": page_size }),
+            )
+            .await?;
+
+        let meta = extract_pagination_meta(&resp);
+        if let Some(total) = meta.total_elements {
+            observed_total_elements =
+                Some(observed_total_elements.map_or(total, |prev| prev.max(total)));
+        }
+
+        let records = find_patient_list(&resp, None);
+        let page_len = records.len();
+        let mut new_unique = 0usize;
+        for rec in records {
+            if let Some(rid) = extract_non_null_record_id(&rec) {
+                if seen_ids.insert(rid) {
+                    collected.push(rec);
+                    new_unique += 1;
+                }
+            } else if !collected.iter().any(|existing| existing == &rec) {
+                collected.push(rec);
+                new_unique += 1;
+            }
+        }
+
+        let missing_total = observed_total_elements.is_some_and(|total| total > collected.len());
+        if page_len == 0 || new_unique == 0 {
+            return Ok(if missing_total {
+                RecordsFetch::Incomplete
+            } else {
+                RecordsFetch::Complete(collected)
+            });
+        }
+
+        if meta.last == Some(true) || meta.total_pages.is_some_and(|tp| page + 1 >= tp) {
+            return Ok(if missing_total {
+                RecordsFetch::Incomplete
+            } else {
+                RecordsFetch::Complete(collected)
+            });
+        }
+
+        let more_by_meta =
+            meta.last == Some(false) || meta.total_pages.is_some_and(|tp| page + 1 < tp);
+        let need_next_page = missing_total
+            || more_by_meta
+            || (page_len >= page_size && observed_total_elements.is_none());
+
+        if !need_next_page {
+            return Ok(RecordsFetch::Complete(collected));
+        }
+        if page + 1 >= max_pages {
+            return Ok(RecordsFetch::Incomplete);
+        }
+    }
+
+    Ok(RecordsFetch::Incomplete)
 }
 
 struct ParsedOnlineRecord {
@@ -1232,16 +1413,32 @@ fn write_calamine_cell(
             Some(naive) => {
                 let d = naive.date();
                 let t = naive.time();
-                let edt = ExcelDateTime::from_ymd(d.year() as u16, d.month() as u8, d.day() as u8)
-                    .and_then(|e| e.and_hms(t.hour() as u16, t.minute() as u8, t.second() as u8))
-                    .map_err(|e| NexaError::Excel(format!("Invalid datetime cell: {e}")))?;
-                let fmt = if t == NaiveTime::MIN {
-                    &formats.date
+                let edt_opt = if (1900..=9999).contains(&d.year()) {
+                    ExcelDateTime::from_ymd(d.year() as u16, d.month() as u8, d.day() as u8)
+                        .and_then(|e| {
+                            e.and_hms(t.hour() as u16, t.minute() as u8, t.second() as u8)
+                        })
+                        .ok()
                 } else {
-                    &formats.datetime
+                    None
                 };
-                ws.write_datetime_with_format(row, col, &edt, fmt)
+                if let Some(edt) = edt_opt {
+                    let fmt = if t == NaiveTime::MIN {
+                        &formats.date
+                    } else {
+                        &formats.datetime
+                    };
+                    ws.write_datetime_with_format(row, col, &edt, fmt)
+                        .map(|_| ())
+                } else {
+                    ws.write_string_with_format(
+                        row,
+                        col,
+                        naive.format("%Y-%m-%d %H:%M:%S").to_string(),
+                        &formats.text,
+                    )
                     .map(|_| ())
+                }
             }
             None => ws
                 .write_number_with_format(row, col, dt.as_f64(), &formats.float)

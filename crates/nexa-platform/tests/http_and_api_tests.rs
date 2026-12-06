@@ -860,3 +860,170 @@ async fn post_multipart_text_once_retries_on_429_and_idempotent_post_json_retrie
     assert_eq!(search_ok, json!({"items": []}));
     assert_eq!(client.consecutive_failures(), 0);
 }
+
+#[tokio::test]
+async fn throttled_client_clamps_extreme_retry_after_and_guards_non_finite_throttle() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/huge-retry-after"))
+        .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "1e20"))
+        .expect(2)
+        .mount(&server)
+        .await;
+
+    // 1. Default clamp floor (300.0s when backoff_cap <= 300.0)
+    let cancel1 = CancellationToken::new();
+    let cancel1_cb = cancel1.clone();
+    let logs1: Arc<Mutex<Vec<LogEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let logs1_cb = logs1.clone();
+    let mut client1 = ThrottledApiClient::new(
+        server.uri(),
+        native_headers(),
+        fast_throttle(),
+        cancel1,
+        Some(Arc::new(move |ev| {
+            logs1_cb.lock().unwrap().push(ev);
+            cancel1_cb.cancel();
+        })),
+    )
+    .unwrap();
+
+    let t0 = Instant::now();
+    let err1 = client1
+        .post("/huge-retry-after", Some(&json!({})))
+        .await
+        .unwrap_err();
+    assert!(matches!(err1, NexaError::BatchCancelled));
+    assert!(t0.elapsed() < Duration::from_millis(500));
+    {
+        let captured = logs1.lock().unwrap();
+        assert_eq!(captured.len(), 1);
+        assert_eq!(captured[0].code, Some(MessageCode::LogRetry));
+        assert_eq!(captured[0].params.get("delay"), Some(&json!("300.0")));
+    }
+
+    // 2. Higher backoff_cap (450.0s) raises the Retry-After clamp ceiling accordingly
+    let cancel2 = CancellationToken::new();
+    let cancel2_cb = cancel2.clone();
+    let logs2: Arc<Mutex<Vec<LogEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let logs2_cb = logs2.clone();
+    let mut high_cap = fast_throttle();
+    high_cap.backoff_cap = 450.0;
+    let mut client2 = ThrottledApiClient::new(
+        server.uri(),
+        native_headers(),
+        high_cap,
+        cancel2,
+        Some(Arc::new(move |ev| {
+            logs2_cb.lock().unwrap().push(ev);
+            cancel2_cb.cancel();
+        })),
+    )
+    .unwrap();
+
+    let err2 = client2
+        .post("/huge-retry-after", Some(&json!({})))
+        .await
+        .unwrap_err();
+    assert!(matches!(err2, NexaError::BatchCancelled));
+    {
+        let captured = logs2.lock().unwrap();
+        assert_eq!(captured.len(), 1);
+        assert_eq!(captured[0].params.get("delay"), Some(&json!("450.0")));
+    }
+
+    // 3. Non-finite/negative throttle parameters must never panic during throttle or backoff
+    Mock::given(method("POST"))
+        .and(path("/nan-throttle"))
+        .respond_with(SeqResponder(Arc::new(Mutex::new(vec![
+            ResponseTemplate::new(503),
+            ResponseTemplate::new(200).set_body_json(json!({"ok": true})),
+        ]))))
+        .expect(2)
+        .mount(&server)
+        .await;
+
+    let bad_throttle = HttpThrottleConfig {
+        request_delay: f64::NAN,
+        jitter: f64::INFINITY,
+        max_retries: 1,
+        backoff_base: f64::NAN,
+        backoff_cap: 0.0,
+        circuit_breaker_threshold: 3,
+        connect_timeout: f64::NAN,
+        read_timeout: f64::NEG_INFINITY,
+    };
+    let mut client3 = ThrottledApiClient::new(
+        server.uri(),
+        native_headers(),
+        bad_throttle,
+        CancellationToken::new(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        client3
+            .post("/nan-throttle", Some(&json!({})))
+            .await
+            .unwrap(),
+        json!({"ok": true})
+    );
+
+    // Non-finite backoff_cap falls back safely and cancels cleanly without panicking
+    Mock::given(method("POST"))
+        .and(path("/inf-cap"))
+        .respond_with(ResponseTemplate::new(503))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let inf_cap_throttle = HttpThrottleConfig {
+        request_delay: f64::NAN,
+        jitter: -0.5,
+        max_retries: 1,
+        backoff_base: f64::INFINITY,
+        backoff_cap: f64::NEG_INFINITY,
+        circuit_breaker_threshold: 3,
+        connect_timeout: -2.0,
+        read_timeout: f64::NAN,
+    };
+    let cancel3 = CancellationToken::new();
+    let cancel3_cb = cancel3.clone();
+    let mut client4 = ThrottledApiClient::new(
+        server.uri(),
+        native_headers(),
+        inf_cap_throttle,
+        cancel3,
+        Some(Arc::new(move |_| {
+            cancel3_cb.cancel();
+        })),
+    )
+    .unwrap();
+    let res4 = client4.post("/inf-cap", Some(&json!({}))).await;
+    assert!(matches!(res4, Err(NexaError::BatchCancelled)));
+
+    // Negative jitter / NaN request_delay on 200 OK completes cleanly
+    Mock::given(method("GET"))
+        .and(path("/nan-ok"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok": "clean"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut client5 = ThrottledApiClient::new(
+        server.uri(),
+        native_headers(),
+        HttpThrottleConfig {
+            request_delay: f64::NAN,
+            jitter: -0.5,
+            max_retries: 0,
+            ..fast_throttle()
+        },
+        CancellationToken::new(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        client5.get("/nan-ok", None).await.unwrap(),
+        json!({"ok": "clean"})
+    );
+}

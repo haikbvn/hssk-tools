@@ -810,6 +810,52 @@ fn resolve_execution_mode_with_reader(
     }
 }
 
+fn confirm_reset_ledger_with_reader(is_tty: bool, reader: &mut dyn BufRead) -> Result<bool> {
+    println!(
+        "⚠️  --reset-ledger will clear the deduplication ledger for this module before running."
+    );
+    if !is_tty {
+        println!("Aborted (no interactive input; pass --yes to confirm --reset-ledger).");
+        return Ok(false);
+    }
+    print!("   Reset deduplication ledger and continue? [y/N]: ");
+    io::stdout().flush()?;
+
+    let mut line = String::new();
+    let bytes = reader.read_line(&mut line)?;
+    if bytes == 0 {
+        println!("Aborted (no interactive input).");
+        return Ok(false);
+    }
+    if !parse_confirm_answer(&line) {
+        println!("Aborted.");
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+fn resolve_reset_ledger_confirmation_with_reader(
+    reset_ledger: bool,
+    yes: bool,
+    is_tty: bool,
+    reader: &mut dyn BufRead,
+) -> Result<bool> {
+    if !reset_ledger || yes {
+        return Ok(true);
+    }
+    confirm_reset_ledger_with_reader(is_tty, reader)
+}
+
+fn resolve_reset_ledger_confirmation(reset_ledger: bool, yes: bool) -> Result<bool> {
+    if !reset_ledger || yes {
+        return Ok(true);
+    }
+    let stdin = io::stdin();
+    let is_tty = stdin.is_terminal();
+    let mut lock = stdin.lock();
+    resolve_reset_ledger_confirmation_with_reader(reset_ledger, yes, is_tty, &mut lock)
+}
+
 fn resolve_execution_mode(commit: bool, yes: bool, action: &str) -> Result<Option<ExecutionMode>> {
     let stdin = io::stdin();
     let is_tty = stdin.is_terminal();
@@ -844,10 +890,14 @@ async fn cmd_batch(
         .mapping_service()
         .load_for_mode(&*module, batch_mode, args.mapping.as_deref())?;
 
+    let reset_ledger = reset_ledger && batch_mode == BatchMode::Create;
     let Some(execution_mode) = resolve_execution_mode(args.commit, args.yes, confirm_action)?
     else {
         return Ok(ExitCode::from(1));
     };
+    if !resolve_reset_ledger_confirmation(reset_ledger, args.yes)? {
+        return Ok(ExitCode::from(1));
+    }
     let dry_run = execution_mode.is_dry_run();
 
     let cancel = CancellationToken::new();
@@ -884,7 +934,7 @@ async fn cmd_batch(
         limit: args.limit,
         delay_override: args.delay,
         retry_pending,
-        reset_ledger: reset_ledger && batch_mode == BatchMode::Create,
+        reset_ledger,
         token: Some(Zeroizing::new(token_data.token)),
         token_exp_unix: token_data.exp,
         profile: None,
@@ -1053,6 +1103,31 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn reset_ledger_confirmation_gating_works_even_on_dry_run() {
+        let mut r = Cursor::new(b"y\n".to_vec());
+        assert!(
+            resolve_reset_ledger_confirmation_with_reader(false, false, false, &mut r).unwrap()
+        );
+
+        let mut r = Cursor::new(Vec::<u8>::new());
+        assert!(resolve_reset_ledger_confirmation_with_reader(true, true, false, &mut r).unwrap());
+
+        let mut r = Cursor::new(b"y\n".to_vec());
+        assert!(
+            !resolve_reset_ledger_confirmation_with_reader(true, false, false, &mut r).unwrap()
+        );
+
+        let mut r = Cursor::new(Vec::<u8>::new());
+        assert!(!resolve_reset_ledger_confirmation_with_reader(true, false, true, &mut r).unwrap());
+
+        let mut r = Cursor::new(b"n\n".to_vec());
+        assert!(!resolve_reset_ledger_confirmation_with_reader(true, false, true, &mut r).unwrap());
+
+        let mut r = Cursor::new(b"yes\n".to_vec());
+        assert!(resolve_reset_ledger_confirmation_with_reader(true, false, true, &mut r).unwrap());
     }
 
     #[test]

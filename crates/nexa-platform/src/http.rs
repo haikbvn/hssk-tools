@@ -37,34 +37,38 @@ impl Default for HttpThrottleConfig {
     }
 }
 
+fn env_parse_finite_non_neg(key: &str) -> Option<f64> {
+    env_parse::<f64>(key).filter(|v| v.is_finite() && *v >= 0.0)
+}
+
 impl HttpThrottleConfig {
     /// Load throttle overrides from `<prefix>_*` env vars, falling back to `fallback` per field.
     pub fn from_env_with_prefix(prefix: &str, fallback: &Self) -> Self {
         let p = prefix.trim_end_matches('_');
         let mut cfg = fallback.clone();
 
-        if let Some(v) = env_parse::<f64>(&format!("{p}_REQUEST_DELAY")) {
+        if let Some(v) = env_parse_finite_non_neg(&format!("{p}_REQUEST_DELAY")) {
             cfg.request_delay = v;
         }
-        if let Some(v) = env_parse::<f64>(&format!("{p}_JITTER")) {
+        if let Some(v) = env_parse_finite_non_neg(&format!("{p}_JITTER")) {
             cfg.jitter = v;
         }
         if let Some(v) = env_parse::<u32>(&format!("{p}_MAX_RETRIES")) {
             cfg.max_retries = v;
         }
-        if let Some(v) = env_parse::<f64>(&format!("{p}_BACKOFF_BASE")) {
+        if let Some(v) = env_parse_finite_non_neg(&format!("{p}_BACKOFF_BASE")) {
             cfg.backoff_base = v;
         }
-        if let Some(v) = env_parse::<f64>(&format!("{p}_BACKOFF_CAP")) {
+        if let Some(v) = env_parse_finite_non_neg(&format!("{p}_BACKOFF_CAP")) {
             cfg.backoff_cap = v;
         }
         if let Some(v) = env_parse::<usize>(&format!("{p}_CIRCUIT_BREAKER_THRESHOLD")) {
             cfg.circuit_breaker_threshold = v;
         }
-        if let Some(v) = env_parse::<f64>(&format!("{p}_CONNECT_TIMEOUT")) {
+        if let Some(v) = env_parse_finite_non_neg(&format!("{p}_CONNECT_TIMEOUT")) {
             cfg.connect_timeout = v;
         }
-        if let Some(v) = env_parse::<f64>(&format!("{p}_READ_TIMEOUT")) {
+        if let Some(v) = env_parse_finite_non_neg(&format!("{p}_READ_TIMEOUT")) {
             cfg.read_timeout = v;
         }
 
@@ -110,14 +114,24 @@ impl HeaderProfile {
     }
 }
 
+fn sanitize_timeout_secs(raw: f64, default_secs: f64) -> Duration {
+    let secs = if raw.is_finite() && raw >= 0.0 {
+        raw.max(0.1)
+    } else {
+        default_secs
+    };
+    Duration::try_from_secs_f64(secs).unwrap_or_else(|_| Duration::from_secs_f64(default_secs))
+}
+
 /// Build a redirect-disabled HTTP client with explicit connect and request timeouts.
 pub fn build_http_client(
     default_headers: Option<HeaderMap>,
     connect_timeout_secs: f64,
     read_timeout_secs: f64,
 ) -> Result<Client, reqwest::Error> {
-    let connect_timeout = Duration::from_secs_f64(connect_timeout_secs.max(0.1));
-    let read_timeout = Duration::from_secs_f64(read_timeout_secs.max(0.1));
+    let defaults = HttpThrottleConfig::default();
+    let connect_timeout = sanitize_timeout_secs(connect_timeout_secs, defaults.connect_timeout);
+    let read_timeout = sanitize_timeout_secs(read_timeout_secs, defaults.read_timeout);
 
     let mut builder = Client::builder()
         .redirect(redirect::Policy::none())

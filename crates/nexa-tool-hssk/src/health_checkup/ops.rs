@@ -22,7 +22,7 @@ fn examination_date_column(mapping: &MappingConfig) -> Option<&str> {
         .find_map(|(col, spec)| (spec.target == "examinationDate").then_some(col.as_str()))
 }
 
-fn normalize_exam_date_str(raw: &str) -> Option<String> {
+pub(crate) fn normalize_exam_date_str(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -33,7 +33,7 @@ fn normalize_exam_date_str(raw: &str) -> Option<String> {
     Some(trimmed.to_string())
 }
 
-fn normalize_exam_date_cell(cell: &CellValue) -> Option<String> {
+pub(crate) fn normalize_exam_date_cell(cell: &CellValue) -> Option<String> {
     match cell {
         CellValue::Empty => None,
         CellValue::DateTime(dt) => Some(dt.format("%d/%m/%Y").to_string()),

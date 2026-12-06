@@ -417,7 +417,11 @@ pub fn coerce_one(
                     .map_err(|e| format!("invalid default_time '{default_t}': {e}"))?;
                 dt = dt.date().and_time(parsed_t);
             }
-            Ok(Value::String(dt.format(&spec.out_format).to_string()))
+            use std::fmt::Write as _;
+            let mut formatted = String::new();
+            write!(&mut formatted, "{}", dt.format(&spec.out_format))
+                .map_err(|_| format!("invalid datetime out_format '{}'", spec.out_format))?;
+            Ok(Value::String(formatted))
         }
         ColumnType::List => {
             let text = match value {

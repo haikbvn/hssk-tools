@@ -12,7 +12,8 @@ use tempfile::tempdir;
 use nexa_platform::errors::NexaError;
 use nexa_platform::events::{Language, MessageCode, Msg, render_en};
 use nexa_tabular::excel::coerce::{
-    RowResult, check_row_facility_mismatch, coerce_cells, coerce_row, extract_row_facility_code,
+    RowResult, check_row_facility_mismatch, coerce_cells, coerce_one, coerce_row,
+    extract_row_facility_code,
 };
 use nexa_tabular::excel::export_writer::{ExportFormat, ExportWriter, write_export};
 use nexa_tabular::excel::failed_rows::{
@@ -27,9 +28,9 @@ use nexa_tabular::excel::template::{
     TemplateOptions, WardCatalogRow, make_template, make_template_with_catalogs,
 };
 use nexa_tabular::mapping::{
-    SearchSpec, filter_delete_mapping, filter_update_mapping, load_mapping_for_schema,
-    load_mapping_or_default, merge_overlay_yaml, parse_mapping_for_schema, parse_mapping_str,
-    save_record_defaults_for_schema, seed_default_mapping, validate_mapping,
+    ColumnSpec, ColumnType, SearchSpec, filter_delete_mapping, filter_update_mapping,
+    load_mapping_for_schema, load_mapping_or_default, merge_overlay_yaml, parse_mapping_for_schema,
+    parse_mapping_str, save_record_defaults_for_schema, seed_default_mapping, validate_mapping,
 };
 use nexa_tabular::schema::{
     ExampleVal, ExportSource, FieldDefault, FieldGroup, FieldKind, FieldMeta, FieldSection,
@@ -4663,4 +4664,108 @@ defaults:
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].cell_str("Mã dòng"), Some("ROW-001"));
     assert_eq!(rows[1].cell_str("Ghi chú"), Some("Done"));
+}
+
+#[test]
+fn invalid_datetime_out_format_returns_err_in_mapping_and_coerce_without_panic() {
+    let schema = TestRecordSchema;
+    for bad_fmt in ["%Q", "%"] {
+        let bad_yaml =
+            TEST_BASE_MAPPING_YAML.replace("\"%d/%m/%Y %H:%M:%S\"", &format!("\"{bad_fmt}\""));
+        let err = parse_mapping_for_schema(&bad_yaml, None, &schema, "bad-fmt").unwrap_err();
+        assert!(
+            matches!(err, NexaError::Config(ref msg) if msg.contains("out_format")),
+            "expected Config error mentioning out_format for {bad_fmt:?}, got {err:?}"
+        );
+
+        let mut cfg =
+            parse_mapping_for_schema(TEST_BASE_MAPPING_YAML, None, &schema, "valid").unwrap();
+        cfg.columns.get_mut("Ngày khám").unwrap().out_format = bad_fmt.to_string();
+        assert!(matches!(
+            validate_mapping(&cfg, &schema).unwrap_err(),
+            NexaError::Config(_)
+        ));
+
+        let spec = ColumnSpec {
+            target: "examinationDate".to_string(),
+            col_type: ColumnType::Datetime,
+            required: true,
+            out_format: bad_fmt.to_string(),
+            default_time: None,
+            options: Vec::new(),
+            strict: None,
+        };
+        let cell = CellValue::String("17/06/2026".to_string());
+        let coerce_err = coerce_one(&cell, &spec, None).unwrap_err();
+        assert!(
+            coerce_err.contains("out_format"),
+            "expected out_format error from coerce_one, got {coerce_err}"
+        );
+
+        let mut raw = IndexMap::new();
+        raw.insert(
+            "Mã định danh".to_string(),
+            CellValue::String("027148003240".to_string()),
+        );
+        raw.insert("Ngày khám".to_string(), cell);
+        raw.insert(
+            "Giờ kết thúc".to_string(),
+            CellValue::String("17/06/2026 09:00:00".to_string()),
+        );
+        let row = RawRow::new(2, raw.keys().cloned().collect(), raw);
+        let res = coerce_row(&row, &cfg, &schema);
+        assert!(!res.ok());
+        assert!(
+            res.errors
+                .iter()
+                .any(|e| e.code == MessageCode::CoerceCannotParse)
+        );
+    }
+}
+
+#[test]
+fn failed_rows_xlsx_writes_pre_1900_datetime_as_text_without_error() {
+    let dir = tempdir().unwrap();
+    let headers = vec!["Mã định danh".to_string(), "Ngày sinh".to_string()];
+
+    let pre_1900 = NaiveDateTime::new(
+        NaiveDate::from_ymd_opt(1899, 12, 31).unwrap(),
+        NaiveTime::from_hms_opt(8, 30, 0).unwrap(),
+    );
+    let very_old = NaiveDateTime::new(
+        NaiveDate::from_ymd_opt(1850, 5, 20).unwrap(),
+        NaiveTime::from_hms_opt(0, 0, 0).unwrap(),
+    );
+
+    let mut r1 = IndexMap::new();
+    r1.insert("Mã định danh".into(), CellValue::String("001".into()));
+    r1.insert("Ngày sinh".into(), CellValue::DateTime(pre_1900));
+    let raw1 = RawRow::new(2, headers.clone(), r1);
+
+    let mut r2 = IndexMap::new();
+    r2.insert("Mã định danh".into(), CellValue::String("002".into()));
+    r2.insert("Ngày sinh".into(), CellValue::DateTime(very_old));
+    let raw2 = RawRow::new(3, headers, r2);
+
+    let failed = vec![
+        FailedRowEntry {
+            raw_row: &raw1,
+            diagnostic: "Ngày sinh trước 1900".to_string(),
+        },
+        FailedRowEntry {
+            raw_row: &raw2,
+            diagnostic: "Ngày sinh năm 1850".to_string(),
+        },
+    ];
+
+    let out = write_failed_rows_in_dir(dir.path(), &failed)
+        .unwrap()
+        .expect("failed_rows.xlsx should be written");
+
+    let mut wb = open_workbook_auto(&out).unwrap();
+    let range = wb.worksheet_range("Dữ liệu").unwrap();
+    let rows: Vec<Vec<Data>> = range.rows().map(|r| r.to_vec()).collect();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[1][1], Data::String("1899-12-31 08:30:00".to_string()));
+    assert_eq!(rows[2][1], Data::String("1850-05-20 00:00:00".to_string()));
 }

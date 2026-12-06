@@ -1282,6 +1282,7 @@ async fn mock_standalone_offline_utility_runs_with_noop_transport_without_hssk_c
         settings: settings.clone(),
         throttle: fast_throttle(),
         retry_pending: false,
+        reset_ledger: false,
         cancel: cancel.clone(),
         token_exp_unix: None,
     };
@@ -1552,6 +1553,7 @@ async fn mock_second_external_portal_is_completely_isolated_from_hssk() {
         settings: settings.clone(),
         throttle: fast_throttle(),
         retry_pending: false,
+        reset_ledger: false,
         cancel,
         token_exp_unix: loaded_portal_token.exp,
     };
@@ -1651,4 +1653,93 @@ async fn mock_second_external_portal_is_completely_isolated_from_hssk() {
     let ui_after = UiSettings::load(&settings).expect("reload ui");
     assert!(ui_after.tool_settings.contains_key("hssk"));
     assert!(!ui_after.tool_settings.contains_key("mock-portal"));
+}
+
+// ── Test 6: Same-second multi-tool runs do not collide on run_id ──
+
+#[tokio::test]
+async fn same_second_multi_tool_runs_both_exist_in_runs_without_collision() {
+    let tmp = TempDir::new().expect("tempdir");
+    let settings = test_settings(&tmp);
+    let store: Arc<dyn StateStore> = Arc::new(SqliteStore::open_in_memory().expect("sqlite"));
+    let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
+
+    let mut registry = ToolRegistry::with_builtin_tools();
+    registry.register(Arc::new(MockOfflineTool::new(
+        "offline-cleaner",
+        "clean",
+        ToolCategory::LocalUtilities,
+        "Offline Cleaner",
+    )));
+    registry.register(Arc::new(MockPortalTool::new(
+        "mock-portal",
+        "mock-portal",
+        "submit",
+        "Mock Portal",
+    )));
+    let runtime = AppRuntime::with_backends_and_registry(
+        settings.clone(),
+        store.clone(),
+        secrets,
+        HsskConfig::default(),
+        registry,
+    );
+
+    let input_path = tmp.path().join("shared_input.xlsx");
+    write_simple_workbook(&input_path, &[("KEY-1", "payload")]);
+    let opts = RunOptions {
+        input_path,
+        mapping: simple_mapping(),
+        mode: ExecutionMode::DryRun,
+        limit: None,
+        settings,
+        throttle: fast_throttle(),
+        retry_pending: false,
+        reset_ledger: false,
+        cancel: CancellationToken::new(),
+        token_exp_unix: None,
+    };
+
+    let mut op1 = OfflineCleanOp::new();
+    let mut op2 = MockPortalSubmitOp;
+    let schema1 = SimpleSchema("clean");
+    let schema2 = SimpleSchema("submit");
+    let mut t1 = NoopTransport;
+    let mut t2 = NoopTransport;
+
+    let callbacks = Callbacks::default();
+
+    let (out1, out2) = tokio::join!(
+        BatchRunner::run(
+            &mut op1,
+            &schema1,
+            &mut t1,
+            store.as_ref(),
+            &opts,
+            &callbacks,
+        ),
+        BatchRunner::run(
+            &mut op2,
+            &schema2,
+            &mut t2,
+            store.as_ref(),
+            &opts,
+            &callbacks,
+        ),
+    );
+    let out1 = out1.expect("offline-cleaner dry-run");
+    let out2 = out2.expect("mock-portal dry-run");
+
+    assert!(out1.run_id.starts_with("offline-cleaner-run-"));
+    assert!(out2.run_id.starts_with("mock-portal-run-"));
+    assert_ne!(out1.run_id, out2.run_id);
+
+    let all_runs = runtime
+        .history()
+        .list_runs(&RunFilter::default())
+        .expect("list runs");
+    assert_eq!(all_runs.len(), 2);
+    let ids: HashSet<&str> = all_runs.iter().map(|r| r.id.as_str()).collect();
+    assert!(ids.contains(out1.run_id.as_str()));
+    assert!(ids.contains(out2.run_id.as_str()));
 }

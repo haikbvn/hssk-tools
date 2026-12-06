@@ -308,6 +308,10 @@ pub fn validate_mapping(
         )));
     }
 
+    let sample_dt = chrono::NaiveDate::from_ymd_opt(2026, 1, 15)
+        .and_then(|d| d.and_hms_opt(12, 30, 0))
+        .expect("valid sample datetime");
+
     for (col, spec) in &mapping.columns {
         if find_field(schema, &spec.target).is_none() {
             return Err(NexaError::Config(format!(
@@ -315,6 +319,16 @@ pub fn validate_mapping(
                 spec.target,
                 schema.module_id()
             )));
+        }
+        if spec.col_type == ColumnType::Datetime {
+            use std::fmt::Write as _;
+            let mut formatted = String::new();
+            if write!(&mut formatted, "{}", sample_dt.format(&spec.out_format)).is_err() {
+                return Err(NexaError::Config(format!(
+                    "column '{col}' has invalid datetime out_format '{}'",
+                    spec.out_format
+                )));
+            }
         }
     }
 

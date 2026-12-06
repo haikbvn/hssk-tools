@@ -285,7 +285,9 @@ impl ThrottledApiClient {
         if !delay_secs.is_finite() || delay_secs <= 0.0 {
             return Ok(());
         }
-        let duration = Duration::from_secs_f64(delay_secs);
+        let Ok(duration) = Duration::try_from_secs_f64(delay_secs.min(3600.0)) else {
+            return Ok(());
+        };
         tokio::select! {
             biased;
             _ = self.cancel.cancelled() => Err(NexaError::BatchCancelled),
@@ -296,13 +298,20 @@ impl ThrottledApiClient {
     async fn throttle(&mut self) -> Result<(), NexaError> {
         if let Some(last) = self.last_request {
             let elapsed = last.elapsed().as_secs_f64();
-            let wait = self.throttle.request_delay - elapsed;
+            let request_delay =
+                if self.throttle.request_delay.is_finite() && self.throttle.request_delay >= 0.0 {
+                    self.throttle.request_delay
+                } else {
+                    0.0
+                };
+            let wait = request_delay - elapsed;
             if wait > 0.0 {
                 self.wait_interruptible(wait).await?;
             }
         }
-        if self.throttle.jitter > 0.0 {
-            let jitter_wait = rand::random_range(0.0..=self.throttle.jitter);
+        let jitter = self.throttle.jitter;
+        if jitter.is_finite() && jitter > 0.0 {
+            let jitter_wait = rand::random_range(0.0..=jitter);
             if jitter_wait > 0.0 {
                 self.wait_interruptible(jitter_wait).await?;
             }
@@ -312,14 +321,26 @@ impl ThrottledApiClient {
     }
 
     async fn backoff(&self, attempt: u32, retry_after: Option<f64>) -> Result<(), NexaError> {
+        let defaults = HttpThrottleConfig::default();
+        let backoff_base =
+            if self.throttle.backoff_base.is_finite() && self.throttle.backoff_base >= 0.0 {
+                self.throttle.backoff_base
+            } else {
+                defaults.backoff_base
+            };
+        let backoff_cap =
+            if self.throttle.backoff_cap.is_finite() && self.throttle.backoff_cap >= 0.0 {
+                self.throttle.backoff_cap
+            } else {
+                defaults.backoff_cap
+            };
+
         let delay = match retry_after {
-            Some(d) if d.is_finite() => d.max(0.0),
+            Some(d) if d.is_finite() && d >= 0.0 => d.min(backoff_cap.max(300.0)),
             _ => {
                 let factor = 2_f64.powi(attempt.min(30) as i32);
-                let capped = (self.throttle.backoff_base * factor)
-                    .min(self.throttle.backoff_cap)
-                    .max(0.0);
-                if capped > 0.0 {
+                let capped = (backoff_base * factor).min(backoff_cap).max(0.0);
+                if capped.is_finite() && capped > 0.0 {
                     rand::random_range(0.0..=capped)
                 } else {
                     0.0

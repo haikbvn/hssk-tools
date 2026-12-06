@@ -11,7 +11,7 @@ use serde_json::{Map, json};
 use tempfile::tempdir;
 use tokio_util::sync::CancellationToken;
 use wiremock::matchers::{method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
 use nexa_platform::config::AppSettings;
 use nexa_platform::errors::{MappingResolveError, NexaError, StorageError};
@@ -34,7 +34,7 @@ use nexa_tool_hssk::{
     HsskExportPresetService, HsskMappingService, HsskSessionService, HsskTool, HsskToolRuntime,
     HsskValidationService, MEDICAL_RECORDS_GET_ALL_PATH, MappingConfig, MappingSource,
     ModuleCapabilities, ModuleRegistry, NavGroup, OFFICIAL_FACILITY_COLUMN_HEADER, ProfileData,
-    ProfileOutcome, RecordSchema, SigninOutcome, TemplateCatalogOptions, TemplateMode,
+    ProfileOutcome, RecordSchema, RunLock, SigninOutcome, TemplateCatalogOptions, TemplateMode,
     TemplateOptions, check_facility_readiness, default_autofilled_output_path, hssk_vault,
     make_template, read_rows, resolve_facility_id,
 };
@@ -2238,4 +2238,358 @@ fn resolve_facility_id_prefers_profile_over_mapping_default() {
             source: FacilitySource::MappingDefault,
         }
     );
+}
+
+#[tokio::test]
+async fn autofill_online_paginates_past_50_and_detects_page2_duplicate() {
+    use wiremock::matchers::body_string_contains;
+
+    struct PagedRecordsResponder {
+        page0: Vec<serde_json::Value>,
+        page1: Vec<serde_json::Value>,
+        total_elements: usize,
+        total_pages: usize,
+    }
+
+    impl Respond for PagedRecordsResponder {
+        fn respond(&self, request: &Request) -> ResponseTemplate {
+            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+            let page = body["page"].as_u64().unwrap_or(0) as usize;
+            let (content, last) = match page {
+                0 => (self.page0.clone(), false),
+                1 => (self.page1.clone(), true),
+                _ => (Vec::new(), true),
+            };
+            ResponseTemplate::new(200).set_body_json(json!({
+                "data": {
+                    "content": content,
+                    "totalElements": self.total_elements,
+                    "totalPages": self.total_pages,
+                    "last": last
+                }
+            }))
+        }
+    }
+
+    let server = MockServer::start().await;
+    let dir = tempdir().unwrap();
+    let settings = AppSettings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+    let config = make_fast_config(&server.uri());
+    let mapping_svc = HsskMappingService::new(settings).with_workspace_config_dir(None);
+    let module = HealthCheckupModule;
+    let upd_mapping = mapping_svc
+        .load_for_mode(&module, BatchMode::Update, None)
+        .unwrap();
+    let store = Arc::new(SqliteStore::open_in_memory().unwrap());
+
+    // Patient 601: 50 items on page 0 (includes 20/06/2026) + 2 items on page 1 (includes a second 20/06/2026).
+    let mut p1_page0: Vec<serde_json::Value> = (0..49)
+        .map(|i| {
+            json!({
+                "medicalRecordId": 80000 + i,
+                "examinationDate": format!("{:02}-05-2026", (i % 28) + 1),
+            })
+        })
+        .collect();
+    p1_page0.push(json!({
+        "medicalRecordId": 80049,
+        "examinationDate": "20-06-2026",
+    }));
+    let p1_page1 = vec![
+        json!({
+            "medicalRecordId": 80050,
+            "examinationDate": "20-06-2026",
+        }),
+        json!({
+            "medicalRecordId": 80051,
+            "examinationDate": "21-06-2026",
+        }),
+    ];
+
+    // Patient 602: 50 items on page 0 (none on 25/06/2026) + 2 items on page 1 (unique match on 25/06/2026).
+    let p2_page0: Vec<serde_json::Value> = (0..50)
+        .map(|i| {
+            json!({
+                "medicalRecordId": 81000 + i,
+                "examinationDate": format!("{:02}-05-2026", (i % 28) + 1),
+            })
+        })
+        .collect();
+    let p2_page1 = vec![
+        json!({
+            "medicalRecordId": 81050,
+            "examinationDate": "24-06-2026",
+        }),
+        json!({
+            "medicalRecordId": 81051,
+            "examinationDate": "25-06-2026",
+        }),
+    ];
+
+    Mock::given(method("POST"))
+        .and(path(SEARCH_PATH))
+        .and(body_string_contains("079090002001"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {"content": [{"patientId": 601, "citizenIdentification": "079090002001"}]}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(SEARCH_PATH))
+        .and(body_string_contains("079090002002"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {"content": [{"patientId": 602, "citizenIdentification": "079090002002"}]}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path(MEDICAL_RECORDS_GET_ALL_PATH))
+        .and(body_string_contains("\"patientId\":601"))
+        .respond_with(PagedRecordsResponder {
+            page0: p1_page0,
+            page1: p1_page1,
+            total_elements: 52,
+            total_pages: 2,
+        })
+        .expect(2)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(MEDICAL_RECORDS_GET_ALL_PATH))
+        .and(body_string_contains("\"patientId\":602"))
+        .respond_with(PagedRecordsResponder {
+            page0: p2_page0,
+            page1: p2_page1,
+            total_elements: 52,
+            total_pages: 2,
+        })
+        .expect(2)
+        .mount(&server)
+        .await;
+
+    let input_path = dir.path().join("paginated_online.xlsx");
+    write_autofill_xlsx(
+        &input_path,
+        &[
+            ("079090002001", "20/06/2026", Some(72), None),
+            ("079090002002", "25/06/2026", Some(74), None),
+        ],
+    );
+
+    let autofill = HsskAutofillService::new(store, mapping_svc, config.clone());
+    let mut client =
+        HsskApiClient::new("test-token", config, CancellationToken::new(), None).unwrap();
+    let summary = autofill
+        .autofill_with_mapping_online(&module, &input_path, None, &upd_mapping, &mut client)
+        .await
+        .unwrap();
+
+    assert_eq!(summary.total_rows, 2);
+    assert_eq!(summary.matched, 1);
+    assert_eq!(summary.matched_online, 1);
+    assert_eq!(summary.unmatched, 1);
+
+    let mut out_wb = open_workbook_auto(&summary.output_path).unwrap();
+    let rows: Vec<Vec<Data>> = out_wb
+        .worksheet_range("Dữ liệu")
+        .unwrap()
+        .rows()
+        .map(|r| r.to_vec())
+        .collect();
+    assert_eq!(rows[1][3], Data::Empty);
+    assert_eq!(rows[2][3], Data::Float(81051.0));
+}
+
+#[tokio::test]
+async fn autofill_online_refuses_incomplete_truncated_response() {
+    use wiremock::matchers::body_string_contains;
+
+    struct TruncatedManyPagesResponder;
+
+    impl Respond for TruncatedManyPagesResponder {
+        fn respond(&self, request: &Request) -> ResponseTemplate {
+            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+            let page = body["page"].as_u64().unwrap_or(0) as usize;
+            let content: Vec<serde_json::Value> = (0..50)
+                .map(|i| {
+                    let id = page * 50 + i + 1;
+                    let date = if page == 0 && i == 0 {
+                        "17-06-2026".to_string()
+                    } else {
+                        format!("{:02}-05-2026", (i % 28) + 1)
+                    };
+                    json!({
+                        "medicalRecordId": id,
+                        "examinationDate": date,
+                    })
+                })
+                .collect();
+            ResponseTemplate::new(200).set_body_json(json!({
+                "data": {
+                    "content": content,
+                    "totalElements": 2000,
+                    "totalPages": 40,
+                    "last": false
+                }
+            }))
+        }
+    }
+
+    let server = MockServer::start().await;
+    let dir = tempdir().unwrap();
+    let settings = AppSettings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+    let config = make_fast_config(&server.uri());
+    let mapping_svc = HsskMappingService::new(settings).with_workspace_config_dir(None);
+    let module = HealthCheckupModule;
+    let upd_mapping = mapping_svc
+        .load_for_mode(&module, BatchMode::Update, None)
+        .unwrap();
+    let store = Arc::new(SqliteStore::open_in_memory().unwrap());
+
+    Mock::given(method("POST"))
+        .and(path(SEARCH_PATH))
+        .and(body_string_contains("079090003001"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {"content": [{"patientId": 701, "citizenIdentification": "079090003001"}]}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(MEDICAL_RECORDS_GET_ALL_PATH))
+        .and(body_string_contains("\"patientId\":701"))
+        .respond_with(TruncatedManyPagesResponder)
+        .expect(20)
+        .mount(&server)
+        .await;
+
+    let input_path = dir.path().join("truncated_online.xlsx");
+    write_autofill_xlsx(
+        &input_path,
+        &[("079090003001", "17/06/2026", Some(70), None)],
+    );
+
+    let autofill = HsskAutofillService::new(store, mapping_svc, config.clone());
+    let mut client =
+        HsskApiClient::new("test-token", config, CancellationToken::new(), None).unwrap();
+    let summary = autofill
+        .autofill_with_mapping_online(&module, &input_path, None, &upd_mapping, &mut client)
+        .await
+        .unwrap();
+
+    assert_eq!(summary.total_rows, 1);
+    assert_eq!(summary.matched, 0);
+    assert_eq!(summary.matched_online, 0);
+    assert_eq!(summary.unmatched, 1);
+}
+
+#[test]
+fn autofill_offline_matches_datetime_default_against_dmy_ledger() {
+    let dir = tempdir().unwrap();
+    let settings = AppSettings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+    let mapping_svc = HsskMappingService::new(settings).with_workspace_config_dir(None);
+    let module = HealthCheckupModule;
+    let mut upd_mapping = mapping_svc
+        .load_for_mode(&module, BatchMode::Update, None)
+        .unwrap();
+
+    // Simulate a mapping.yaml that omits `out_format` on `Ngày khám*`, inheriting
+    // ColumnType::Datetime's default `%d/%m/%Y %H:%M:%S` instead of `%d/%m/%Y`.
+    upd_mapping
+        .columns
+        .get_mut("Ngày khám*")
+        .unwrap()
+        .out_format = "%d/%m/%Y %H:%M:%S".to_string();
+
+    let store = Arc::new(SqliteStore::open_in_memory().unwrap());
+    store
+        .mark_done(
+            HC_LEDGER_NS,
+            "079090004001|17/06/2026",
+            Some("801"),
+            Some("91001"),
+            100.0,
+        )
+        .unwrap();
+
+    let input_path = dir.path().join("datetime_cell_offline.xlsx");
+    {
+        let mut wb = rust_xlsxwriter::Workbook::new();
+        let ws = wb.add_worksheet();
+        ws.set_name("Dữ liệu").unwrap();
+        ws.write_string(0, 0, "Số CCCD/Mã định danh công dân*")
+            .unwrap();
+        ws.write_string(0, 1, "Ngày khám*").unwrap();
+        ws.write_string(0, 2, "Mã hồ sơ").unwrap();
+        ws.write_string(0, 3, "Ghi chú giờ").unwrap();
+
+        let dt_fmt = rust_xlsxwriter::Format::new().set_num_format("dd/mm/yyyy hh:mm:ss");
+        let excel_dt = rust_xlsxwriter::ExcelDateTime::from_ymd(2026, 6, 17)
+            .unwrap()
+            .and_hms(9, 30, 0)
+            .unwrap();
+        ws.write_string(1, 0, "079090004001").unwrap();
+        ws.write_datetime_with_format(1, 1, &excel_dt, &dt_fmt)
+            .unwrap();
+        // Serial 0.5 with datetime format -> calamine decodes as 1899-12-31 12:00:00 (pre-1900 DateTime)
+        ws.write_number_with_format(1, 3, 0.5, &dt_fmt).unwrap();
+        wb.save(&input_path).unwrap();
+    }
+
+    let autofill = HsskAutofillService::new(store, mapping_svc, HsskConfig::default());
+    let summary = autofill
+        .autofill_with_mapping(&module, &input_path, None, &upd_mapping)
+        .unwrap();
+
+    assert_eq!(summary.total_rows, 1);
+    assert_eq!(summary.matched, 1);
+    assert_eq!(summary.matched_offline, 1);
+    assert_eq!(summary.unmatched, 0);
+
+    let mut out_wb = open_workbook_auto(&summary.output_path).unwrap();
+    let rows: Vec<Vec<Data>> = out_wb
+        .worksheet_range("Dữ liệu")
+        .unwrap()
+        .rows()
+        .map(|r| r.to_vec())
+        .collect();
+    // Serial 0.5 with datetime format -> calamine decodes as 1899-12-31 12:00:00 (pre-1900 DateTime)
+    assert_eq!(rows[1][2], Data::Float(91001.0));
+    assert_eq!(rows[1][3], Data::String("1899-12-31 12:00:00".into()));
+}
+
+#[tokio::test]
+async fn autofill_online_respects_run_lock() {
+    let dir = tempdir().unwrap();
+    let settings = AppSettings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+    let mapping_svc = HsskMappingService::new(settings.clone()).with_workspace_config_dir(None);
+    let module = HealthCheckupModule;
+    let store = Arc::new(SqliteStore::open_in_memory().unwrap());
+
+    let input_path = dir.path().join("lock_check.xlsx");
+    write_autofill_xlsx(
+        &input_path,
+        &[("079090005001", "17/06/2026", Some(72), None)],
+    );
+
+    let autofill = HsskAutofillService::new(store, mapping_svc, HsskConfig::default());
+    let _held = RunLock::acquire_for_tool(&settings, HSSK_TOOL_ID).unwrap();
+
+    let err = autofill
+        .autofill_workbook_online(
+            &module,
+            &input_path,
+            None,
+            None,
+            Some("test-token"),
+            None,
+            Some(0.0),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, NexaError::AlreadyRunning));
 }

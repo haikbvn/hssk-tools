@@ -929,6 +929,7 @@ fn batch_runner_dry_run_live_code_10000_failure_and_isolated_ledger() {
         settings: settings.clone(),
         throttle: HttpThrottleConfig::default(),
         retry_pending: false,
+        reset_ledger: false,
         cancel: CancellationToken::new(),
         token_exp_unix: None,
     };
@@ -1000,6 +1001,7 @@ fn batch_runner_dry_run_live_code_10000_failure_and_isolated_ledger() {
         settings,
         throttle: HttpThrottleConfig::default(),
         retry_pending: false,
+        reset_ledger: false,
         cancel: CancellationToken::new(),
         token_exp_unix: None,
     };
@@ -1217,6 +1219,7 @@ fn delete_op_dry_run_and_live_record_only_with_code_10000_check() {
         settings: settings.clone(),
         throttle: HttpThrottleConfig::default(),
         retry_pending: false,
+        reset_ledger: false,
         cancel: CancellationToken::new(),
         token_exp_unix: None,
     };
@@ -1261,6 +1264,7 @@ fn delete_op_dry_run_and_live_record_only_with_code_10000_check() {
         settings,
         throttle: HttpThrottleConfig::default(),
         retry_pending: false,
+        reset_ledger: false,
         cancel: CancellationToken::new(),
         token_exp_unix: None,
     };

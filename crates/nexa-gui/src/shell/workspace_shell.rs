@@ -880,6 +880,7 @@ impl WorkspaceShellView {
         }
         let removed = purge_runs(&old);
         if removed > 0 {
+            self.history_ctrl.update(cx, |h, cx| h.refresh(cx));
             let msg = match self.lang {
                 Language::Vi => format!("Đã xoá {removed} thư mục báo cáo cũ khi khởi động."),
                 Language::En => format!("Removed {removed} old report folder(s) on launch."),
@@ -1052,6 +1053,7 @@ impl WorkspaceShellView {
                 "Delete {count} report folder(s) older than {days} days?\nThis cannot be undone."
             ),
         };
+        let shell = cx.entity().downgrade();
         let cancel_focus = cx.focus_handle().tab_stop(true);
         let initial_focus = std::rc::Rc::new(std::cell::Cell::new(true));
 
@@ -1061,6 +1063,7 @@ impl WorkspaceShellView {
             }
             let old_paths = old.clone();
             let no_focus = cancel_focus.clone();
+            let shell = shell.clone();
 
             dialog
                 .title(tr(lang, TextKey::DlgPurgeTitle))
@@ -1091,6 +1094,13 @@ impl WorkspaceShellView {
                                 .label(tr(lang, TextKey::BtnPurgeConfirm))
                                 .on_click(move |_, window, cx| {
                                     let removed = purge_runs(&old_paths);
+                                    if removed > 0
+                                        && let Some(shell) = shell.upgrade()
+                                    {
+                                        shell.update(cx, |this, cx| {
+                                            this.history_ctrl.update(cx, |h, cx| h.refresh(cx));
+                                        });
+                                    }
                                     let msg = match lang {
                                         Language::Vi => {
                                             format!("Đã xoá {removed} thư mục báo cáo cũ.")

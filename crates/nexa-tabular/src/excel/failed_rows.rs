@@ -110,10 +110,19 @@ fn write_raw_cell(
                 let d = dt.date();
                 let t = dt.time();
                 use chrono::{Datelike, Timelike};
-                let edt = ExcelDateTime::from_ymd(d.year() as u16, d.month() as u8, d.day() as u8)?
-                    .and_hms(t.hour() as u16, t.minute() as u8, t.second() as u8)?;
-                ws.write_datetime_with_format(row, col, &edt, &fmts.date)?;
-                return Ok(19);
+                if (1900..=9999).contains(&d.year())
+                    && let Ok(edt) =
+                        ExcelDateTime::from_ymd(d.year() as u16, d.month() as u8, d.day() as u8)
+                            .and_then(|base| {
+                                base.and_hms(t.hour() as u16, t.minute() as u8, t.second() as u8)
+                            })
+                {
+                    ws.write_datetime_with_format(row, col, &edt, &fmts.date)?;
+                    return Ok(19);
+                }
+                let text = dt.format("%Y-%m-%d %H:%M:%S").to_string();
+                ws.write_string_with_format(row, col, &text, &fmts.text)?;
+                return Ok(text.chars().count());
             }
         }
     }

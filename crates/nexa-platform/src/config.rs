@@ -2,6 +2,7 @@ use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::errors::NexaError;
 use crate::http::HttpThrottleConfig;
@@ -33,11 +34,11 @@ impl Default for AppSettings {
 }
 
 /// Validate a single path segment (`tool_id`, `workflow_id`, `provider_id`, or secret key).
-/// Rejects empty values, directory separators, null bytes, and `.` / `..` traversal components.
+/// Rejects empty values, directory separators, colons, null bytes, and `.` / `..` traversal components.
 pub fn validate_segment(label: &str, seg: &str) -> Result<(), NexaError> {
     if seg.is_empty()
         || seg.trim().is_empty()
-        || seg.contains(['/', '\\', '\0'])
+        || seg.contains(['/', '\\', '\0', ':'])
         || seg == "."
         || seg == ".."
     {
@@ -265,12 +266,14 @@ pub fn write_atomic(path: &Path, bytes: &[u8], mode_0600: bool) -> io::Result<()
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("nexa.tmp");
+    static WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let tmp_path = parent.join(format!(".{file_name}.{pid}.{nanos}.tmp"));
+    let tmp_path = parent.join(format!(".{file_name}.{pid}.{nanos}.{seq}.tmp"));
 
     let write_result = (|| -> io::Result<()> {
         let mut opts = OpenOptions::new();

@@ -29,7 +29,7 @@ use crate::mode::ExecutionMode;
 use crate::operation::{BatchMode, BatchOperation, PreparedRow};
 use crate::report::{
     ReportContext, ReportSink, default_report_sinks, new_run_dir, run_id_from_dir,
-    write_all_reports,
+    write_all_reports_best_effort,
 };
 
 const REQUEST_OVERHEAD_S: f64 = 0.8;
@@ -66,6 +66,7 @@ pub struct RunOptions {
     pub settings: AppSettings,
     pub throttle: HttpThrottleConfig,
     pub retry_pending: bool,
+    pub reset_ledger: bool,
     pub cancel: CancellationToken,
     /// Optional decoded JWT `exp` claim (Unix seconds) used for pre-flight expiry warning.
     pub token_exp_unix: Option<i64>,
@@ -78,6 +79,7 @@ impl fmt::Debug for RunOptions {
             .field("dry_run", &self.mode.is_dry_run())
             .field("limit", &self.limit)
             .field("retry_pending", &self.retry_pending)
+            .field("reset_ledger", &self.reset_ledger)
             .finish()
     }
 }
@@ -394,6 +396,14 @@ impl BatchRunner {
         let workflow_id = op.workflow_id();
         let _lock = RunLock::acquire_for_tool(&opts.settings, tool_id)?;
 
+        if let Some(pref) = store.get_tool_preference(tool_id)?
+            && !pref.enabled
+        {
+            return Err(NexaError::ToolDisabled {
+                tool_id: tool_id.to_string(),
+            });
+        }
+
         let mut raw_rows = reader::read_rows(
             &opts.input_path,
             &opts.mapping,
@@ -409,6 +419,10 @@ impl BatchRunner {
         let uses_ledger = op.uses_ledger();
         let namespace = ledger_namespace(tool_id, workflow_id);
 
+        if opts.reset_ledger && uses_ledger {
+            store.reset_namespace(&namespace)?;
+        }
+
         if !dry_run
             && let Some(exp) = opts.token_exp_unix
             && let Some(expiry_msg) =
@@ -419,7 +433,7 @@ impl BatchRunner {
 
         let out_base = opts.settings.tool_output_dir(tool_id)?;
         let run_dir = new_run_dir(&out_base, dry_run)?;
-        let run_id = run_id_from_dir(&run_dir);
+        let run_id = format!("{tool_id}-{}", run_id_from_dir(&run_dir));
         let payloads_dir = run_dir.join("payloads");
 
         let started_at = Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
@@ -767,7 +781,15 @@ impl BatchRunner {
             raw_rows: &raw_rows,
             mapping: &opts.mapping,
         };
-        write_all_reports(&ctx, sinks)?;
+        let report_errors = write_all_reports_best_effort(&ctx, sinks);
+        for err in &report_errors {
+            tracing::warn!(error = %err, run_id = %run_id, "report sink failed");
+            (callbacks.on_log)(
+                LogEvent::new(Some(MessageCode::Passthrough))
+                    .with_detail(format!("report sink error: {err}"))
+                    .with_level(LogLevel::Warning),
+            );
+        }
 
         let has_results_xlsx = run_dir.join("results.xlsx").exists();
         let has_failed_rows_xlsx = run_dir.join("failed_rows.xlsx").exists();

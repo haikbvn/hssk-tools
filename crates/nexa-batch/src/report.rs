@@ -108,16 +108,36 @@ pub fn default_report_sinks() -> Vec<Box<dyn ReportSink>> {
     ]
 }
 
-/// Ensure `ctx.run_dir` exists and fan out to every sink in `sinks`.
+/// Ensure `ctx.run_dir` exists and fan out to every sink in `sinks`, collecting all errors
+/// instead of short-circuiting on the first failure.
+pub fn write_all_reports_best_effort(
+    ctx: &ReportContext<'_>,
+    sinks: &[Box<dyn ReportSink>],
+) -> Vec<NexaError> {
+    if let Err(err) = fs::create_dir_all(ctx.run_dir) {
+        return vec![err.into()];
+    }
+    let mut errors = Vec::new();
+    for sink in sinks {
+        if let Err(err) = sink.write(ctx) {
+            errors.push(err);
+        }
+    }
+    errors
+}
+
+/// Ensure `ctx.run_dir` exists and fan out to every sink in `sinks`, running every sink and
+/// returning the first error encountered (if any).
 pub fn write_all_reports(
     ctx: &ReportContext<'_>,
     sinks: &[Box<dyn ReportSink>],
 ) -> Result<(), NexaError> {
-    fs::create_dir_all(ctx.run_dir)?;
-    for sink in sinks {
-        sink.write(ctx)?;
+    let mut errs = write_all_reports_best_effort(ctx, sinks);
+    if errs.is_empty() {
+        Ok(())
+    } else {
+        Err(errs.remove(0))
     }
-    Ok(())
 }
 
 /// Writes `<run_dir>/results.csv` with UTF-8 BOM and CRLF line endings.

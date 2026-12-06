@@ -263,6 +263,8 @@ enum MockBehavior {
     FailSendForId { id: String },
     UncertainSendForId { id: String },
     CancelSendForId { id: String },
+    RateLimitedSendForId { id: String },
+    AuthExpiredPrepareForId { id: String },
 }
 
 struct MockBatchOp {
@@ -341,6 +343,11 @@ impl BatchOperation for MockBatchOp {
                     msg: Some(Msg::new(MessageCode::RowNoPatient).with("query", ident)),
                 });
             }
+            MockBehavior::AuthExpiredPrepareForId { id } if id == &ident => {
+                return Err(NexaError::AuthExpired(
+                    "token expired mid-batch".to_string(),
+                ));
+            }
             _ => {}
         }
 
@@ -389,6 +396,11 @@ impl BatchOperation for MockBatchOp {
             }
             MockBehavior::CancelSendForId { id } if id == ident => {
                 return Err(NexaError::BatchCancelled);
+            }
+            MockBehavior::RateLimitedSendForId { id } if id == ident => {
+                return Err(NexaError::RateLimited(
+                    "429 rate limited mid-batch".to_string(),
+                ));
             }
             _ => {}
         }
@@ -466,6 +478,7 @@ async fn dry_run_writes_payload_json_and_never_executes_send_or_writes_ledger() 
         settings: settings.clone(),
         throttle: HttpThrottleConfig::default(),
         retry_pending: false,
+        reset_ledger: false,
         cancel: CancellationToken::new(),
         token_exp_unix: None,
     };
@@ -588,6 +601,7 @@ async fn write_ahead_pending_flags_interrupted_rows_until_retry_pending() {
         settings: settings.clone(),
         throttle: HttpThrottleConfig::default(),
         retry_pending: false,
+        reset_ledger: false,
         cancel: CancellationToken::new(),
         token_exp_unix: None,
     };
@@ -688,6 +702,7 @@ async fn write_ahead_pending_survives_batch_cancelled_during_send() {
         settings,
         throttle: HttpThrottleConfig::default(),
         retry_pending: false,
+        reset_ledger: false,
         cancel: CancellationToken::new(),
         token_exp_unix: None,
     };
@@ -757,6 +772,7 @@ async fn batch_runner_e2e_reports_failed_rows_xlsx_and_run_record() {
         settings,
         throttle: HttpThrottleConfig::default(),
         retry_pending: false,
+        reset_ledger: false,
         cancel: CancellationToken::new(),
         token_exp_unix: None,
     };
@@ -955,6 +971,7 @@ async fn batch_runner_limit_and_token_expiry_warning() {
         settings,
         throttle,
         retry_pending: false,
+        reset_ledger: false,
         cancel: CancellationToken::new(),
         token_exp_unix: Some(1), // already expired -> triggers LogTokenShort
     };
@@ -1007,6 +1024,7 @@ async fn batch_runner_handles_prepare_error_without_calling_send_or_ledger() {
         settings,
         throttle: HttpThrottleConfig::default(),
         retry_pending: false,
+        reset_ledger: false,
         cancel: CancellationToken::new(),
         token_exp_unix: None,
     };
@@ -1135,6 +1153,7 @@ async fn noop_transport_offline_batch_writes_results_and_run_history() {
         settings: settings.clone(),
         throttle: HttpThrottleConfig::default(),
         retry_pending: false,
+        reset_ledger: false,
         cancel: CancellationToken::new(),
         token_exp_unix: None,
     };
@@ -1598,6 +1617,7 @@ async fn send_uncertain_outcome_emits_pending_verify_and_keeps_ledger_pending() 
         settings,
         throttle: HttpThrottleConfig::default(),
         retry_pending: false,
+        reset_ledger: false,
         cancel: CancellationToken::new(),
         token_exp_unix: None,
     };
@@ -1633,4 +1653,373 @@ async fn send_uncertain_outcome_emits_pending_verify_and_keeps_ledger_pending() 
         store.get_state(&ns, "ID-OK|01/06/2026").unwrap(),
         Some(LedgerState::Done)
     );
+}
+
+#[tokio::test]
+async fn reset_ledger_leaves_entries_intact_when_locked_or_workbook_missing() {
+    use nexa_platform::storage::ToolPreference;
+
+    let dir = tempdir().unwrap();
+    let settings = AppSettings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+    let xlsx = dir.path().join("valid.xlsx");
+    write_test_xlsx(&xlsx, &[("ID-KEEP", "17/06/2026", Some("70"))]);
+
+    let store = SqliteStore::open_in_memory().unwrap();
+    let ns = ledger_namespace("mock-tool", "mock-clinical");
+    store
+        .mark_done(&ns, "ID-KEEP|17/06/2026", Some("10"), Some("20"), 1.0)
+        .unwrap();
+
+    // 1. Locked by another run -> AlreadyRunning, ledger intact.
+    let guard = RunLock::acquire_for_tool(&settings, "mock-tool").unwrap();
+    let mut op = MockBatchOp::new(BatchMode::Create, true);
+    let mut transport = MockTransport::default();
+    let opts_locked = RunOptions {
+        input_path: xlsx.clone(),
+        mapping: mock_mapping(),
+        mode: ExecutionMode::DryRun,
+        limit: None,
+        settings: settings.clone(),
+        throttle: HttpThrottleConfig::default(),
+        retry_pending: false,
+        reset_ledger: true,
+        cancel: CancellationToken::new(),
+        token_exp_unix: None,
+    };
+    let err = BatchRunner::run(
+        &mut op,
+        &MockSchema,
+        &mut transport,
+        &store,
+        &opts_locked,
+        &Callbacks::default(),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, NexaError::AlreadyRunning));
+    assert_eq!(
+        store.get_state(&ns, "ID-KEEP|17/06/2026").unwrap(),
+        Some(LedgerState::Done)
+    );
+    drop(guard);
+
+    // 2. Missing workbook -> error before ledger reset, ledger intact.
+    let opts_missing = RunOptions {
+        input_path: dir.path().join("missing.xlsx"),
+        ..opts_locked.clone()
+    };
+    assert!(
+        BatchRunner::run(
+            &mut op,
+            &MockSchema,
+            &mut transport,
+            &store,
+            &opts_missing,
+            &Callbacks::default(),
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(
+        store.get_state(&ns, "ID-KEEP|17/06/2026").unwrap(),
+        Some(LedgerState::Done)
+    );
+
+    // 3. Disabled tool -> ToolDisabled before ledger reset, ledger intact.
+    store
+        .upsert_tool_preference(&ToolPreference {
+            tool_id: "mock-tool".to_string(),
+            enabled: false,
+            pinned: false,
+            sort_order: None,
+            updated_at: "2026-12-06T00:00:00Z".to_string(),
+        })
+        .unwrap();
+    let err = BatchRunner::run(
+        &mut op,
+        &MockSchema,
+        &mut transport,
+        &store,
+        &opts_locked,
+        &Callbacks::default(),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, NexaError::ToolDisabled { .. }));
+    assert_eq!(
+        store.get_state(&ns, "ID-KEEP|17/06/2026").unwrap(),
+        Some(LedgerState::Done)
+    );
+
+    // 4. Unlocked, enabled, valid workbook -> ledger is reset before processing.
+    store
+        .upsert_tool_preference(&ToolPreference {
+            tool_id: "mock-tool".to_string(),
+            enabled: true,
+            pinned: false,
+            sort_order: None,
+            updated_at: "2026-12-06T00:00:00Z".to_string(),
+        })
+        .unwrap();
+    let out = BatchRunner::run(
+        &mut op,
+        &MockSchema,
+        &mut transport,
+        &store,
+        &opts_locked,
+        &Callbacks::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.summary.count(RowStatus::DryRunOk), 1);
+    assert_eq!(store.get_state(&ns, "ID-KEEP|17/06/2026").unwrap(), None);
+}
+
+#[tokio::test]
+async fn batch_runner_rejects_disabled_tool_after_lock() {
+    use nexa_platform::storage::ToolPreference;
+
+    let dir = tempdir().unwrap();
+    let settings = AppSettings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+    let xlsx = dir.path().join("input.xlsx");
+    write_test_xlsx(&xlsx, &[("ID-1", "17/06/2026", Some("75"))]);
+
+    let store = SqliteStore::open_in_memory().unwrap();
+    store
+        .upsert_tool_preference(&ToolPreference {
+            tool_id: "mock-tool".to_string(),
+            enabled: false,
+            pinned: false,
+            sort_order: None,
+            updated_at: "2026-12-06T00:00:00Z".to_string(),
+        })
+        .unwrap();
+
+    let mut op = MockBatchOp::new(BatchMode::Create, true);
+    let mut transport = MockTransport::default();
+    let opts = RunOptions {
+        input_path: xlsx,
+        mapping: mock_mapping(),
+        mode: ExecutionMode::DryRun,
+        limit: None,
+        settings,
+        throttle: HttpThrottleConfig::default(),
+        retry_pending: false,
+        reset_ledger: false,
+        cancel: CancellationToken::new(),
+        token_exp_unix: None,
+    };
+
+    let err = BatchRunner::run(
+        &mut op,
+        &MockSchema,
+        &mut transport,
+        &store,
+        &opts,
+        &Callbacks::default(),
+    )
+    .await
+    .unwrap_err();
+    match err {
+        NexaError::ToolDisabled { tool_id } => assert_eq!(tool_id, "mock-tool"),
+        other => panic!("expected ToolDisabled, got {other:?}"),
+    }
+    assert_eq!(op.prepare_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(op.send_calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn failing_report_sink_still_runs_other_sinks_and_records_run() {
+    use nexa_batch::report::{
+        EventLogSink, ReportContext, ReportSink, RunMetaSink, write_all_reports,
+    };
+    use nexa_platform::events::{LogEvent, LogLevel};
+
+    struct FailingSink;
+    impl ReportSink for FailingSink {
+        fn write(&self, _ctx: &ReportContext<'_>) -> Result<(), NexaError> {
+            Err(NexaError::Excel("simulated sink failure".to_string()))
+        }
+    }
+
+    let dir = tempdir().unwrap();
+    let settings = AppSettings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+    let xlsx = dir.path().join("sink_test.xlsx");
+    write_test_xlsx(&xlsx, &[("ID-SINK", "17/06/2026", Some("75"))]);
+
+    let store = SqliteStore::open_in_memory().unwrap();
+    let mut op = MockBatchOp::new(BatchMode::Create, true);
+    let mut transport = MockTransport::default();
+    let opts = RunOptions {
+        input_path: xlsx,
+        mapping: mock_mapping(),
+        mode: ExecutionMode::Live(LiveConfirmation::from_cli_commit_confirmed()),
+        limit: None,
+        settings,
+        throttle: HttpThrottleConfig::default(),
+        retry_pending: false,
+        reset_ledger: false,
+        cancel: CancellationToken::new(),
+        token_exp_unix: None,
+    };
+
+    let logs: Arc<Mutex<Vec<LogEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let logs_cb = logs.clone();
+    let callbacks = Callbacks {
+        on_log: Arc::new(move |ev| logs_cb.lock().unwrap().push(ev)),
+        ..Callbacks::default()
+    };
+    let sinks: Vec<Box<dyn ReportSink>> = vec![
+        Box::new(FailingSink),
+        Box::new(EventLogSink),
+        Box::new(RunMetaSink),
+    ];
+
+    let outcome = BatchRunner::run_with_sinks(
+        &mut op,
+        &MockSchema,
+        &mut transport,
+        &store,
+        &opts,
+        &callbacks,
+        &sinks,
+    )
+    .await
+    .unwrap();
+
+    assert!(outcome.run_id.starts_with("mock-tool-run-"));
+    assert!(outcome.run_dir.join("events.jsonl").is_file());
+    assert!(outcome.run_dir.join("run_meta.json").is_file());
+    assert!(logs.lock().unwrap().iter().any(|ev| {
+        ev.level == LogLevel::Warning
+            && ev
+                .detail
+                .as_deref()
+                .is_some_and(|d| d.contains("simulated sink failure"))
+    }));
+
+    let runs = store
+        .list_runs(&RunFilter {
+            tool_id: Some("mock-tool".to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].id, outcome.run_id);
+    assert_eq!(runs[0].ok_count, 1);
+
+    // write_all_reports also runs every sink even while propagating the first Err.
+    let raw_rows = reader::read_rows::<fn(_)>(&opts.input_path, &opts.mapping, None).unwrap();
+    let separate_dir = dir.path().join("direct-write");
+    let ctx = ReportContext {
+        tool_id: "mock-tool",
+        workflow_id: "mock-clinical",
+        mode: BatchMode::Create,
+        dry_run: false,
+        run_id: &outcome.run_id,
+        run_dir: &separate_dir,
+        started_at: &outcome.started_at,
+        duration_ms: outcome.duration_ms,
+        summary: &outcome.summary,
+        results: &outcome.results,
+        raw_rows: &raw_rows,
+        mapping: &opts.mapping,
+    };
+    let err = write_all_reports(&ctx, &sinks).unwrap_err();
+    assert!(err.to_string().contains("simulated sink failure"));
+    assert!(separate_dir.join("events.jsonl").is_file());
+    assert!(separate_dir.join("run_meta.json").is_file());
+}
+
+#[tokio::test]
+async fn mid_batch_rate_limited_and_auth_expired_abort_cleanly() {
+    let dir = tempdir().unwrap();
+    let settings = AppSettings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+    let xlsx = dir.path().join("abort_mid.xlsx");
+    write_test_xlsx(
+        &xlsx,
+        &[
+            ("ID-1", "17/06/2026", Some("72")),
+            ("ID-2", "17/06/2026", Some("74")),
+            ("ID-3", "17/06/2026", Some("76")),
+        ],
+    );
+    let ns = ledger_namespace("mock-tool", "mock-clinical");
+
+    // 1. RateLimited on execute_send for row 2: row 2 stays Pending, row 3 never runs, aborted = true.
+    let store1 = SqliteStore::open_in_memory().unwrap();
+    let mut op1 = MockBatchOp::new(BatchMode::Create, true);
+    op1.behavior = MockBehavior::RateLimitedSendForId {
+        id: "ID-2".to_string(),
+    };
+    let mut transport1 = MockTransport::default();
+    let opts1 = RunOptions {
+        input_path: xlsx.clone(),
+        mapping: mock_mapping(),
+        mode: ExecutionMode::Live(LiveConfirmation::from_cli_commit_confirmed()),
+        limit: None,
+        settings: settings.clone(),
+        throttle: HttpThrottleConfig::default(),
+        retry_pending: false,
+        reset_ledger: false,
+        cancel: CancellationToken::new(),
+        token_exp_unix: None,
+    };
+
+    let out1 = BatchRunner::run(
+        &mut op1,
+        &MockSchema,
+        &mut transport1,
+        &store1,
+        &opts1,
+        &Callbacks::default(),
+    )
+    .await
+    .unwrap();
+    assert!(out1.summary.aborted);
+    assert!(out1.summary.abort_reason.contains("rate limited"));
+    assert_eq!(out1.summary.created(), 1);
+    assert_eq!(out1.summary.count(RowStatus::RateLimited), 1);
+    assert_eq!(out1.results.len(), 2);
+    assert_eq!(op1.prepare_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(op1.send_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        store1.get_state(&ns, "ID-1|17/06/2026").unwrap(),
+        Some(LedgerState::Done)
+    );
+    assert_eq!(
+        store1.get_state(&ns, "ID-2|17/06/2026").unwrap(),
+        Some(LedgerState::Pending)
+    );
+    assert_eq!(store1.get_state(&ns, "ID-3|17/06/2026").unwrap(), None);
+
+    // 2. AuthExpired on prepare_row for row 2: row 3 never runs, aborted = true.
+    let store2 = SqliteStore::open_in_memory().unwrap();
+    let mut op2 = MockBatchOp::new(BatchMode::Create, true);
+    op2.behavior = MockBehavior::AuthExpiredPrepareForId {
+        id: "ID-2".to_string(),
+    };
+    let mut transport2 = MockTransport::default();
+    let out2 = BatchRunner::run(
+        &mut op2,
+        &MockSchema,
+        &mut transport2,
+        &store2,
+        &opts1,
+        &Callbacks::default(),
+    )
+    .await
+    .unwrap();
+    assert!(out2.summary.aborted);
+    assert!(out2.summary.abort_reason.contains("token expired"));
+    assert_eq!(out2.summary.created(), 1);
+    assert_eq!(out2.summary.count(RowStatus::AuthExpired), 1);
+    assert_eq!(out2.results.len(), 2);
+    assert_eq!(op2.prepare_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(op2.send_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        store2.get_state(&ns, "ID-1|17/06/2026").unwrap(),
+        Some(LedgerState::Done)
+    );
+    assert_eq!(store2.get_state(&ns, "ID-2|17/06/2026").unwrap(), None);
 }

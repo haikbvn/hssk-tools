@@ -18,14 +18,14 @@ use zip::ZipArchive;
 use nexa_platform::CancellationToken;
 use nexa_platform::api::adapters::DriftTracker;
 use nexa_platform::config::{
-    APP_BUNDLE_ID, APP_DISPLAY_NAME, APP_NAME, AppSettings, validate_segment,
+    APP_BUNDLE_ID, APP_DISPLAY_NAME, APP_NAME, AppSettings, validate_segment, write_atomic,
 };
 use nexa_platform::errors::{AuthError, NexaError};
 use nexa_platform::events::{
     LogEvent, LogLevel, MessageCode, Msg, RowStatus, Status, param_is_truthy, param_joined_repr,
     param_text, render_en, render_log_en, render_status_en,
 };
-use nexa_platform::http::HttpThrottleConfig;
+use nexa_platform::http::{HttpThrottleConfig, build_http_client};
 use nexa_platform::lock::{RunLock, SingleInstanceLock};
 use nexa_platform::logging::redact_secrets;
 use nexa_platform::maintenance::{find_old_runs, purge_runs};
@@ -335,7 +335,19 @@ fn app_settings_env_vars_and_path_traversal_validation() {
     );
 
     // Path traversal & invalid segments must fail cleanly
-    for bad in ["", "   ", ".", "..", "../escape", "a/b", "a\\b", "a\0b"] {
+    for bad in [
+        "",
+        "   ",
+        ".",
+        "..",
+        "../escape",
+        "a/b",
+        "a\\b",
+        "a\0b",
+        ":",
+        "a:b",
+        "C:secret",
+    ] {
         assert!(
             validate_segment("test", bad).is_err(),
             "expected err for {bad:?}"
@@ -1010,4 +1022,63 @@ fn events_render_en_matches_33_kept_golden_messages_and_pruned_login_codes() {
     assert_eq!(param_text(&m.params, "flag"), "True");
     assert!(param_is_truthy(&m.params, "flag"));
     assert!(!param_is_truthy(&m.params, "missing"));
+}
+
+#[test]
+fn http_throttle_env_ignores_nan_inf_negative_and_build_client_guards_timeouts() {
+    let _guard = ENV_MUTEX.lock().unwrap();
+    let bad_env = [
+        ("NEXA_GUARD_REQUEST_DELAY", "NaN"),
+        ("NEXA_GUARD_JITTER", "inf"),
+        ("NEXA_GUARD_BACKOFF_BASE", "-1.5"),
+        ("NEXA_GUARD_BACKOFF_CAP", "-inf"),
+        ("NEXA_GUARD_CONNECT_TIMEOUT", "NaN"),
+        ("NEXA_GUARD_READ_TIMEOUT", "infinity"),
+    ];
+    unsafe {
+        for (k, v) in &bad_env {
+            std::env::set_var(k, v);
+        }
+    }
+
+    let fallback = HttpThrottleConfig::default();
+    let loaded = HttpThrottleConfig::from_env_with_prefix("NEXA_GUARD", &fallback);
+
+    unsafe {
+        for (k, _) in &bad_env {
+            std::env::remove_var(k);
+        }
+    }
+
+    assert_eq!(loaded, fallback);
+
+    // Invalid/extreme timeout values must fall back to defaults without panicking
+    assert!(build_http_client(None, f64::NAN, f64::INFINITY).is_ok());
+    assert!(build_http_client(None, -5.0, f64::NEG_INFINITY).is_ok());
+    assert!(build_http_client(None, 1e300, 1e300).is_ok());
+}
+
+#[test]
+fn write_atomic_concurrent_calls_do_not_collide() {
+    let dir = tempdir().unwrap();
+    let mut handles = Vec::new();
+    for i in 0..8 {
+        let target = dir.path().join(format!("file_{i}.txt"));
+        handles.push(std::thread::spawn(move || {
+            for iter in 0..10 {
+                let payload = format!("worker-{i}-iter-{iter}");
+                write_atomic(&target, payload.as_bytes(), false).unwrap();
+            }
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+    for i in 0..8 {
+        let target = dir.path().join(format!("file_{i}.txt"));
+        assert_eq!(
+            fs::read_to_string(target).unwrap(),
+            format!("worker-{i}-iter-9")
+        );
+    }
 }

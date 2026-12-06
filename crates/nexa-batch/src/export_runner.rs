@@ -340,7 +340,7 @@ impl ExportRunner {
 
         if let Some(store) = store {
             let run_id = format!(
-                "export-{}-{}",
+                "{tool_id}-export-{}-{}",
                 Local::now().format("%Y%m%d-%H%M%S-%3f"),
                 exported_count
             );

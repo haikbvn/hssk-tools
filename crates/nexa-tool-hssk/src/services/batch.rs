@@ -9,6 +9,7 @@ use chrono::{DateTime, Duration, Utc};
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
+use nexa_batch::lock::RunLock;
 use nexa_batch::mode::ExecutionMode;
 use nexa_batch::operation::BatchMode;
 use nexa_batch::runner::{BatchRunner, Callbacks, RunOptions, RunOutcome};
@@ -508,6 +509,7 @@ impl HsskBatchService {
     /// Clear all ledger entries belonging to `module_id` (`"hssk:<module_id>"`) without
     /// affecting other tools or workflows.
     pub fn reset_module_ledger(&self, module_id: &str) -> Result<(), NexaError> {
+        let _lock = RunLock::acquire_for_tool(&self.settings, HSSK_PROVIDER_ID)?;
         let module = self.registry.resolve(module_id)?;
         let ns = ledger_namespace(HSSK_PROVIDER_ID, module.id());
         self.store.reset_namespace(&ns)?;
@@ -644,11 +646,6 @@ impl HsskBatchService {
         }
         let mut op = module.make_batch_op_with_profile(req.batch_mode, mapping.clone(), profile)?;
 
-        if req.reset_ledger && op.uses_ledger() {
-            let ns = ledger_namespace(HSSK_PROVIDER_ID, module.id());
-            self.store.reset_namespace(&ns)?;
-        }
-
         let token_exp_unix = req
             .token_exp_unix
             .or_else(|| req.token.as_ref().and_then(|t| decode_exp(t.as_str())));
@@ -661,6 +658,7 @@ impl HsskBatchService {
             settings: self.settings.clone(),
             throttle: run_config.http,
             retry_pending: req.retry_pending,
+            reset_ledger: req.reset_ledger,
             cancel: req.cancel,
             token_exp_unix,
         };
