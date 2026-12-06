@@ -51,12 +51,12 @@ Baseline verified at `3443084`: `.venv/bin/pytest -q` → 488 passed;
 | 015d | [Phase 4: full GPUI desktop workspace, virtualized results table & dialogs](015d-phase4-gpui-workspace-and-dialogs.md) | P1 | XL | 015c | DONE — merged to `main` (`c4a4785`) |
 | 015e | [Phase 5: 3-target native packaging, CI matrix, Polar doc cleanup & cutover](015e-phase5-packaging-ci-and-cutover.md) | P1 | L | 015d | DONE — merged to `main` (`01eb57f`; manual pre-release gates remain; Step 5 Python retirement completed by `016`) |
 | 016 | [Greenfield v2.0 7-crate extensible architecture, SQLite WAL, v1 retirement & clinical UX](016-layered-extensible-architecture.md) | P1 | XL | 015d, 015e | DONE (pending final verification gate; supersedes `009`, `010`, and `015e` Step 5) |
-| 017 | [Master: Refactor & rebrand `hssk-tools` into **Nexa** (multi-tool platform)](017-nexa-multi-tool-platform.md) | P1 | XL | 016 | TODO — master spec; execute via `017a`–`017e` |
+| 017 | [Master: Refactor & rebrand `hssk-tools` into **Nexa** (multi-tool platform)](017-nexa-multi-tool-platform.md) | P1 | XL | 016 | DONE |
 | 017a | [Phase 1: foundation crates (`nexa-platform`, `nexa-sdk`, `nexa-tabular`, `nexa-batch`)](017a-foundation-crates.md) | P1 | L | 016 | DONE |
 | 017b | [Phase 2: `nexa-tool-hssk` extraction & cross-tool `nexa-app` runtime](017b-hssk-tool-and-app-runtime.md) | P1 | L | 017a | DONE |
 | 017c | [Phase 3: unified `nexa` CLI & workspace-first multi-tool `nexa-gui` shell](017c-cli-and-gui-shell.md) | P1 | L | 017b | DONE |
 | 017d | [Phase 4: cross-surface Tool Management (`nexa tools` CLI & `ToolManagerView` GUI)](017d-tool-management-cli-and-gui.md) | P1 | M | 017c | DONE |
-| 017e | [Phase 5: legacy `hssk-*` removal, `.gitignore`, CI, packaging & docs cutover](017e-cutover-packaging-ci-and-docs.md) | P1 | M | 017d | TODO |
+| 017e | [Phase 5: legacy `hssk-*` removal, `.gitignore`, CI, packaging & docs cutover](017e-cutover-packaging-ci-and-docs.md) | P1 | M | 017d | DONE |
 
 Status values: TODO | IN PROGRESS | DONE | BLOCKED (with one-line reason) | REJECTED (with one-line rationale — finding fixed independently or approach abandoned)
 
