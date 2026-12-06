@@ -540,7 +540,6 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         TextKey::ToolMgrBtnMoveUp => "Di chuyển lên trong thanh bên",
         TextKey::ToolMgrBtnMoveDown => "Di chuyển xuống trong thanh bên",
         TextKey::ToolMgrBtnOpenGuide => "Mở hướng dẫn sử dụng",
-        TextKey::ToolMgrBtnOpenConfigFolder => "Mở thư mục cấu hình",
         TextKey::ToolMgrOverflowTip => "Thêm tuỳ chọn",
         TextKey::ToolMgrSecCapabilities => "Khả năng & Quy trình",
         TextKey::ToolMgrLblCategory => "Danh mục",
@@ -565,6 +564,8 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         TextKey::ToolMgrLblKvEntries => "Mục cấu hình cục bộ",
         TextKey::ToolMgrLblConfigDir => "Thư mục cấu hình",
         TextKey::ToolMgrLblOutputDir => "Thư mục báo cáo",
+        TextKey::ToolMgrTipCopyPath => "Sao chép đường dẫn",
+        TextKey::ToolMgrTipOpenFolder => "Mở thư mục",
         TextKey::ToolMgrBtnClearCache => "Xoá bộ nhớ đệm",
         TextKey::ToolMgrBtnResetPrefs => "Đặt lại tuỳ chọn…",
         TextKey::ToolMgrResetDlgBody => {

@@ -608,7 +608,7 @@ impl WorkspaceShellView {
                     cx,
                 );
             }
-            ToolManagerEvent::OpenConfigFolder(path) => {
+            ToolManagerEvent::OpenFolder(path) => {
                 let _ = std::fs::create_dir_all(&path);
                 if let Err(err) = open::that(&path) {
                     self.shell_notice = Some((ErrorBannerKind::Error, err.to_string(), None));

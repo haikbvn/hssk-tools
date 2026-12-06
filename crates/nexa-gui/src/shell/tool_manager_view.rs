@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -42,6 +42,21 @@ pub enum ToolFilterTab {
     Enabled,
     Disabled,
     Pinned,
+}
+
+/// Elide the middle of a filesystem path to at most `max_chars` characters while keeping the
+/// root prefix and trailing folder name intact.
+pub fn elide_path_middle(text: &str, max_chars: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= max_chars || max_chars < 5 {
+        return text.to_string();
+    }
+    let keep = max_chars - 1;
+    let head = keep / 2;
+    let tail = keep - head;
+    let prefix: String = chars[..head].iter().collect();
+    let suffix: String = chars[chars.len() - tail..].iter().collect();
+    format!("{prefix}…{suffix}")
 }
 
 /// Filter [`ManagedToolSnapshot`]s by active [`ToolFilterTab`], optional [`ToolCategory`], and
@@ -106,7 +121,7 @@ pub enum ToolManagerEvent {
         clear_session: bool,
     },
     OpenGuide(String),
-    OpenConfigFolder(PathBuf),
+    OpenFolder(PathBuf),
 }
 
 struct ResetConfirmState {
@@ -691,7 +706,6 @@ impl ToolManagerView {
         let tid_up = tool_id.clone();
         let tid_down = tool_id.clone();
         let tid_guide = tool_id.clone();
-        let config_dir_open = snap.config_dir.clone();
         let view_menu = cx.entity().downgrade();
 
         let identity_header = h_flex()
@@ -788,10 +802,14 @@ impl ToolManagerView {
                     )
                     .child(
                         Button::new("tool-mgr-pin")
-                            .outline()
+                            .secondary()
                             .compact()
                             .small()
-                            .when(pinned, |b| b.icon(IconName::Check))
+                            .icon(if pinned {
+                                IconName::PinOff
+                            } else {
+                                IconName::Pin
+                            })
                             .label(tr(
                                 lang,
                                 if pinned {
@@ -809,22 +827,19 @@ impl ToolManagerView {
                     )
                     .child(
                         Button::new("tool-mgr-more")
-                            .secondary()
+                            .ghost()
                             .compact()
                             .small()
-                            .icon(IconName::SlidersHorizontal)
-                            .dropdown_caret(true)
+                            .icon(IconName::Ellipsis)
                             .tooltip(tr(lang, TextKey::ToolMgrOverflowTip))
                             .accessibility_label(tr(lang, TextKey::ToolMgrOverflowTip))
                             .dropdown_menu(move |menu, _, _| {
                                 let v_up = view_menu.clone();
                                 let v_down = view_menu.clone();
                                 let v_guide = view_menu.clone();
-                                let v_cfg = view_menu.clone();
                                 let id_up = tid_up.clone();
                                 let id_down = tid_down.clone();
                                 let id_guide = tid_guide.clone();
-                                let cfg_path = config_dir_open.clone();
                                 menu.item(
                                     PopupMenuItem::new(tr(lang, TextKey::ToolMgrBtnMoveUp))
                                         .disabled(!can_up)
@@ -860,22 +875,6 @@ impl ToolManagerView {
                                                 ));
                                             });
                                         }),
-                                )
-                                .item(
-                                    PopupMenuItem::new(tr(
-                                        lang,
-                                        TextKey::ToolMgrBtnOpenConfigFolder,
-                                    ))
-                                    .icon(Icon::new(IconName::FolderOpen))
-                                    .on_click(
-                                        move |_, _, cx| {
-                                            let _ = v_cfg.update(cx, |_, cx| {
-                                                cx.emit(ToolManagerEvent::OpenConfigFolder(
-                                                    cfg_path.clone(),
-                                                ));
-                                            });
-                                        },
-                                    ),
                                 )
                             }),
                     ),
@@ -1217,35 +1216,27 @@ impl ToolManagerView {
                         theme.muted_foreground,
                         border,
                         div()
-                            .font_family(mono_font.clone())
+                            .font_family(mono_font)
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.foreground)
                             .child(snap.kv_entry_count.to_string()),
                     ))
-                    .child(inspector_row(
+                    .child(self.directory_row(
+                        &tool_id,
+                        "config-dir",
                         tr(lang, TextKey::ToolMgrLblConfigDir),
+                        &snap.config_dir,
                         true,
-                        theme.muted_foreground,
-                        border,
-                        div()
-                            .font_family(mono_font.clone())
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .truncate()
-                            .child(snap.config_dir.display().to_string()),
+                        cx,
                     ))
-                    .child(inspector_row(
+                    .child(self.directory_row(
+                        &tool_id,
+                        "output-dir",
                         tr(lang, TextKey::ToolMgrLblOutputDir),
+                        &snap.output_dir,
                         true,
-                        theme.muted_foreground,
-                        border,
-                        div()
-                            .font_family(mono_font)
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .truncate()
-                            .child(snap.output_dir.display().to_string()),
+                        cx,
                     ))
                     .child(
                         h_flex()
@@ -1301,6 +1292,79 @@ impl ToolManagerView {
                     .child(maintenance_section),
             )
             .into_any_element()
+    }
+
+    fn directory_row(
+        &self,
+        tool_id: &str,
+        row_key: &'static str,
+        label: &'static str,
+        path: &Path,
+        border_bottom: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let lang = self.lang;
+        let theme = cx.theme();
+        let muted_fg = theme.muted_foreground;
+        let border = theme.border;
+        let mono_font = theme.mono_font_family.clone();
+
+        let full_path = path.display().to_string();
+        let display_path = elide_path_middle(&full_path, 44);
+        let tip_path = full_path.clone();
+        let copy_tip = tr(lang, TextKey::ToolMgrTipCopyPath);
+        let open_tip = tr(lang, TextKey::ToolMgrTipOpenFolder);
+        let open_path = path.to_path_buf();
+
+        inspector_row(
+            label,
+            border_bottom,
+            muted_fg,
+            border,
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .justify_end()
+                .gap_1p5()
+                .child(
+                    div()
+                        .id(ElementId::Name(
+                            format!("tool-mgr-{tool_id}-{row_key}-path").into(),
+                        ))
+                        .min_w_0()
+                        .truncate()
+                        .font_family(mono_font)
+                        .text_xs()
+                        .text_color(muted_fg)
+                        .tooltip(move |window, cx| Tooltip::new(tip_path.clone()).build(window, cx))
+                        .child(display_path),
+                )
+                .child(
+                    Clipboard::new(ElementId::Name(
+                        format!("tool-mgr-{tool_id}-{row_key}-copy").into(),
+                    ))
+                    .xsmall()
+                    .tooltip(copy_tip)
+                    .accessibility_label(copy_tip)
+                    .value(full_path),
+                )
+                .child(
+                    Button::new(ElementId::Name(
+                        format!("tool-mgr-{tool_id}-{row_key}-open").into(),
+                    ))
+                    .ghost()
+                    .compact()
+                    .xsmall()
+                    .flex_shrink_0()
+                    .icon(IconName::FolderOpen)
+                    .tooltip(open_tip)
+                    .accessibility_label(open_tip)
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(ToolManagerEvent::OpenFolder(open_path.clone()));
+                    })),
+                ),
+        )
     }
 }
 
@@ -1656,5 +1720,33 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["pdf-merge"]
         );
+    }
+
+    #[test]
+    fn elide_path_middle_preserves_short_paths_and_trailing_segment() {
+        assert_eq!(elide_path_middle("/tmp/hssk", 44), "/tmp/hssk");
+        assert_eq!(elide_path_middle("/tmp/hssk", 4), "/tmp/hssk");
+
+        let posix = "/Users/example/Library/Application Support/com.haikbvn.nexa/output/hssk";
+        let posix_elided = elide_path_middle(posix, 44);
+        assert!(posix_elided.chars().count() <= 44);
+        assert!(posix_elided.contains('…'));
+        assert!(posix_elided.starts_with("/Users/example/"));
+        assert!(posix_elided.ends_with("/output/hssk"));
+
+        let windows = r"C:\Users\Administrator\AppData\Roaming\com.haikbvn.nexa\data\output\hssk";
+        let windows_elided = elide_path_middle(windows, 44);
+        assert!(windows_elided.chars().count() <= 44);
+        assert!(windows_elided.contains('…'));
+        assert!(windows_elided.starts_with(r"C:\Users\"));
+        assert!(windows_elided.ends_with(r"\output\hssk"));
+
+        let vietnamese =
+            "/Users/hải-nguyễn/Library/Application Support/com.haikbvn.nexa/thư-mục-xuất/hssk";
+        let vi_elided = elide_path_middle(vietnamese, 44);
+        assert!(vi_elided.chars().count() <= 44);
+        assert!(vi_elided.contains('…'));
+        assert!(vi_elided.starts_with("/Users/hải-nguyễn/"));
+        assert!(vi_elided.ends_with("/thư-mục-xuất/hssk"));
     }
 }

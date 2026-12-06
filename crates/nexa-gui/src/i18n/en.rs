@@ -552,7 +552,6 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::ToolMgrBtnMoveUp => "Move up in sidebar",
         TextKey::ToolMgrBtnMoveDown => "Move down in sidebar",
         TextKey::ToolMgrBtnOpenGuide => "Open user guide",
-        TextKey::ToolMgrBtnOpenConfigFolder => "Open config folder",
         TextKey::ToolMgrOverflowTip => "More actions",
         TextKey::ToolMgrSecCapabilities => "Capabilities & Workflows",
         TextKey::ToolMgrLblCategory => "Category",
@@ -577,6 +576,8 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::ToolMgrLblKvEntries => "Local KV entries",
         TextKey::ToolMgrLblConfigDir => "Config directory",
         TextKey::ToolMgrLblOutputDir => "Output directory",
+        TextKey::ToolMgrTipCopyPath => "Copy path",
+        TextKey::ToolMgrTipOpenFolder => "Open folder",
         TextKey::ToolMgrBtnClearCache => "Clear cache",
         TextKey::ToolMgrBtnResetPrefs => "Reset preferences…",
         TextKey::ToolMgrResetDlgBody => {

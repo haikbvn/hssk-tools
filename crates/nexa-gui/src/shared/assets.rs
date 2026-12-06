@@ -91,6 +91,9 @@ mod tests {
             IconName::SlidersHorizontal,
             IconName::BookOpen,
             IconName::Blocks,
+            IconName::Pin,
+            IconName::PinOff,
+            IconName::Ellipsis,
         ];
         for icon in required {
             let path = icon.path();
