@@ -1,0 +1,25 @@
+[package]
+name = "nexa-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "nexa"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+nexa-app = { path = "../nexa-app" }
+nexa-platform = { path = "../nexa-platform" }
+nexa-sdk = { path = "../nexa-sdk" }
+nexa-tool-hssk = { path = "../nexa-tool-hssk" }
+rpassword.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,1727 @@
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::dialog::DialogFooter;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::progress::Progress;
+use gpui_kit::component::separator::Separator;
+use gpui_kit::component::status_bar::StatusBar;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, Sizable as _, Size, WindowExt as _, h_flex, v_flex,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    AnyElement, App, AppContext as _, Context, ElementId, Entity, EventEmitter, ExternalPaths,
+    FocusHandle, Focusable, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
+    ObjectFit, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _, Subscription, Window, div, img, px, relative, rems,
+};
+use nexa_platform::events::Language;
+use nexa_platform::maintenance::{find_old_runs, purge_runs};
+use nexa_platform::ui_settings::ThemePreference;
+use nexa_platform::updater::RELEASES_PAGE_URL;
+use serde_json::{Map, Value, json};
+
+use crate::i18n::{TextKey, tr};
+use crate::shared::actions::{
+    CloseTab, CopySelection, ExportSupportBundle, OpenAbout, OpenFile, OpenPreferences,
+    OpenPrivacy, OpenReportsRoot, OpenSecurity, OpenSponsor, OpenTerms, OpenUserGuide,
+    PurgeOldReports, QuitApp, StartAction, StopAction, ToggleSidebar, ValidateAction,
+    WORKSPACE_KEY_CONTEXT,
+};
+use crate::shared::assets::ASSET_APP_ICON;
+use crate::shared::components::{
+    BannerAction, EmptyState, ErrorBanner, ErrorBannerKind, NavHelpAction, NavRail,
+    TitlebarTabStrip, WorkspaceTabItem, WorkspaceTabState, build_help_nav_section,
+    build_workspace_nav_sections, nav_target_element_id, tool_icon_to_icon_name,
+};
+use crate::shared::dialogs::{
+    about::open_about_dialog, legal::open_legal_dialog, sponsor::open_sponsor_dialog,
+    support::open_support_dialog,
+};
+use crate::shared::theme::surface_tint;
+use crate::shell::controllers::{
+    HistoryController, UpdateBannerState, UpdaterController, UpdaterEvent,
+};
+use crate::shell::guide_view::{GuideEvent, GuideTab, GuideView};
+use crate::shell::history_view::{HistoryView, HistoryViewEvent};
+use crate::shell::root::AppServices;
+use crate::shell::settings_view::{SettingsEvent, SettingsView};
+use crate::tools::{
+    GuiToolInstance, HistoryArtifactRequest, NavTarget, ShellEventSink, ToolCommand, ToolNavEntry,
+    ToolShellEvent, ToolStatusSlot,
+};
+
+#[derive(Debug, Clone)]
+pub enum WorkspaceEvent {
+    LanguageChanged(Language),
+    ThemeChanged(ThemePreference),
+}
+
+fn next_theme(pref: ThemePreference) -> ThemePreference {
+    match pref {
+        ThemePreference::System => ThemePreference::Light,
+        ThemePreference::Light => ThemePreference::Dark,
+        ThemePreference::Dark => ThemePreference::System,
+    }
+}
+
+fn theme_icon(pref: ThemePreference) -> IconName {
+    match pref {
+        ThemePreference::System => IconName::Monitor,
+        ThemePreference::Light => IconName::Sun,
+        ThemePreference::Dark => IconName::Moon,
+    }
+}
+
+fn theme_label(lang: Language, pref: ThemePreference) -> &'static str {
+    match pref {
+        ThemePreference::System => tr(lang, TextKey::ThemeSystem),
+        ThemePreference::Light => tr(lang, TextKey::ThemeLight),
+        ThemePreference::Dark => tr(lang, TextKey::ThemeDark),
+    }
+}
+
+/// Tool-agnostic main workspace shell hosting lazy-mounted [`GuiToolInstance`]s alongside
+/// cross-tool History, Settings, Guide, and Tool Manager views.
+pub struct WorkspaceShellView {
+    lang: Language,
+    services: AppServices,
+    focus_handle: FocusHandle,
+    nav_target: NavTarget,
+    tab_state: WorkspaceTabState<NavTarget>,
+    sidebar_collapsed: bool,
+
+    mounted_tools: BTreeMap<&'static str, Box<dyn GuiToolInstance>>,
+    updater: Entity<UpdaterController>,
+    history_ctrl: Entity<HistoryController>,
+    history_view: Entity<HistoryView>,
+    settings_view: Entity<SettingsView>,
+    guide_view: Entity<GuideView>,
+
+    shell_notice: Option<(ErrorBannerKind, String, Option<String>)>,
+
+    _subs: Vec<Subscription>,
+}
+
+impl EventEmitter<WorkspaceEvent> for WorkspaceShellView {}
+
+impl Drop for WorkspaceShellView {
+    fn drop(&mut self) {
+        // Controllers cancel their own background tasks on drop.
+    }
+}
+
+impl Focusable for WorkspaceShellView {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl WorkspaceShellView {
+    pub fn new(
+        lang: Language,
+        services: AppServices,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let initial_ui = services
+            .ui_settings
+            .lock()
+            .map(|u| u.clone())
+            .unwrap_or_default();
+
+        let updater = cx
+            .new(|_| UpdaterController::new(services.settings.clone(), services.tokio_rt.clone()));
+        let history_ctrl = cx.new(|_| {
+            HistoryController::new(
+                services.history_service().clone(),
+                services.tokio_rt.clone(),
+            )
+        });
+        let history_view = cx.new(|cx| {
+            HistoryView::new(lang, services.registry().clone(), history_ctrl.clone(), cx)
+        });
+        let settings_view = cx.new(|cx| SettingsView::new(services.clone(), window, cx));
+        let guide_view = cx.new(|cx| GuideView::new(lang, services.registry().clone(), cx));
+
+        let enabled_ids = Self::resolve_enabled_tool_ids(&services, lang);
+        let initial_target = Self::resolve_initial_target(
+            &services,
+            &enabled_ids,
+            initial_ui.last_tool_id.as_deref(),
+            initial_ui.last_workflow_id.as_deref(),
+            lang,
+        );
+
+        let tab_state = WorkspaceTabState::new(
+            vec![
+                initial_target.clone(),
+                NavTarget::History,
+                NavTarget::Settings,
+            ],
+            initial_target.clone(),
+        );
+
+        let obs_updater = cx.observe(&updater, |_, _, cx| cx.notify());
+        let obs_settings = cx.observe(&settings_view, |_, _, cx| cx.notify());
+        let obs_guide = cx.observe(&guide_view, |_, _, cx| cx.notify());
+        let obs_theme = cx.observe_global::<gpui_kit::component::Theme>(|this, cx| {
+            let zoom = this.services.current_ui_zoom();
+            this.settings_view.update(cx, |s, cx| s.sync_zoom(zoom, cx));
+        });
+
+        let sub_history = cx.subscribe_in(
+            &history_view,
+            window,
+            |this, _, ev: &HistoryViewEvent, window, cx| match ev {
+                HistoryViewEvent::LoadFailedRows(req) => {
+                    this.handle_history_artifact_request(req.clone(), window, cx);
+                }
+            },
+        );
+
+        let sub_guide = cx.subscribe(&guide_view, |_, _, ev: &GuideEvent, cx| match ev {
+            GuideEvent::TabChanged => cx.notify(),
+        });
+
+        let sub_updater = cx.subscribe_in(
+            &updater,
+            window,
+            |this, _, ev: &UpdaterEvent, window, cx| {
+                if let UpdaterEvent::DownloadCompleted(path) = ev {
+                    this.handle_downloaded_update(path.clone(), window, cx);
+                }
+            },
+        );
+
+        let sub_settings = cx.subscribe_in(
+            &settings_view,
+            window,
+            |this, _, ev: &SettingsEvent, window, cx| match ev {
+                SettingsEvent::Applied {
+                    lang_changed,
+                    theme_changed,
+                    zoom_changed,
+                } => {
+                    let ui_snapshot = this.services.ui_settings.lock().ok().map(|ui| ui.clone());
+                    if let Some(ui) = ui_snapshot {
+                        for inst in this.mounted_tools.values_mut() {
+                            inst.apply_preferences_snapshot(&ui, window, cx);
+                        }
+                        if *lang_changed {
+                            this.set_language_live(ui.language, window, cx);
+                        }
+                        if *theme_changed {
+                            cx.emit(WorkspaceEvent::ThemeChanged(ui.theme));
+                        }
+                        if *zoom_changed {
+                            this.services.set_ui_zoom(ui.ui_zoom, cx);
+                        }
+                    }
+                    cx.notify();
+                }
+                SettingsEvent::TabChanged(_) => {
+                    cx.notify();
+                }
+                SettingsEvent::OpenReportsRoot => {
+                    this.open_reports_root(cx);
+                }
+                SettingsEvent::PurgeOldReports => {
+                    this.purge_old_reports_prompt(window, cx);
+                }
+                SettingsEvent::ExportSupportBundle => {
+                    this.open_support_bundle(window, cx);
+                }
+                SettingsEvent::OpenUserGuide => {
+                    this.open_guide_tab(GuideTab::Core, window, cx);
+                }
+                SettingsEvent::OpenLegal(tab) => {
+                    open_legal_dialog(this.lang, *tab, window, cx);
+                }
+                SettingsEvent::OpenSponsor => {
+                    open_sponsor_dialog(this.lang, window, cx);
+                }
+                SettingsEvent::OpenAbout => {
+                    open_about_dialog(this.lang, window, cx);
+                }
+                SettingsEvent::DiscardAndNavigate(target) => {
+                    this.force_navigate(target.clone(), window, cx);
+                }
+            },
+        );
+
+        let mut view = Self {
+            lang,
+            services,
+            focus_handle: cx.focus_handle(),
+            nav_target: initial_target.clone(),
+            tab_state,
+            sidebar_collapsed: initial_ui.sidebar_collapsed,
+            mounted_tools: BTreeMap::new(),
+            updater,
+            history_ctrl,
+            history_view,
+            settings_view,
+            guide_view,
+            shell_notice: None,
+            _subs: vec![
+                obs_updater,
+                obs_settings,
+                obs_guide,
+                obs_theme,
+                sub_history,
+                sub_updater,
+                sub_settings,
+                sub_guide,
+            ],
+        };
+
+        // Lazily mount only the initial active tool (if any).
+        if let NavTarget::Tool { ref tool_id, .. } = initial_target {
+            let tid = tool_id.clone();
+            if let Some(key) = view.ensure_tool_mounted(&tid, window, cx)
+                && let Some(inst) = view.mounted_tools.get_mut(key)
+            {
+                inst.activate_target(&initial_target, window, cx);
+            }
+        }
+
+        view.focus_handle.focus(window, cx);
+        if initial_ui.auto_purge {
+            view.run_auto_purge_on_launch();
+        }
+        if initial_ui.check_updates {
+            view.updater.update(cx, |u, cx| {
+                u.check_for_updates(nexa_platform::crate_version(), cx);
+            });
+        }
+        view
+    }
+
+    fn resolve_enabled_tool_ids(services: &AppServices, lang: Language) -> Vec<&'static str> {
+        match services.tool_manager().list_snapshots(lang) {
+            Ok(snaps) => snaps
+                .into_iter()
+                .filter(|s| s.enabled)
+                .map(|s| s.id())
+                .collect(),
+            Err(err) => {
+                tracing::warn!(error = %err, "failed to load tool preferences; falling back to all GUI tools");
+                services.gui_tools.tool_ids()
+            }
+        }
+    }
+
+    fn resolve_initial_target(
+        services: &AppServices,
+        enabled_ids: &[&str],
+        last_tool_id: Option<&str>,
+        last_workflow_id: Option<&str>,
+        lang: Language,
+    ) -> NavTarget {
+        let entries = services.gui_tools.nav_entries_for_tools(enabled_ids, lang);
+        if let Some(tid) = last_tool_id {
+            if let Some(wid) = last_workflow_id
+                && let Some(exact) = entries.iter().find(|entry| {
+                    matches!(
+                        &entry.target,
+                        NavTarget::Tool {
+                            tool_id: t,
+                            workflow_id: Some(w),
+                        } if t == tid && w == wid
+                    )
+                })
+            {
+                return exact.target.clone();
+            }
+            if let Some(by_tool) = entries
+                .iter()
+                .find(|entry| entry.target.tool_id() == Some(tid))
+            {
+                return by_tool.target.clone();
+            }
+        }
+        entries
+            .into_iter()
+            .next()
+            .map(|entry| entry.target)
+            .unwrap_or(NavTarget::ToolManager)
+    }
+
+    fn enabled_nav_entries(&self) -> Vec<ToolNavEntry> {
+        let enabled_ids = Self::resolve_enabled_tool_ids(&self.services, self.lang);
+        self.services
+            .gui_tools
+            .nav_entries_for_tools(&enabled_ids, self.lang)
+    }
+
+    /// Lazily mount a registered enabled tool if it is not already mounted.
+    fn ensure_tool_mounted(
+        &mut self,
+        tool_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<&'static str> {
+        let plugin = self.services.gui_tools.get(tool_id)?;
+        let canonical_id = plugin.tool_id();
+        if self.mounted_tools.contains_key(canonical_id) {
+            return Some(canonical_id);
+        }
+
+        // Respect SQLite tool enablement state before mounting.
+        if let Ok(false) = self.services.tool_manager().is_enabled(canonical_id) {
+            return None;
+        }
+
+        let ws_weak = cx.entity().downgrade();
+        let emit: ShellEventSink = Rc::new(move |event, window, cx| {
+            let _ = ws_weak.update(cx, |view, cx| {
+                view.handle_tool_event(event, window, cx);
+            });
+        });
+
+        let mut instance = plugin.mount(&self.services, emit, window, cx);
+        instance.set_language(self.lang, window, cx);
+        self.mounted_tools.insert(canonical_id, instance);
+        Some(canonical_id)
+    }
+
+    fn handle_tool_event(
+        &mut self,
+        ev: ToolShellEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match ev {
+            ToolShellEvent::RunCompleted => {
+                self.history_ctrl.update(cx, |h, cx| h.refresh(cx));
+            }
+            ToolShellEvent::OpenGuide {
+                tool_id,
+                workflow_id,
+            } => {
+                self.open_guide_tab(
+                    GuideTab::Tool {
+                        tool_id,
+                        workflow_id,
+                    },
+                    window,
+                    cx,
+                );
+            }
+            ToolShellEvent::DiscardAndNavigate(target) => {
+                self.force_navigate(target, window, cx);
+            }
+            ToolShellEvent::ShellNotice { kind, message } => {
+                self.shell_notice = Some((kind, message, None));
+                cx.notify();
+            }
+            ToolShellEvent::StateChanged => {
+                cx.notify();
+            }
+        }
+    }
+
+    fn handle_history_artifact_request(
+        &mut self,
+        req: HistoryArtifactRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(inst) = self.mounted_tools.get(req.tool_id.as_str())
+            && inst.is_busy(cx)
+        {
+            return;
+        }
+
+        let Some(canonical_id) = self.ensure_tool_mounted(&req.tool_id, window, cx) else {
+            return;
+        };
+
+        let can_open = self
+            .mounted_tools
+            .get(canonical_id)
+            .is_some_and(|inst| inst.can_open_history_artifact(&req));
+        if !can_open {
+            return;
+        }
+
+        let workflow_opt = (!req.workflow_id.trim().is_empty()).then(|| req.workflow_id.clone());
+        let target = self.services.gui_tools.resolve_target(
+            Some(canonical_id),
+            workflow_opt.as_deref(),
+            self.lang,
+        );
+
+        self.select_nav_target(target.clone(), window, cx);
+        if self.nav_target == target
+            && let Some(inst) = self.mounted_tools.get_mut(canonical_id)
+        {
+            let _ = inst.open_history_artifact(&req, window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Returns `true` if ANY mounted [`GuiToolInstance`] or [`UpdaterController`] is currently busy.
+    pub fn is_busy(&self, cx: &App) -> bool {
+        let dl_active = matches!(
+            self.updater.read(cx).state(),
+            UpdateBannerState::Downloading { .. }
+        );
+        dl_active || self.mounted_tools.values().any(|inst| inst.is_busy(cx))
+    }
+
+    /// Persist shell layout + active target + all mounted tool state before exiting.
+    pub fn persist_state(&self, cx: &App) {
+        if let Ok(mut ui) = self.services.ui_settings.lock() {
+            ui.sidebar_collapsed = self.sidebar_collapsed;
+            if let NavTarget::Tool {
+                ref tool_id,
+                ref workflow_id,
+            } = self.nav_target
+            {
+                ui.last_tool_id = Some(tool_id.clone());
+                ui.last_workflow_id = workflow_id.clone();
+            }
+        }
+        self.services.save_ui_settings();
+        for inst in self.mounted_tools.values() {
+            inst.persist_state(cx);
+        }
+    }
+
+    fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_collapsed = !self.sidebar_collapsed;
+        if let Ok(mut ui) = self.services.ui_settings.lock() {
+            ui.sidebar_collapsed = self.sidebar_collapsed;
+        }
+        self.services.save_ui_settings();
+        cx.notify();
+    }
+
+    /// Cancel all active tool jobs and updater tasks when the user tries to close mid-run.
+    pub fn cancel_all_for_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for inst in self.mounted_tools.values_mut() {
+            inst.stop_all(cx);
+        }
+        self.updater.update(cx, |u, _| u.cancel_all());
+        let lang = self.lang;
+        let msg = tr(lang, TextKey::MsgStillStopping).to_string();
+        self.shell_notice = Some((ErrorBannerKind::Warning, msg.clone(), None));
+        if !window.has_active_dialog(cx) {
+            window.open_dialog(cx, move |dialog, _window, _cx| {
+                dialog
+                    .title(tr(lang, TextKey::DlgStillStopping))
+                    // Documented API exception: Dialog::width requires Pixels.
+                    .width(px(420.0))
+                    .centered()
+                    .child(
+                        div()
+                            .text_sm()
+                            .line_height(relative(1.45))
+                            .child(msg.clone()),
+                    )
+                    .footer(
+                        DialogFooter::new().child(
+                            Button::new("close-guard-ok")
+                                .primary()
+                                .label(tr(lang, TextKey::BtnOk))
+                                .on_click(|_, window, cx| {
+                                    window.close_dialog(cx);
+                                }),
+                        ),
+                    )
+            });
+        }
+        cx.notify();
+    }
+
+    fn set_language_live(
+        &mut self,
+        new_lang: Language,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.lang != new_lang {
+            self.lang = new_lang;
+            for inst in self.mounted_tools.values_mut() {
+                inst.set_language(new_lang, window, cx);
+            }
+            self.history_view
+                .update(cx, |h, cx| h.set_language(new_lang, cx));
+            self.settings_view
+                .update(cx, |s, cx| s.set_language(new_lang, cx));
+            self.guide_view
+                .update(cx, |g, cx| g.set_language(new_lang, cx));
+            cx.emit(WorkspaceEvent::LanguageChanged(new_lang));
+            cx.notify();
+        }
+    }
+
+    fn toggle_language(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = self.lang.toggled();
+        self.set_language_live(next, window, cx);
+    }
+
+    fn cycle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = next_theme(self.services.current_theme());
+        cx.emit(WorkspaceEvent::ThemeChanged(next));
+        self.settings_view
+            .update(cx, |s, cx| s.sync_from_settings(window, cx));
+        cx.notify();
+    }
+
+    fn run_auto_purge_on_launch(&mut self) {
+        let Ok(base) = self.services.settings.output_dir() else {
+            return;
+        };
+        let old = find_old_runs(&base, self.services.settings.output_retention_days, None);
+        if old.is_empty() {
+            return;
+        }
+        let removed = purge_runs(&old);
+        if removed > 0 {
+            let msg = match self.lang {
+                Language::Vi => format!("Đã xoá {removed} thư mục báo cáo cũ khi khởi động."),
+                Language::En => format!("Removed {removed} old report folder(s) on launch."),
+            };
+            self.shell_notice = Some((ErrorBannerKind::Info, msg, None));
+        }
+    }
+
+    fn handle_downloaded_update(
+        &mut self,
+        path: std::path::PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.updater.update(cx, |u, cx| u.dismiss(cx));
+
+        if cfg!(target_os = "windows") {
+            let lang = self.lang;
+            let cancel_focus = cx.focus_handle().tab_stop(true);
+            let initial_focus = std::rc::Rc::new(std::cell::Cell::new(true));
+            window.open_dialog(cx, move |dialog, window, cx| {
+                if initial_focus.replace(false) {
+                    cancel_focus.focus(window, cx);
+                }
+                let path_launch = path.clone();
+                let focus_no = cancel_focus.clone();
+                dialog
+                    .title(tr(lang, TextKey::UpdateInstallWinTitle))
+                    // Documented API exception: Dialog::width requires Pixels.
+                    .width(px(440.0))
+                    .centered()
+                    .overlay_closable(false)
+                    .child(
+                        div()
+                            .text_sm()
+                            .line_height(relative(1.45))
+                            .child(tr(lang, TextKey::UpdateInstallWinConfirm)),
+                    )
+                    .footer(
+                        DialogFooter::new()
+                            .child(
+                                Button::new("win-upd-no")
+                                    .secondary()
+                                    .track_focus(&focus_no)
+                                    .label(tr(lang, TextKey::BtnLater))
+                                    .on_click(|_, window, cx| {
+                                        window.close_dialog(cx);
+                                    }),
+                            )
+                            .child(
+                                Button::new("win-upd-yes")
+                                    .primary()
+                                    .label(tr(lang, TextKey::BtnInstallAndRestart))
+                                    .on_click(move |_, window, cx| {
+                                        window.close_dialog(cx);
+                                        let _ = open::that(&path_launch);
+                                        cx.quit();
+                                    }),
+                            ),
+                    )
+            });
+        } else if cfg!(target_os = "macos") {
+            let _ = window;
+            let _ = open::that(&path);
+            self.shell_notice = Some((
+                ErrorBannerKind::Success,
+                tr(self.lang, TextKey::UpdateInstallMacHint).to_string(),
+                None,
+            ));
+        } else {
+            let _ = (window, path);
+            self.shell_notice = Some((
+                ErrorBannerKind::Info,
+                tr(self.lang, TextKey::UpdateDownloaded).to_string(),
+                Some(RELEASES_PAGE_URL.to_string()),
+            ));
+        }
+
+        cx.notify();
+    }
+
+    fn open_reports_root(&mut self, cx: &mut Context<Self>) {
+        match self.services.settings.output_dir() {
+            Ok(dir) => {
+                let _ = std::fs::create_dir_all(&dir);
+                let _ = open::that(&dir);
+            }
+            Err(err) => {
+                self.shell_notice = Some((ErrorBannerKind::Error, err.to_string(), None));
+                cx.notify();
+            }
+        }
+    }
+
+    fn purge_old_reports_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Ok(base) = self.services.settings.output_dir() else {
+            return;
+        };
+        let days = self.services.settings.output_retention_days;
+        let old = find_old_runs(&base, days, None);
+        if old.is_empty() {
+            let msg = match self.lang {
+                Language::Vi => format!("Không có thư mục báo cáo nào cũ hơn {days} ngày."),
+                Language::En => format!("No report folders are older than {days} days."),
+            };
+            self.shell_notice = Some((ErrorBannerKind::Info, msg, None));
+            cx.notify();
+            return;
+        }
+
+        let count = old.len();
+        let lang = self.lang;
+        let prompt = match lang {
+            Language::Vi => format!(
+                "Xoá {count} thư mục báo cáo cũ hơn {days} ngày?\nThao tác này không thể hoàn tác."
+            ),
+            Language::En => format!(
+                "Delete {count} report folder(s) older than {days} days?\nThis cannot be undone."
+            ),
+        };
+        let ws = cx.entity().downgrade();
+        let cancel_focus = cx.focus_handle().tab_stop(true);
+        let initial_focus = std::rc::Rc::new(std::cell::Cell::new(true));
+
+        window.open_dialog(cx, move |dialog, window, cx| {
+            if initial_focus.replace(false) {
+                cancel_focus.focus(window, cx);
+            }
+            let old_paths = old.clone();
+            let ws_weak = ws.clone();
+            let no_focus = cancel_focus.clone();
+
+            dialog
+                .title(tr(lang, TextKey::DlgPurgeTitle))
+                // Documented API exception: Dialog::width requires Pixels.
+                .width(px(440.0))
+                .centered()
+                .overlay_closable(false)
+                .child(
+                    div()
+                        .text_sm()
+                        .line_height(relative(1.45))
+                        .child(prompt.clone()),
+                )
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            Button::new("purge-no")
+                                .secondary()
+                                .track_focus(&no_focus)
+                                .label(tr(lang, TextKey::BtnCancel))
+                                .on_click(|_, window, cx| {
+                                    window.close_dialog(cx);
+                                }),
+                        )
+                        .child(
+                            Button::new("purge-yes")
+                                .danger()
+                                .label(tr(lang, TextKey::BtnPurgeConfirm))
+                                .on_click(move |_, window, cx| {
+                                    let removed = purge_runs(&old_paths);
+                                    window.close_dialog(cx);
+                                    let _ = ws_weak.update(cx, |view, cx| {
+                                        let msg = match view.lang {
+                                            Language::Vi => {
+                                                format!("Đã xoá {removed} thư mục báo cáo cũ.")
+                                            }
+                                            Language::En => {
+                                                format!("Deleted {removed} old report folder(s).")
+                                            }
+                                        };
+                                        view.shell_notice =
+                                            Some((ErrorBannerKind::Info, msg, None));
+                                        cx.notify();
+                                    });
+                                }),
+                        ),
+                )
+        });
+    }
+
+    fn ui_snapshot_json(&self, cx: &App) -> Value {
+        let ui = self
+            .services
+            .ui_settings
+            .lock()
+            .map(|u| u.clone())
+            .unwrap_or_default();
+
+        let mut tool_snapshots = Map::new();
+        for (tool_id, inst) in &self.mounted_tools {
+            tool_snapshots.insert((*tool_id).to_string(), inst.snapshot_json(cx));
+        }
+
+        json!({
+            "language": ui.language,
+            "theme": ui.theme,
+            "ui_zoom": ui.ui_zoom,
+            "check_updates": ui.check_updates,
+            "auto_purge": ui.auto_purge,
+            "batch_defaults": ui.batch_defaults,
+            "sidebar_collapsed": self.sidebar_collapsed,
+            "active_tool_id": self.nav_target.tool_id(),
+            "active_workflow_id": self.nav_target.workflow_id(),
+            "mounted_tools": Value::Object(tool_snapshots),
+        })
+    }
+
+    fn open_support_bundle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ws = cx.entity().downgrade();
+        let snapshot = self.ui_snapshot_json(cx);
+        open_support_dialog(
+            self.lang,
+            self.services.settings.clone(),
+            snapshot,
+            move |msg, _window, cx| {
+                let _ = ws.update(cx, |view, cx| {
+                    view.shell_notice = Some((ErrorBannerKind::Info, msg, None));
+                    cx.notify();
+                });
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn can_switch_to(&self, target: &NavTarget, cx: &App) -> bool {
+        self.mounted_tools
+            .values()
+            .all(|inst| inst.can_switch_away(target, cx))
+    }
+
+    fn open_guide_tab(&mut self, tab: GuideTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.guide_view.update(cx, |g, cx| g.select_tab(tab, cx));
+        self.select_nav_target(NavTarget::Guide, window, cx);
+    }
+
+    fn guard_unsaved_leave(
+        &mut self,
+        next_target: &NavTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if *next_target == self.nav_target {
+            return false;
+        }
+        if self.nav_target == NavTarget::Settings && self.settings_view.read(cx).is_dirty(cx) {
+            self.settings_view
+                .update(cx, |s, cx| s.prompt_discard_for(next_target.clone(), cx));
+            return true;
+        }
+        if let Some(tid) = self.nav_target.tool_id()
+            && let Some(inst) = self.mounted_tools.get_mut(tid)
+        {
+            return inst.guard_unsaved_leave(next_target, window, cx);
+        }
+        false
+    }
+
+    fn select_nav_target(
+        &mut self,
+        target: NavTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_switch_to(&target, cx) {
+            return;
+        }
+        if self.guard_unsaved_leave(&target, window, cx) {
+            return;
+        }
+        self.force_navigate(target, window, cx);
+    }
+
+    fn force_navigate(&mut self, target: NavTarget, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_switch_to(&target, cx) {
+            return;
+        }
+        self.tab_state.open_or_activate(target.clone());
+        self.activate_target(target, window, cx);
+    }
+
+    fn activate_target(&mut self, target: NavTarget, window: &mut Window, cx: &mut Context<Self>) {
+        self.nav_target = target.clone();
+        match target {
+            NavTarget::Tool {
+                ref tool_id,
+                ref workflow_id,
+            } => {
+                if let Some(canonical_id) = self.ensure_tool_mounted(tool_id, window, cx)
+                    && let Some(inst) = self.mounted_tools.get_mut(canonical_id)
+                {
+                    inst.activate_target(&target, window, cx);
+                }
+                if let Ok(mut ui) = self.services.ui_settings.lock() {
+                    ui.last_tool_id = Some(tool_id.clone());
+                    ui.last_workflow_id = workflow_id.clone();
+                }
+                self.services.save_ui_settings();
+            }
+            NavTarget::ToolManager => {}
+            NavTarget::History => {
+                self.history_view.update(cx, |h, cx| h.refresh(cx));
+            }
+            NavTarget::Settings => {
+                self.settings_view
+                    .update(cx, |s, cx| s.sync_from_settings(window, cx));
+            }
+            NavTarget::Guide => {}
+        }
+        cx.notify();
+    }
+
+    fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.tab_state.can_go_back() {
+            return;
+        }
+        let peek = self.tab_state.history[self.tab_state.cursor - 1].clone();
+        if !self.can_switch_to(&peek, cx) {
+            return;
+        }
+        if self.guard_unsaved_leave(&peek, window, cx) {
+            return;
+        }
+        if let Some(target) = self.tab_state.go_back() {
+            self.activate_target(target, window, cx);
+        }
+    }
+
+    fn go_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.tab_state.can_go_forward() {
+            return;
+        }
+        let peek = self.tab_state.history[self.tab_state.cursor + 1].clone();
+        if !self.can_switch_to(&peek, cx) {
+            return;
+        }
+        if self.guard_unsaved_leave(&peek, window, cx) {
+            return;
+        }
+        if let Some(target) = self.tab_state.go_forward() {
+            self.activate_target(target, window, cx);
+        }
+    }
+
+    fn close_tab(&mut self, target: NavTarget, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab_state.open_tabs().len() <= 1 {
+            return;
+        }
+        if target == self.nav_target {
+            let tabs = self.tab_state.open_tabs();
+            if let Some(idx) = tabs.iter().position(|t| t == &target) {
+                let fallback_idx = if idx > 0 { idx - 1 } else { 1 };
+                if let Some(neighbor) = tabs.get(fallback_idx).cloned()
+                    && self.guard_unsaved_leave(&neighbor, window, cx)
+                {
+                    return;
+                }
+            }
+        }
+        if self.tab_state.close(&target) {
+            let next = self.tab_state.active().clone();
+            self.activate_target(next, window, cx);
+        }
+    }
+
+    fn close_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let active = self.tab_state.active().clone();
+        self.close_tab(active, window, cx);
+    }
+
+    fn route_tool_command(
+        &mut self,
+        cmd: ToolCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tid) = self.nav_target.tool_id()
+            && let Some(inst) = self.mounted_tools.get_mut(tid)
+        {
+            let _ = inst.handle_command(cmd, window, cx);
+            return;
+        }
+        // Allow StopAction to stop any running background tool even when viewing another tab.
+        if cmd == ToolCommand::StopAction {
+            for inst in self.mounted_tools.values_mut() {
+                if inst.is_busy(cx) && inst.handle_command(cmd, window, cx) {
+                    break;
+                }
+            }
+        }
+    }
+
+    fn route_dropped_paths(
+        &mut self,
+        paths: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tid) = self.nav_target.tool_id()
+            && let Some(inst) = self.mounted_tools.get_mut(tid)
+        {
+            let _ = inst.handle_dropped_paths(paths, window, cx);
+        }
+    }
+
+    fn tab_meta(&self, target: &NavTarget, cx: &App) -> (String, IconName) {
+        let lang = self.lang;
+        match target {
+            NavTarget::Tool { tool_id, .. } => {
+                if let Some(entry) = self.services.gui_tools.find_nav_entry(target, lang) {
+                    (entry.label, tool_icon_to_icon_name(entry.icon))
+                } else {
+                    let fallback_label = self
+                        .services
+                        .registry()
+                        .get(tool_id)
+                        .map(|t| t.display_name(lang).to_string())
+                        .unwrap_or_else(|| tool_id.clone());
+                    (fallback_label, IconName::Blocks)
+                }
+            }
+            NavTarget::ToolManager => (
+                tr(lang, TextKey::NavToolManager).to_string(),
+                IconName::Blocks,
+            ),
+            NavTarget::History => (tr(lang, TextKey::NavHistory).to_string(), IconName::Clock),
+            NavTarget::Settings => (
+                format!(
+                    "{} › {}",
+                    tr(lang, TextKey::NavSettings),
+                    self.settings_view.read(cx).active_tab_label()
+                ),
+                IconName::Settings,
+            ),
+            NavTarget::Guide => (
+                format!(
+                    "{} › {}",
+                    tr(lang, TextKey::NavGuide),
+                    self.guide_view.read(cx).active_tab_label()
+                ),
+                IconName::BookOpen,
+            ),
+        }
+    }
+
+    fn render_titlebar(
+        &self,
+        nav_entries: &[ToolNavEntry],
+        cx: &mut Context<Self>,
+    ) -> TitlebarTabStrip {
+        let lang = self.lang;
+        let collapsed = self.sidebar_collapsed;
+        let can_back = self.tab_state.can_go_back();
+        let can_fwd = self.tab_state.can_go_forward();
+        let open_tabs = self.tab_state.open_tabs();
+        let closable = open_tabs.len() > 1;
+
+        let ws_toggle = cx.entity().downgrade();
+        let ws_back = cx.entity().downgrade();
+        let ws_fwd = cx.entity().downgrade();
+
+        let tabs: Vec<WorkspaceTabItem> = open_tabs
+            .iter()
+            .map(|target| {
+                let (label, icon) = self.tab_meta(target, cx);
+                let active = *target == self.nav_target;
+                let ws_select = cx.entity().downgrade();
+                let ws_close = cx.entity().downgrade();
+                let target_select = target.clone();
+                let target_close = target.clone();
+
+                let item = WorkspaceTabItem::new(
+                    ElementId::Name(nav_target_element_id(target)),
+                    label,
+                    icon,
+                    active,
+                    move |window, cx| {
+                        let _ = ws_select.update(cx, |v, cx| {
+                            v.select_nav_target(target_select.clone(), window, cx);
+                        });
+                    },
+                )
+                .closable(closable);
+
+                if closable {
+                    item.on_close(move |window, cx| {
+                        let _ = ws_close.update(cx, |v, cx| {
+                            v.close_tab(target_close.clone(), window, cx);
+                        });
+                    })
+                } else {
+                    item
+                }
+            })
+            .collect();
+
+        let tools_for_plus: Vec<(NavTarget, String, IconName, bool)> = nav_entries
+            .iter()
+            .map(|entry| {
+                let disabled = entry.disabled || !self.can_switch_to(&entry.target, cx);
+                (
+                    entry.target.clone(),
+                    entry.label.clone(),
+                    tool_icon_to_icon_name(entry.icon),
+                    disabled,
+                )
+            })
+            .collect();
+        let ws_plus = cx.entity().downgrade();
+
+        let plus_btn = div()
+            .id("titlebar-new-tab-wrap")
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .child(
+                Button::new("titlebar-new-tab")
+                    .ghost()
+                    .compact()
+                    .xsmall()
+                    .icon(IconName::Plus)
+                    .tooltip(tr(lang, TextKey::TooltipNewTab))
+                    .accessibility_label(tr(lang, TextKey::TooltipNewTab))
+                    .dropdown_menu(move |mut menu, _, _| {
+                        for (target, label, icon, disabled) in &tools_for_plus {
+                            let ws_m = ws_plus.clone();
+                            let nav_target = target.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(label.clone())
+                                    .icon(Icon::new(*icon))
+                                    .disabled(*disabled)
+                                    .on_click(move |_, window, cx| {
+                                        let _ = ws_m.update(cx, |v, cx| {
+                                            v.select_nav_target(nav_target.clone(), window, cx);
+                                        });
+                                    }),
+                            );
+                        }
+                        if !tools_for_plus.is_empty() {
+                            menu = menu.separator();
+                        }
+                        let ws_h = ws_plus.clone();
+                        let ws_s = ws_plus.clone();
+                        let ws_g = ws_plus.clone();
+                        menu.item(
+                            PopupMenuItem::new(tr(lang, TextKey::NavHistory))
+                                .icon(Icon::new(IconName::Clock))
+                                .on_click(move |_, window, cx| {
+                                    let _ = ws_h.update(cx, |v, cx| {
+                                        v.select_nav_target(NavTarget::History, window, cx);
+                                    });
+                                }),
+                        )
+                        .item(
+                            PopupMenuItem::new(tr(lang, TextKey::NavSettings))
+                                .icon(Icon::new(IconName::Settings))
+                                .on_click(move |_, window, cx| {
+                                    let _ = ws_s.update(cx, |v, cx| {
+                                        v.select_nav_target(NavTarget::Settings, window, cx);
+                                    });
+                                }),
+                        )
+                        .item(
+                            PopupMenuItem::new(tr(lang, TextKey::MenuUserGuide))
+                                .icon(Icon::new(IconName::BookOpen))
+                                .on_click(move |_, window, cx| {
+                                    let _ = ws_g.update(cx, |v, cx| {
+                                        v.open_guide_tab(GuideTab::Core, window, cx);
+                                    });
+                                }),
+                        )
+                    }),
+            );
+
+        TitlebarTabStrip::new()
+            .sidebar_toggle(
+                collapsed,
+                tr(
+                    lang,
+                    if collapsed {
+                        TextKey::TooltipExpandSidebar
+                    } else {
+                        TextKey::TooltipCollapseSidebar
+                    },
+                ),
+                move |_, cx| {
+                    let _ = ws_toggle.update(cx, |v, cx| v.toggle_sidebar(cx));
+                },
+            )
+            .nav_history(
+                can_back,
+                can_fwd,
+                tr(lang, TextKey::TooltipBack),
+                tr(lang, TextKey::TooltipForward),
+                move |window, cx| {
+                    let _ = ws_back.update(cx, |v, cx| v.go_back(window, cx));
+                },
+                move |window, cx| {
+                    let _ = ws_fwd.update(cx, |v, cx| v.go_forward(window, cx));
+                },
+            )
+            .tabs(tabs)
+            .plus_slot(plus_btn)
+    }
+
+    fn render_default_sidebar_header(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let collapsed = self.sidebar_collapsed;
+
+        let badge = h_flex()
+            .id("sidebar-nexa-badge")
+            .h_7()
+            .items_center()
+            .when(collapsed, |el| el.justify_center().px_0())
+            .when(!collapsed, |el| el.gap_2().px_2())
+            .when(collapsed, |el| {
+                el.tooltip(|window, cx| Tooltip::new("Nexa").build(window, cx))
+            })
+            .child(
+                img(ASSET_APP_ICON)
+                    .size(rems(1.125))
+                    .object_fit(ObjectFit::Contain)
+                    .flex_shrink_0(),
+            )
+            .when(!collapsed, |row| {
+                row.child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.foreground)
+                        .truncate()
+                        .child("Nexa"),
+                )
+            });
+
+        h_flex()
+            .w_full()
+            .items_center()
+            .when(collapsed, |el| el.justify_center())
+            .when(!collapsed, |el| el.justify_between())
+            .child(badge)
+            .into_any_element()
+    }
+
+    fn render_status_bar(
+        &self,
+        tool_slot: ToolStatusSlot,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let lang = self.lang;
+        let current_theme = self.services.current_theme();
+
+        let mut bar = StatusBar::new().h_7().flex_shrink_0().px_3();
+
+        let has_left_tool_items = !tool_slot.left_items.is_empty();
+        for (idx, item) in tool_slot.left_items.into_iter().enumerate() {
+            if idx > 0 {
+                bar = bar.left(Separator::vertical().h_3p5().w_px());
+            }
+            bar = bar.left(item);
+        }
+        if has_left_tool_items {
+            bar = bar.left(Separator::vertical().h_3p5().w_px());
+        }
+        bar = bar.left(
+            Button::new("ws-status-sponsor")
+                .ghost()
+                .compact()
+                .xsmall()
+                .icon(IconName::Heart)
+                .label(tr(lang, TextKey::FooterSponsor))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    open_sponsor_dialog(this.lang, window, cx);
+                })),
+        );
+
+        bar = bar
+            .right(
+                Button::new("ws-status-theme")
+                    .ghost()
+                    .compact()
+                    .xsmall()
+                    .icon(theme_icon(current_theme))
+                    .label(theme_label(lang, current_theme))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.cycle_theme(window, cx);
+                    })),
+            )
+            .right(
+                Button::new("ws-status-lang")
+                    .ghost()
+                    .compact()
+                    .xsmall()
+                    .label(tr(lang, TextKey::LangSwitchLabel))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_language(window, cx);
+                    })),
+            );
+
+        for item in tool_slot.right_items {
+            bar = bar.right(Separator::vertical().h_3p5().w_px()).right(item);
+        }
+
+        bar
+    }
+
+    fn render_update_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = cx.theme();
+        let is_dark = theme.is_dark();
+        let lang = self.lang;
+        let state = self.updater.read(cx).state().clone();
+
+        match state {
+            UpdateBannerState::Hidden => None,
+            UpdateBannerState::AvailableLink { version, html_url } => {
+                let text = match lang {
+                    Language::Vi => format!("Đã có phiên bản mới: {version}"),
+                    Language::En => format!("A new version is available: {version}"),
+                };
+                let url = html_url.clone();
+                let updater = self.updater.downgrade();
+                Some(
+                    ErrorBanner::new(ErrorBannerKind::Info, text)
+                        .action(BannerAction {
+                            id: ElementId::Name("upd-open-link".into()),
+                            label: tr(lang, TextKey::UpdateLink).into(),
+                            icon: Some(IconName::ExternalLink),
+                            on_click: Rc::new(move |_, _| {
+                                let _ = open::that(&url);
+                            }),
+                        })
+                        .on_dismiss("upd-dismiss-link", move |_, cx| {
+                            let _ = updater.update(cx, |u, cx| u.dismiss(cx));
+                        })
+                        .into_any_element(),
+                )
+            }
+            UpdateBannerState::AvailableDownload {
+                version,
+                asset,
+                html_url,
+            } => {
+                let text = match lang {
+                    Language::Vi => format!("Đã có phiên bản mới: {version}"),
+                    Language::En => format!("A new version is available: {version}"),
+                };
+                let ver_clone = version.clone();
+                let asset_clone = asset.clone();
+                let url_clone = html_url.clone();
+                let updater_dl = self.updater.downgrade();
+                let updater_dismiss = self.updater.downgrade();
+                Some(
+                    ErrorBanner::new(ErrorBannerKind::Info, text)
+                        .action(BannerAction {
+                            id: ElementId::Name("upd-download-install".into()),
+                            label: tr(lang, TextKey::UpdateDownloadInstall).into(),
+                            icon: Some(IconName::Download),
+                            on_click: Rc::new(move |_, cx| {
+                                let _ = updater_dl.update(cx, |u, cx| {
+                                    u.start_download(
+                                        ver_clone.clone(),
+                                        asset_clone.clone(),
+                                        url_clone.clone(),
+                                        cx,
+                                    );
+                                });
+                            }),
+                        })
+                        .on_dismiss("upd-dismiss-dl", move |_, cx| {
+                            let _ = updater_dismiss.update(cx, |u, cx| u.dismiss(cx));
+                        })
+                        .into_any_element(),
+                )
+            }
+            UpdateBannerState::Downloading { version, pct } => {
+                let text = match lang {
+                    Language::Vi => format!("Đang tải bản cập nhật {version}… {pct}%"),
+                    Language::En => format!("Downloading update {version}… {pct}%"),
+                };
+                let pct_f = pct as f32;
+                let updater = self.updater.downgrade();
+                Some(
+                    h_flex()
+                        .items_center()
+                        .gap_2p5()
+                        .px_3()
+                        .py_2()
+                        .rounded(theme.radius_tokens().lg)
+                        .border_1()
+                        .border_color(theme.info.alpha(0.4))
+                        .bg(surface_tint(theme.info, is_dark))
+                        .child(div().text_xs().text_color(theme.foreground).child(text))
+                        .child(
+                            div().flex_1().child(
+                                Progress::new("upd-download-progress")
+                                    .with_size(Size::Small)
+                                    .value(pct_f)
+                                    .color(theme.info),
+                            ),
+                        )
+                        .child(
+                            Button::new("upd-cancel-dl")
+                                .secondary()
+                                .compact()
+                                .small()
+                                .label(tr(lang, TextKey::UpdateCancel))
+                                .on_click(move |_, _, cx| {
+                                    let _ = updater.update(cx, |u, cx| u.cancel_download(cx));
+                                }),
+                        )
+                        .into_any_element(),
+                )
+            }
+            UpdateBannerState::Downloaded { .. } => None,
+            UpdateBannerState::Failed {
+                verify_error,
+                html_url,
+            } => {
+                let text = tr(
+                    lang,
+                    if verify_error {
+                        TextKey::UpdateVerifyFailed
+                    } else {
+                        TextKey::UpdateDownloadFailed
+                    },
+                )
+                .to_string();
+                let url = if html_url.is_empty() {
+                    RELEASES_PAGE_URL.to_string()
+                } else {
+                    html_url
+                };
+                let updater = self.updater.downgrade();
+                Some(
+                    ErrorBanner::new(ErrorBannerKind::Warning, text)
+                        .action(BannerAction {
+                            id: ElementId::Name("upd-open-browser".into()),
+                            label: tr(lang, TextKey::UpdateOpenInBrowser).into(),
+                            icon: Some(IconName::ExternalLink),
+                            on_click: Rc::new(move |_, _| {
+                                let _ = open::that(&url);
+                            }),
+                        })
+                        .on_dismiss("upd-dismiss-failed", move |_, cx| {
+                            let _ = updater.update(cx, |u, cx| u.dismiss(cx));
+                        })
+                        .into_any_element(),
+                )
+            }
+        }
+    }
+
+    fn render_tool_manager_placeholder(&self) -> AnyElement {
+        div()
+            .flex_1()
+            .size_full()
+            .p_6()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                EmptyState::new(
+                    IconName::Blocks,
+                    tr(self.lang, TextKey::ToolManagerPlaceholderTitle),
+                )
+                .description(tr(self.lang, TextKey::ToolManagerPlaceholderDesc)),
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for WorkspaceShellView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Render active mounted tool chrome & content before immutable shell helpers.
+        let (tool_sidebar_header, tool_banners, tool_status_slot, tool_content) = if let Some(tid) =
+            self.nav_target.tool_id()
+            && let Some(inst) = self.mounted_tools.get_mut(tid)
+        {
+            (
+                inst.render_sidebar_header(self.sidebar_collapsed, window, cx),
+                inst.render_banners(window, cx),
+                inst.render_status_bar_items(window, cx),
+                Some(inst.render_content(window, cx)),
+            )
+        } else {
+            (None, Vec::new(), ToolStatusSlot::default(), None)
+        };
+
+        let mut nav_entries = self.enabled_nav_entries();
+        for entry in &mut nav_entries {
+            if !self.can_switch_to(&entry.target, cx) {
+                entry.disabled = true;
+            }
+        }
+
+        let titlebar = self.render_titlebar(&nav_entries, cx);
+        let sidebar_header =
+            tool_sidebar_header.unwrap_or_else(|| self.render_default_sidebar_header(cx));
+        let update_banner = self.render_update_banner(cx);
+        let status_bar = self.render_status_bar(tool_status_slot, cx);
+
+        let theme = cx.theme();
+        let is_dark = theme.is_dark();
+        let lang = self.lang;
+        let drag_border_color = theme.info;
+        let drag_bg_tint = surface_tint(theme.info, is_dark);
+
+        let notice_el = self.shell_notice.clone().map(|(kind, text, link_url)| {
+            let ws = cx.entity().downgrade();
+            let mut banner =
+                ErrorBanner::new(kind, text).on_dismiss("ws-notice-dismiss", move |_, cx| {
+                    let _ = ws.update(cx, |v, cx| {
+                        v.shell_notice = None;
+                        cx.notify();
+                    });
+                });
+            if let Some(url) = link_url {
+                banner = banner.action(BannerAction {
+                    id: ElementId::Name("ws-notice-open-link".into()),
+                    label: tr(lang, TextKey::UpdateOpenInBrowser).into(),
+                    icon: Some(IconName::ExternalLink),
+                    on_click: Rc::new(move |_, _| {
+                        let _ = open::that(&url);
+                    }),
+                });
+            }
+            banner.into_any_element()
+        });
+
+        let has_banners =
+            notice_el.is_some() || update_banner.is_some() || !tool_banners.is_empty();
+
+        let ws_nav = cx.entity().downgrade();
+        let mut nav_sections = build_workspace_nav_sections(
+            &nav_entries,
+            lang,
+            &self.nav_target,
+            false,
+            Rc::new(move |target, window, cx| {
+                let _ = ws_nav.update(cx, |v, cx| {
+                    v.select_nav_target(target, window, cx);
+                });
+            }),
+        );
+        let ws_help = cx.entity().downgrade();
+        nav_sections.push(build_help_nav_section(
+            lang,
+            &self.nav_target,
+            Rc::new(move |action, window, cx| {
+                let _ = ws_help.update(cx, |v, cx| match action {
+                    NavHelpAction::UserGuide => v.open_guide_tab(GuideTab::Core, window, cx),
+                    NavHelpAction::SupportBundle => v.open_support_bundle(window, cx),
+                    NavHelpAction::Legal => open_legal_dialog(v.lang, 0, window, cx),
+                    NavHelpAction::About => open_about_dialog(v.lang, window, cx),
+                });
+            }),
+        ));
+
+        let nav_rail = NavRail::new(nav_sections)
+            .collapsed(self.sidebar_collapsed)
+            .header(sidebar_header);
+
+        let active_content = match &self.nav_target {
+            NavTarget::Tool { .. } => {
+                tool_content.unwrap_or_else(|| self.render_tool_manager_placeholder())
+            }
+            NavTarget::ToolManager => self.render_tool_manager_placeholder(),
+            NavTarget::History => self.history_view.clone().into_any_element(),
+            NavTarget::Settings => self.settings_view.clone().into_any_element(),
+            NavTarget::Guide => self.guide_view.clone().into_any_element(),
+        };
+
+        v_flex()
+            .id("nexa-workspace-root")
+            .key_context(WORKSPACE_KEY_CONTEXT)
+            .track_focus(&self.focus_handle)
+            .size_full()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .on_action(cx.listener(|this, _: &QuitApp, window, cx| {
+                if this.is_busy(cx) {
+                    this.cancel_all_for_close(window, cx);
+                    cx.stop_propagation();
+                } else {
+                    this.persist_state(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _window, cx| {
+                this.toggle_sidebar(cx);
+            }))
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+                this.close_active_tab(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenFile, window, cx| {
+                this.route_tool_command(ToolCommand::OpenFile, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenPreferences, window, cx| {
+                this.select_nav_target(NavTarget::Settings, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ValidateAction, window, cx| {
+                this.route_tool_command(ToolCommand::Validate, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &StartAction, window, cx| {
+                this.route_tool_command(ToolCommand::StartAction, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &StopAction, window, cx| {
+                this.route_tool_command(ToolCommand::StopAction, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CopySelection, window, cx| {
+                this.route_tool_command(ToolCommand::CopySelection, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenReportsRoot, _window, cx| {
+                this.open_reports_root(cx);
+            }))
+            .on_action(cx.listener(|this, _: &PurgeOldReports, window, cx| {
+                this.purge_old_reports_prompt(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenUserGuide, window, cx| {
+                this.open_guide_tab(GuideTab::Core, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ExportSupportBundle, window, cx| {
+                this.open_support_bundle(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenTerms, window, cx| {
+                open_legal_dialog(this.lang, 0, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenPrivacy, window, cx| {
+                open_legal_dialog(this.lang, 1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenSecurity, window, cx| {
+                open_legal_dialog(this.lang, 2, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenSponsor, window, cx| {
+                open_sponsor_dialog(this.lang, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenAbout, window, cx| {
+                open_about_dialog(this.lang, window, cx);
+            }))
+            .drag_over::<ExternalPaths>(move |style, _paths, _window, _cx| {
+                style
+                    .border_2()
+                    .border_dashed()
+                    .border_color(drag_border_color)
+                    .bg(drag_bg_tint)
+            })
+            .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.route_dropped_paths(paths, window, cx);
+            }))
+            // Zone 1: 38px Linear Titlebar Tab Strip
+            .child(titlebar)
+            // Zone 2 + Zone 3: Sidebar + Inset Rounded Main Sheet
+            .child(
+                h_flex()
+                    .flex_1()
+                    .w_full()
+                    .min_h_0()
+                    .items_stretch()
+                    .child(nav_rail)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .h_full()
+                            .min_w_0()
+                            .min_h_0()
+                            .mr_2()
+                            .mb_0p5()
+                            .rounded(theme.radius_tokens().lg)
+                            .border_1()
+                            .border_color(theme.border)
+                            .bg(theme.popover)
+                            .overflow_hidden()
+                            .when(has_banners, |sheet| {
+                                sheet.child(
+                                    v_flex()
+                                        .px_3p5()
+                                        .pt_2p5()
+                                        .pb_2()
+                                        .gap_1p5()
+                                        .border_b_1()
+                                        .border_color(theme.border)
+                                        .when_some(notice_el, |this, el| this.child(el))
+                                        .when_some(update_banner, |this, el| this.child(el))
+                                        .children(tool_banners),
+                                )
+                            })
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .h_full()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .child(active_content),
+                            ),
+                    ),
+            )
+            // Zone 4: 28px Bottom Status Bar
+            .child(status_bar)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nav_target_element_ids_cover_tool_manager_and_tool_targets() {
+        assert_eq!(
+            nav_target_element_id(&NavTarget::tool("hssk", Some("health-checkup".into()))).as_ref(),
+            "ws-tab-tool-hssk-health-checkup"
+        );
+        assert_eq!(
+            nav_target_element_id(&NavTarget::tool("pdf-merge", None)).as_ref(),
+            "ws-tab-tool-pdf-merge"
+        );
+        assert_eq!(
+            nav_target_element_id(&NavTarget::ToolManager).as_ref(),
+            "ws-tab-tool-manager"
+        );
+        assert_eq!(
+            nav_target_element_id(&NavTarget::History).as_ref(),
+            "ws-tab-history"
+        );
+        assert_eq!(
+            nav_target_element_id(&NavTarget::Settings).as_ref(),
+            "ws-tab-settings"
+        );
+        assert_eq!(
+            nav_target_element_id(&NavTarget::Guide).as_ref(),
+            "ws-tab-guide"
+        );
+    }
+
+    #[test]
+    fn next_theme_cycles_system_light_dark() {
+        assert_eq!(next_theme(ThemePreference::System), ThemePreference::Light);
+        assert_eq!(next_theme(ThemePreference::Light), ThemePreference::Dark);
+        assert_eq!(next_theme(ThemePreference::Dark), ThemePreference::System);
+    }
+}

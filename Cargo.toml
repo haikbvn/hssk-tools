@@ -13,6 +13,8 @@ members = [
     "crates/nexa-batch",
     "crates/nexa-tool-hssk",
     "crates/nexa-app",
+    "crates/nexa-cli",
+    "crates/nexa-gui",
 ]
 resolver = "2"
 

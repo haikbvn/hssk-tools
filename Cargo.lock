@@ -4799,6 +4799,46 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexa-cli"
+version = "2.0.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "nexa-app",
+ "nexa-platform",
+ "nexa-sdk",
+ "nexa-tool-hssk",
+ "rpassword",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "zeroize",
+]
+
+[[package]]
+name = "nexa-gui"
+version = "2.0.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "gpui-kit",
+ "jiff",
+ "nexa-app",
+ "nexa-platform",
+ "nexa-sdk",
+ "nexa-tool-hssk",
+ "open",
+ "rfd",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "winresource",
+ "zeroize",
+]
+
+[[package]]
 name = "nexa-platform"
 version = "2.0.0"
 dependencies = [
