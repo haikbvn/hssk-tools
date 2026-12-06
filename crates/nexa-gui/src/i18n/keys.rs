@@ -154,6 +154,7 @@ pub enum TextKey {
     TipStartNeedBoth,
     TipStartNeedFacility,
     TipStartNeedAccountFacility,
+    TipStartInvalidLimit,
     InlineFacilityMissing,
     InlineAccountFacilityMissing,
 
@@ -656,6 +657,7 @@ pub const ALL_TEXT_KEYS: &[TextKey] = &[
     TextKey::TipStartNeedBoth,
     TextKey::TipStartNeedFacility,
     TextKey::TipStartNeedAccountFacility,
+    TextKey::TipStartInvalidLimit,
     TextKey::InlineFacilityMissing,
     TextKey::InlineAccountFacilityMissing,
     TextKey::ColRow,

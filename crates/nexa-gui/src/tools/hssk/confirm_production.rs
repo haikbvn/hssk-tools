@@ -345,6 +345,10 @@ pub fn open_confirm_production_dialog(
     window: &mut Window,
     cx: &mut App,
 ) {
+    if window.has_active_dialog(cx) {
+        return;
+    }
+
     let policy = ConfirmProductionPolicy::default();
     let cancel_focus: FocusHandle = cx.focus_handle().tab_stop(true);
     let initial_focus = Rc::new(Cell::new(true));

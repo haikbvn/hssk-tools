@@ -109,6 +109,7 @@ pub enum StartBlockReason {
     NeedLogin,
     NeedFile,
     NeedFacility,
+    InvalidLimit,
 }
 
 pub fn has_account_facility_id(profile: Option<&ProfileData>) -> bool {
@@ -136,6 +137,7 @@ pub fn evaluate_start_readiness(
     has_file: bool,
     mode: BatchMode,
     has_facility_id: bool,
+    limit_valid: bool,
 ) -> StartBlockReason {
     if busy {
         return StartBlockReason::Busy;
@@ -152,7 +154,42 @@ pub fn evaluate_start_readiness(
     if mode == BatchMode::Create && !has_facility_id {
         return StartBlockReason::NeedFacility;
     }
+    if !limit_valid {
+        return StartBlockReason::InvalidLimit;
+    }
     StartBlockReason::Ready
+}
+
+/// Parse the Advanced Options row-limit field.
+///
+/// Empty input means `0` (all rows). Otherwise only ASCII digits parsing to `<= 1_000_000`
+/// are accepted; malformed text or overflow returns `Err(())` so it never degrades to `0`.
+pub(crate) fn parse_limit_input(raw: &str) -> Result<u32, ()> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(0);
+    }
+    if !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(());
+    }
+    let val = trimmed.parse::<u32>().map_err(|_| ())?;
+    if val <= 1_000_000 { Ok(val) } else { Err(()) }
+}
+
+/// Apply HSSK-scoped run controls into `UiSettings` without touching global `batch_defaults`.
+pub(crate) fn apply_hssk_run_controls(
+    ui: &mut UiSettings,
+    run_mode: RunMode,
+    module_id: &str,
+    splitter_ratio: f32,
+    results_split_view: bool,
+) {
+    let mut hssk_ui: HsskUiSettings = ui.get_tool_settings(HSSK_TOOL_ID);
+    hssk_ui.mode = run_mode;
+    hssk_ui.last_module_id = module_id.to_string();
+    hssk_ui.splitter_ratio = splitter_ratio;
+    hssk_ui.results_split_view = results_split_view;
+    let _ = ui.set_tool_settings(HSSK_TOOL_ID, &hssk_ui);
 }
 
 /// Middle-elide a long path to at most `max_chars` Unicode characters.
@@ -188,6 +225,29 @@ pub fn format_advanced_options_label(lang: Language, limit: usize, delay_secs: f
         (true, false, Language::En) => format!("{base} · Limit {limit}"),
         (false, true, _) => format!("{base} · {delay_secs:.1}s"),
         (false, false, _) => base.to_string(),
+    }
+}
+
+fn format_advanced_options_label_for_input(
+    lang: Language,
+    limit: Result<u32, ()>,
+    delay_secs: f64,
+) -> String {
+    match limit {
+        Ok(l) => format_advanced_options_label(lang, l as usize, delay_secs),
+        Err(()) => {
+            let base = tr(lang, TextKey::BtnAdvancedOptions);
+            let has_custom_delay = (delay_secs - 1.0).abs() > 0.05;
+            let invalid = match lang {
+                Language::Vi => "Giới hạn không hợp lệ",
+                Language::En => "Invalid limit",
+            };
+            if has_custom_delay {
+                format!("{base} · {invalid} · {delay_secs:.1}s")
+            } else {
+                format!("{base} · {invalid}")
+            }
+        }
     }
 }
 
@@ -351,8 +411,9 @@ impl BatchWorkspaceView {
         });
         let sub_limit = cx.subscribe_in(&limit_input, window, |this, _, ev: &InputEvent, _, cx| {
             if matches!(ev, InputEvent::Change) {
-                let l = this.parsed_limit(cx) as usize;
-                this.batch.update(cx, |b, cx| b.set_limit(l, cx));
+                if let Ok(l) = this.parsed_limit(cx) {
+                    this.batch.update(cx, |b, cx| b.set_limit(l as usize, cx));
+                }
                 cx.notify();
             }
         });
@@ -739,17 +800,11 @@ impl BatchWorkspaceView {
             BatchMode::Update => RunMode::Update,
             BatchMode::Delete => RunMode::Delete,
         };
+        let module_id = b.module_id().to_string();
+        let splitter_ratio = self.splitter_ratio(cx);
         let split_view = self.results_panel.read(cx).is_split_view();
         if let Ok(mut ui) = self.services.ui_settings.lock() {
-            ui.batch_defaults.delay = self.parsed_delay(cx);
-            ui.batch_defaults.limit = self.parsed_limit(cx);
-            ui.batch_defaults.dry_run = b.dry_run();
-            let mut hssk_ui: HsskUiSettings = ui.get_tool_settings(HSSK_TOOL_ID);
-            hssk_ui.mode = run_mode;
-            hssk_ui.last_module_id = b.module_id().to_string();
-            hssk_ui.splitter_ratio = self.splitter_ratio(cx);
-            hssk_ui.results_split_view = split_view;
-            let _ = ui.set_tool_settings(HSSK_TOOL_ID, &hssk_ui);
+            apply_hssk_run_controls(&mut ui, run_mode, &module_id, splitter_ratio, split_view);
             let _ = ui.save(&self.services.settings);
         }
     }
@@ -1114,11 +1169,29 @@ impl BatchWorkspaceView {
     }
 
     pub fn request_start_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.active_tab, WorkspaceTab::Mode(_))
-            || self.actual_start_readiness(cx) != StartBlockReason::Ready
-        {
+        if !matches!(self.active_tab, WorkspaceTab::Mode(_)) {
             return;
         }
+        let readiness = self.actual_start_readiness(cx);
+        if readiness == StartBlockReason::InvalidLimit {
+            self.set_notice(
+                ErrorBannerKind::Error,
+                tr(self.lang, TextKey::TipStartInvalidLimit),
+                cx,
+            );
+            return;
+        }
+        if readiness != StartBlockReason::Ready {
+            return;
+        }
+        let Ok(limit) = self.parsed_limit(cx) else {
+            self.set_notice(
+                ErrorBannerKind::Error,
+                tr(self.lang, TextKey::TipStartInvalidLimit),
+                cx,
+            );
+            return;
+        };
         self.notice = None;
         let b = self.batch.read(cx);
         let dry_run = b.dry_run();
@@ -1126,7 +1199,7 @@ impl BatchWorkspaceView {
         let last_validation = b.last_validation();
         let validation_ran = last_validation.is_some();
         let invalid_rows = last_validation.map_or(0, |v| v.invalid_rows);
-        let limit = self.parsed_limit(cx) as usize;
+        let limit = limit as usize;
         let file_name = b
             .input_path()
             .and_then(|p| p.file_name())
@@ -1244,8 +1317,16 @@ impl BatchWorkspaceView {
             }
         }
 
+        let Ok(limit) = self.parsed_limit(cx) else {
+            self.set_notice(
+                ErrorBannerKind::Error,
+                tr(self.lang, TextKey::TipStartInvalidLimit),
+                cx,
+            );
+            return;
+        };
         let delay = self.parsed_delay(cx);
-        let limit = self.parsed_limit(cx) as usize;
+        let limit = limit as usize;
         self.batch.update(cx, |b, cx| {
             b.set_delay_secs(delay, cx);
             b.set_limit(limit, cx);
@@ -1344,15 +1425,8 @@ impl BatchWorkspaceView {
             .unwrap_or(1.0)
     }
 
-    fn parsed_limit(&self, cx: &App) -> u32 {
-        self.limit_input
-            .read(cx)
-            .value()
-            .trim()
-            .parse::<u32>()
-            .ok()
-            .map(|v| v.min(1_000_000))
-            .unwrap_or(0)
+    fn parsed_limit(&self, cx: &App) -> Result<u32, ()> {
+        parse_limit_input(&self.limit_input.read(cx).value())
     }
 
     fn has_valid_token(&self, cx: &App) -> bool {
@@ -1379,6 +1453,7 @@ impl BatchWorkspaceView {
             b.input_path().is_some(),
             b.batch_mode(),
             self.has_facility_id_for_run(b.dry_run(), cx),
+            self.parsed_limit(cx).is_ok(),
         )
     }
 
@@ -1406,6 +1481,7 @@ impl BatchWorkspaceView {
                     tr(lang, TextKey::TipStartNeedAccountFacility)
                 }
             }
+            StartBlockReason::InvalidLimit => tr(lang, TextKey::TipStartInvalidLimit),
         }
     }
 
@@ -2045,11 +2121,16 @@ impl BatchWorkspaceView {
         let retry_pending = b.retry_pending();
         let show_retry_pending =
             mode == BatchMode::Create && (b.has_pending_verify() || retry_pending);
-        let limit = self.parsed_limit(cx) as usize;
+        let parsed_limit = self.parsed_limit(cx);
         let delay_secs = self.parsed_delay(cx);
-        let adv_label = format_advanced_options_label(lang, limit, delay_secs);
-        let start_label =
-            format_start_cta_label(lang, dry_run, mode, b.display_validation(), limit);
+        let adv_label = format_advanced_options_label_for_input(lang, parsed_limit, delay_secs);
+        let start_label = format_start_cta_label(
+            lang,
+            dry_run,
+            mode,
+            parsed_limit.ok().and_then(|_| b.display_validation()),
+            parsed_limit.unwrap_or(0) as usize,
+        );
         let visual_readiness = self.visual_start_readiness(cx);
         let start_tooltip = Self::start_tooltip_for(lang, visual_readiness, dry_run);
 
@@ -2181,11 +2262,12 @@ impl BatchWorkspaceView {
         let theme = cx.theme();
         let lang = self.lang;
         let busy = self.batch.read(cx).is_busy();
-        let limit = self.parsed_limit(cx) as usize;
+        let parsed_limit = self.parsed_limit(cx);
+        let limit = parsed_limit.ok().map(|v| v as usize);
 
         let make_preset = |id: &'static str, key: TextKey, val: &'static str| {
             let target = val.parse::<usize>().unwrap_or(0);
-            let active = limit == target;
+            let active = limit == Some(target);
             let btn = Button::new(id)
                 .compact()
                 .xsmall()
@@ -2249,7 +2331,13 @@ impl BatchWorkspaceView {
                                 .with_size(Size::Small)
                                 .disabled(busy),
                         ),
-                    ),
+                    )
+                    .when(parsed_limit.is_err(), |this| {
+                        this.child(div().text_xs().text_color(theme.danger).child(match lang {
+                            Language::Vi => "Không hợp lệ (0–1.000.000)",
+                            Language::En => "Invalid (0–1,000,000)",
+                        }))
+                    }),
             )
             .child(
                 h_flex()
@@ -2655,37 +2743,82 @@ mod tests {
     #[test]
     fn start_readiness_enforces_create_mode_facility_guard() {
         assert_eq!(
-            evaluate_start_readiness(false, true, true, BatchMode::Create, false),
+            evaluate_start_readiness(false, true, true, BatchMode::Create, false, true),
             StartBlockReason::NeedFacility
         );
         assert_eq!(
-            evaluate_start_readiness(false, true, true, BatchMode::Update, false),
+            evaluate_start_readiness(false, true, true, BatchMode::Update, false, true),
             StartBlockReason::Ready
         );
         assert_eq!(
-            evaluate_start_readiness(false, true, true, BatchMode::Delete, false),
+            evaluate_start_readiness(false, true, true, BatchMode::Delete, false, true),
             StartBlockReason::Ready
         );
         assert_eq!(
-            evaluate_start_readiness(true, true, true, BatchMode::Create, true),
+            evaluate_start_readiness(true, true, true, BatchMode::Create, true, true),
             StartBlockReason::Busy
         );
         assert_eq!(
-            evaluate_start_readiness(false, false, false, BatchMode::Create, true),
+            evaluate_start_readiness(false, false, false, BatchMode::Create, true, true),
             StartBlockReason::NeedBoth
         );
         assert_eq!(
-            evaluate_start_readiness(false, false, true, BatchMode::Create, true),
+            evaluate_start_readiness(false, false, true, BatchMode::Create, true, true),
             StartBlockReason::NeedLogin
         );
         assert_eq!(
-            evaluate_start_readiness(false, true, false, BatchMode::Create, true),
+            evaluate_start_readiness(false, true, false, BatchMode::Create, true, true),
             StartBlockReason::NeedFile
         );
         assert_eq!(
-            evaluate_start_readiness(false, true, true, BatchMode::Create, true),
+            evaluate_start_readiness(false, true, true, BatchMode::Create, true, false),
+            StartBlockReason::InvalidLimit
+        );
+        assert_eq!(
+            evaluate_start_readiness(false, true, true, BatchMode::Create, false, false),
+            StartBlockReason::NeedFacility
+        );
+        assert_eq!(
+            evaluate_start_readiness(false, true, true, BatchMode::Create, true, true),
             StartBlockReason::Ready
         );
+    }
+
+    #[test]
+    fn parse_limit_input_rejects_malformed_and_overflow() {
+        assert_eq!(parse_limit_input(""), Ok(0));
+        assert_eq!(parse_limit_input("   "), Ok(0));
+        assert_eq!(parse_limit_input("0"), Ok(0));
+        assert_eq!(parse_limit_input("25"), Ok(25));
+        assert_eq!(parse_limit_input(" 25 "), Ok(25));
+        assert_eq!(parse_limit_input("1000000"), Ok(1_000_000));
+
+        assert_eq!(parse_limit_input("10a"), Err(()));
+        assert_eq!(parse_limit_input("1,000"), Err(()));
+        assert_eq!(parse_limit_input("-1"), Err(()));
+        assert_eq!(parse_limit_input("+5"), Err(()));
+        assert_eq!(parse_limit_input("1000001"), Err(()));
+        assert_eq!(parse_limit_input("99999999999999"), Err(()));
+    }
+
+    #[test]
+    fn persist_run_controls_never_mutates_global_batch_defaults() {
+        let mut ui = UiSettings::default();
+        ui.batch_defaults.delay = 2.5;
+        ui.batch_defaults.limit = 17;
+        ui.batch_defaults.dry_run = true;
+
+        apply_hssk_run_controls(&mut ui, RunMode::Delete, "custom-module", 0.42, false);
+
+        assert_eq!(ui.batch_defaults.delay, 2.5);
+        assert_eq!(ui.batch_defaults.limit, 17);
+        assert!(ui.batch_defaults.dry_run);
+
+        let hssk_ui: HsskUiSettings = ui.get_tool_settings(HSSK_TOOL_ID);
+        assert_eq!(hssk_ui.mode, RunMode::Delete);
+        assert_eq!(hssk_ui.last_module_id, "custom-module");
+        assert!((hssk_ui.splitter_ratio - 0.42).abs() < f32::EPSILON);
+        assert!(!hssk_ui.results_split_view);
     }
 
     #[test]
@@ -2724,6 +2857,7 @@ mod tests {
                 true,
                 BatchMode::Create,
                 has_facility_id_for_run(false, None, Some("27084")),
+                true,
             ),
             StartBlockReason::NeedFacility
         );

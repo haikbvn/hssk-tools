@@ -190,6 +190,9 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         TextKey::TipStartNeedAccountFacility => {
             "Chưa có Mã cơ sở y tế (CSYT) từ tài khoản đăng nhập để đối chiếu Cột DC khi gửi thật. Hãy bấm 'Thử tải hồ sơ'."
         }
+        TextKey::TipStartInvalidLimit => {
+            "Giới hạn dòng không hợp lệ (nhập số nguyên từ 0 đến 1.000.000, 0 = tất cả)."
+        }
         TextKey::InlineFacilityMissing => {
             "Chưa xác định được Mã cơ sở y tế (CSYT) từ hồ sơ đăng nhập hoặc mapping.yaml. Hãy bấm 'Thử tải hồ sơ' trong trình đơn tài khoản hoặc mở file mapping để bổ sung healthfacilitiesId."
         }

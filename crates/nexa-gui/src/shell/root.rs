@@ -179,6 +179,14 @@ impl AppRootState {
     }
 }
 
+/// Workspace capability required by [`AppRootView`] to enforce busy-run quit guards and state
+/// persistence on `QuitApp` and window close.
+pub trait QuitGuardWorkspace: Sized + 'static {
+    fn is_busy(&self, cx: &gpui_kit::App) -> bool;
+    fn cancel_all_for_close(&mut self, window: &mut Window, cx: &mut Context<Self>);
+    fn persist_state(&self, cx: &gpui_kit::App);
+}
+
 /// Generic root view container managing the two workspace-first screens (`Terms` -> `Workspace`)
 /// and live OS appearance sync.
 pub struct AppRootView<Terms: 'static, Workspace: 'static> {
@@ -222,10 +230,26 @@ impl<Terms: 'static, Workspace: 'static> AppRootView<Terms, Workspace> {
     }
 }
 
+impl<Terms: 'static, Workspace: QuitGuardWorkspace> AppRootView<Terms, Workspace> {
+    /// Returns `true` if the application is safe to close (after persisting state and window
+    /// geometry), or `false` after requesting active-job cancellation when the workspace is busy.
+    pub fn try_close_or_cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let ActiveScreen::Workspace(ref ws) = self.screen {
+            if ws.read(cx).is_busy(cx) {
+                ws.update(cx, |v, cx| v.cancel_all_for_close(window, cx));
+                return false;
+            }
+            ws.read(cx).persist_state(cx);
+        }
+        self.state.record_window_geometry(window);
+        true
+    }
+}
+
 impl<Terms, Workspace> Render for AppRootView<Terms, Workspace>
 where
     Terms: Render,
-    Workspace: Render,
+    Workspace: Render + QuitGuardWorkspace,
 {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let child = match &self.screen {
@@ -235,8 +259,9 @@ where
         div()
             .size_full()
             .on_action(cx.listener(|this, _: &QuitApp, window, cx| {
-                this.state.record_window_geometry(window);
-                cx.quit();
+                if this.try_close_or_cancel(window, cx) {
+                    cx.quit();
+                }
             }))
             .on_action(cx.listener(|this, _: &ZoomIn, _window, cx| {
                 this.state.services.zoom_in(cx);

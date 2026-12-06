@@ -13,6 +13,9 @@ use crate::shared::assets::ASSET_SPONSOR_MOMO;
 use crate::shared::theme::{dialog_width, qr_quiet_zone_bg};
 
 pub fn open_sponsor_dialog(lang: Language, window: &mut Window, cx: &mut App) {
+    if window.has_active_dialog(cx) {
+        return;
+    }
     window.open_dialog(cx, move |dialog, window, cx| {
         let theme = cx.theme();
         let radius_lg = theme.radius_tokens().lg;

@@ -200,6 +200,9 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::TipStartNeedAccountFacility => {
             "Signed-in account Health Facility ID (CSYT) is required before live submission to verify Column DC. Click 'Retry profile'."
         }
+        TextKey::TipStartInvalidLimit => {
+            "Invalid row limit (enter an integer from 0 to 1,000,000, 0 = all rows)."
+        }
         TextKey::InlineFacilityMissing => {
             "Health Facility ID (CSYT) is missing from both your signed-in profile and mapping.yaml. Click 'Retry profile' in the account menu or set healthfacilitiesId in mapping.yaml."
         }

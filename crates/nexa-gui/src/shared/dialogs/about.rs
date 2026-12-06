@@ -18,6 +18,9 @@ use crate::shared::assets::ASSET_APP_ICON;
 use crate::shared::theme::dialog_width;
 
 pub fn open_about_dialog(lang: Language, window: &mut Window, cx: &mut App) {
+    if window.has_active_dialog(cx) {
+        return;
+    }
     let version = nexa_platform::crate_version();
     window.open_dialog(cx, move |dialog, window, cx| {
         let theme = cx.theme();

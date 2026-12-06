@@ -50,7 +50,7 @@ use crate::shell::controllers::{
 };
 use crate::shell::guide_view::{GuideEvent, GuideTab, GuideView};
 use crate::shell::history_view::{HistoryView, HistoryViewEvent};
-use crate::shell::root::AppServices;
+use crate::shell::root::{AppServices, QuitGuardWorkspace};
 use crate::shell::settings_view::{SettingsEvent, SettingsView};
 use crate::shell::tool_manager_view::{ToolManagerEvent, ToolManagerView};
 use crate::tools::{
@@ -898,6 +898,7 @@ impl WorkspaceShellView {
 
         if cfg!(target_os = "windows") {
             let lang = self.lang;
+            let shell = cx.entity().downgrade();
             let cancel_focus = cx.focus_handle().tab_stop(true);
             let initial_focus = std::rc::Rc::new(std::cell::Cell::new(true));
             window.open_dialog(cx, move |dialog, window, cx| {
@@ -906,6 +907,7 @@ impl WorkspaceShellView {
                 }
                 let path_launch = path.clone();
                 let focus_no = cancel_focus.clone();
+                let shell = shell.clone();
                 dialog
                     .title(tr(lang, TextKey::UpdateInstallWinTitle))
                     .width(dialog_width(440.0, window))
@@ -935,8 +937,58 @@ impl WorkspaceShellView {
                                     .label(tr(lang, TextKey::BtnInstallAndRestart))
                                     .on_click(move |_, window, cx| {
                                         window.close_dialog(cx);
-                                        let _ = open::that(&path_launch);
-                                        cx.quit();
+                                        let Some(shell) = shell.upgrade() else {
+                                            return;
+                                        };
+                                        if shell.read(cx).is_busy(cx) {
+                                            let msg = match lang {
+                                                Language::Vi => {
+                                                    "Không thể cài đặt và khởi động lại khi đang có tác vụ chạy. Hãy dừng tác vụ trước."
+                                                }
+                                                Language::En => {
+                                                    "Cannot install and restart while a job is running. Stop the active job first."
+                                                }
+                                            }
+                                            .to_string();
+                                            shell.update(cx, |view, cx| {
+                                                view.shell_notice = Some((
+                                                    ErrorBannerKind::Warning,
+                                                    msg.clone(),
+                                                    None,
+                                                ));
+                                                cx.notify();
+                                            });
+                                            window.push_notification(Notification::warning(msg), cx);
+                                            return;
+                                        }
+                                        shell.read(cx).persist_state(cx);
+                                        match open::that_detached(&path_launch) {
+                                            Ok(()) => {
+                                                cx.quit();
+                                            }
+                                            Err(err) => {
+                                                let msg = match lang {
+                                                    Language::Vi => {
+                                                        format!(
+                                                            "Không thể mở trình cài đặt bản cập nhật: {err}"
+                                                        )
+                                                    }
+                                                    Language::En => {
+                                                        format!(
+                                                            "Could not launch the update installer: {err}"
+                                                        )
+                                                    }
+                                                };
+                                                shell.update(cx, |view, cx| {
+                                                    view.shell_notice = Some((
+                                                        ErrorBannerKind::Error,
+                                                        msg,
+                                                        None,
+                                                    ));
+                                                    cx.notify();
+                                                });
+                                            }
+                                        }
                                     }),
                             ),
                     )
@@ -973,6 +1025,9 @@ impl WorkspaceShellView {
     }
 
     fn purge_old_reports_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
         let Ok(base) = self.services.settings.output_dir() else {
             return;
         };
@@ -1999,6 +2054,20 @@ impl Render for WorkspaceShellView {
             )
             // Zone 4: 28px Bottom Status Bar
             .child(status_bar)
+    }
+}
+
+impl QuitGuardWorkspace for WorkspaceShellView {
+    fn is_busy(&self, cx: &App) -> bool {
+        Self::is_busy(self, cx)
+    }
+
+    fn cancel_all_for_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        Self::cancel_all_for_close(self, window, cx);
+    }
+
+    fn persist_state(&self, cx: &App) {
+        Self::persist_state(self, cx);
     }
 }
 

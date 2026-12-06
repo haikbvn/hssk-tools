@@ -88,29 +88,7 @@ fn handle_window_close(
     window: &mut Window,
     cx: &mut gpui_kit::App,
 ) -> bool {
-    let busy = {
-        let r = root.read(cx);
-        match &r.screen {
-            ActiveScreen::Workspace(ws) => ws.read(cx).is_busy(cx),
-            ActiveScreen::Terms(_) => false,
-        }
-    };
-    if busy {
-        root.update(cx, |r, cx| {
-            if let ActiveScreen::Workspace(ref ws) = r.screen {
-                ws.update(cx, |view, cx| view.cancel_all_for_close(window, cx));
-            }
-        });
-        return false;
-    }
-
-    root.update(cx, |r, cx| {
-        if let ActiveScreen::Workspace(ref ws) = r.screen {
-            ws.read(cx).persist_state(cx);
-        }
-        r.state.record_window_geometry(window);
-    });
-    true
+    root.update(cx, |r, cx| r.try_close_or_cancel(window, cx))
 }
 
 fn main() {

@@ -28,6 +28,47 @@ enum BatchStreamMsg {
     Failed(String),
 }
 
+struct DrainedBatchMessages {
+    rows: Vec<RowResult>,
+    logs: Vec<LogEvent>,
+    latest_progress: Option<(usize, usize)>,
+    terminal: Option<Result<RunOutcome, String>>,
+    disconnected: bool,
+}
+
+fn drain_batch_messages(rx: &mut mpsc::UnboundedReceiver<BatchStreamMsg>) -> DrainedBatchMessages {
+    let mut drained = DrainedBatchMessages {
+        rows: Vec::new(),
+        logs: Vec::new(),
+        latest_progress: None,
+        terminal: None,
+        disconnected: false,
+    };
+
+    loop {
+        match rx.try_recv() {
+            Ok(BatchStreamMsg::Progress(d, t)) => drained.latest_progress = Some((d, t)),
+            Ok(BatchStreamMsg::Row(r)) => drained.rows.push(r),
+            Ok(BatchStreamMsg::Log(l)) => drained.logs.push(l),
+            Ok(BatchStreamMsg::Finished(out)) => {
+                drained.terminal = Some(Ok(out));
+                break;
+            }
+            Ok(BatchStreamMsg::Failed(err)) => {
+                drained.terminal = Some(Err(err));
+                break;
+            }
+            Err(mpsc::error::TryRecvError::Empty) => break,
+            Err(mpsc::error::TryRecvError::Disconnected) => {
+                drained.disconnected = true;
+                break;
+            }
+        }
+    }
+
+    drained
+}
+
 /// Events emitted by [`BatchJobController`] to update results tables, logs, and history.
 #[derive(Debug, Clone)]
 pub enum BatchJobEvent {
@@ -102,6 +143,7 @@ pub struct ContextSafetyState {
     pub validated_for_current_input: bool,
     pub last_validation: Option<ValidationSummary>,
     pub last_dry_run_passed: bool,
+    pub last_dry_run_limit: Option<usize>,
     pub has_pending_verify: bool,
     pub validation_epoch: u64,
 }
@@ -114,6 +156,7 @@ impl ContextSafetyState {
             validated_for_current_input: false,
             last_validation: None,
             last_dry_run_passed: false,
+            last_dry_run_limit: None,
             has_pending_verify: false,
             validation_epoch: 0,
         }
@@ -129,8 +172,25 @@ impl ContextSafetyState {
         self.validated_for_current_input = false;
         self.last_validation = None;
         self.last_dry_run_passed = false;
+        self.last_dry_run_limit = None;
         self.has_pending_verify = false;
         self.validation_epoch = self.validation_epoch.wrapping_add(1);
+    }
+
+    pub fn record_dry_run_result(&mut self, passed: bool, run_limit: usize) {
+        self.last_dry_run_passed = passed;
+        self.last_dry_run_limit = passed.then_some(run_limit);
+    }
+
+    pub fn apply_limit_change(&mut self, new_limit: usize) {
+        if self.last_dry_run_passed
+            && let Some(prev) = self.last_dry_run_limit
+            && prev > 0
+            && (new_limit == 0 || new_limit > prev)
+        {
+            self.last_dry_run_passed = false;
+            self.last_dry_run_limit = None;
+        }
     }
 }
 
@@ -385,6 +445,7 @@ impl BatchJobController {
         self.stale_validation_display.clear();
         self.last_outcome = None;
         self.safety.last_dry_run_passed = false;
+        self.safety.last_dry_run_limit = None;
         self.safety.has_pending_verify = false;
         true
     }
@@ -515,6 +576,7 @@ impl BatchJobController {
 
     pub fn set_limit(&mut self, limit: usize, cx: &mut Context<Self>) {
         self.limit = limit;
+        self.safety.apply_limit_change(limit);
         cx.notify();
     }
 
@@ -785,6 +847,7 @@ impl BatchJobController {
         self.stale_validation_display.clear();
         cx.notify();
 
+        let run_limit = self.limit;
         let req = BatchRunRequest {
             module_id: self.module_id.clone(),
             batch_mode: self.batch_mode,
@@ -833,57 +896,38 @@ impl BatchJobController {
 
         cx.spawn(async move |this, cx| {
             loop {
-                let mut rows_batch = Vec::new();
-                let mut logs_batch = Vec::new();
-                let mut latest_progress: Option<(usize, usize)> = None;
-                let mut terminal: Option<Result<RunOutcome, String>> = None;
-
-                while let Ok(msg) = rx.try_recv() {
-                    match msg {
-                        BatchStreamMsg::Progress(d, t) => latest_progress = Some((d, t)),
-                        BatchStreamMsg::Row(r) => rows_batch.push(r),
-                        BatchStreamMsg::Log(l) => logs_batch.push(l),
-                        BatchStreamMsg::Finished(out) => {
-                            terminal = Some(Ok(out));
-                            break;
-                        }
-                        BatchStreamMsg::Failed(err) => {
-                            terminal = Some(Err(err));
-                            break;
-                        }
-                    }
-                }
-
-                let finished = terminal.is_some();
-                let has_updates = !rows_batch.is_empty()
-                    || !logs_batch.is_empty()
-                    || latest_progress.is_some()
+                let mut drained = drain_batch_messages(&mut rx);
+                let finished = drained.terminal.is_some();
+                let has_updates = !drained.rows.is_empty()
+                    || !drained.logs.is_empty()
+                    || drained.latest_progress.is_some()
                     || finished;
 
                 if has_updates {
                     let _ = this.update(cx, |ctrl, cx| {
-                        if let Some((done, total)) = latest_progress {
+                        if let Some((done, total)) = drained.latest_progress {
                             ctrl.progress_done = done;
                             ctrl.progress_total = total;
                             cx.emit(BatchJobEvent::Progress { done, total });
                         }
-                        if !rows_batch.is_empty() {
-                            cx.emit(BatchJobEvent::RowsBatch(rows_batch));
+                        if !drained.rows.is_empty() {
+                            cx.emit(BatchJobEvent::RowsBatch(drained.rows));
                         }
-                        if !logs_batch.is_empty() {
-                            cx.emit(BatchJobEvent::LogsBatch(logs_batch));
+                        if !drained.logs.is_empty() {
+                            cx.emit(BatchJobEvent::LogsBatch(drained.logs));
                         }
-                        if let Some(term) = terminal.take() {
+                        if let Some(term) = drained.terminal.take() {
                             ctrl.running = false;
                             ctrl.active_cancel = None;
                             match term {
                                 Ok(out) => {
                                     ctrl.safety.has_pending_verify =
                                         out.summary.count(RowStatus::PendingVerify) > 0;
-                                    ctrl.safety.last_dry_run_passed = out.dry_run
+                                    let passed = out.dry_run
                                         && !out.summary.aborted
                                         && out.summary.failed_count() == 0
                                         && out.summary.total > 0;
+                                    ctrl.safety.record_dry_run_result(passed, run_limit);
                                     ctrl.last_outcome = Some(out.clone());
                                     cx.emit(BatchJobEvent::Finished(out));
                                 }
@@ -896,8 +940,7 @@ impl BatchJobController {
                     });
                 }
 
-                if finished || matches!(rx.try_recv(), Err(mpsc::error::TryRecvError::Disconnected))
-                {
+                if finished || drained.disconnected {
                     let _ = this.update(cx, |ctrl, cx| {
                         if ctrl.running {
                             ctrl.running = false;
@@ -995,6 +1038,7 @@ mod tests {
             blank_record_id_rows: 0,
         });
         state.last_dry_run_passed = true;
+        state.last_dry_run_limit = Some(5);
         state.has_pending_verify = true;
 
         state.reset_for_context_change();
@@ -1004,6 +1048,7 @@ mod tests {
         assert!(!state.validated_for_current_input);
         assert_eq!(state.last_validation, None);
         assert!(!state.last_dry_run_passed);
+        assert_eq!(state.last_dry_run_limit, None);
         assert!(!state.has_pending_verify);
         assert_eq!(state.validation_epoch, 1);
     }
@@ -1014,6 +1059,7 @@ mod tests {
         state.retry_pending = true;
         state.validated_for_current_input = true;
         state.last_dry_run_passed = true;
+        state.last_dry_run_limit = Some(5);
         state.has_pending_verify = true;
 
         state.clear_check_and_run_state();
@@ -1023,6 +1069,7 @@ mod tests {
         assert!(!state.validated_for_current_input);
         assert_eq!(state.last_validation, None);
         assert!(!state.last_dry_run_passed);
+        assert_eq!(state.last_dry_run_limit, None);
         assert!(!state.has_pending_verify);
         assert_eq!(state.validation_epoch, 1);
     }
@@ -1223,5 +1270,92 @@ mod tests {
         assert!(ctrl.try_begin_validation_finish(epoch3));
         assert!(!ctrl.is_validating());
         assert_eq!(ctrl.display_validation(), None);
+    }
+
+    #[test]
+    fn drain_batch_messages_captures_finished_sent_right_before_disconnect() {
+        use nexa_tool_hssk::RunSummary;
+        use std::collections::HashMap;
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let row = RowResult::new(2, Some("0123456789".into()), RowStatus::DryRunOk);
+        let log = LogEvent::new(None).with_detail("done");
+        let mut counts = HashMap::new();
+        counts.insert(RowStatus::DryRunOk, 1);
+        let outcome = RunOutcome {
+            run_id: "run-1".into(),
+            tool_id: HSSK_TOOL_ID.into(),
+            workflow_id: DEFAULT_MODULE_ID.into(),
+            mode: BatchMode::Create,
+            dry_run: true,
+            started_at: "2026-12-06T00:00:00Z".into(),
+            finished_at: "2026-12-06T00:00:01Z".into(),
+            duration_ms: 1000,
+            summary: RunSummary {
+                total: 1,
+                counts,
+                run_dir: PathBuf::from("/tmp/run-1"),
+                aborted: false,
+                abort_reason: String::new(),
+            },
+            results: vec![row.clone()],
+            run_dir: PathBuf::from("/tmp/run-1"),
+            has_results_xlsx: true,
+            has_failed_rows_xlsx: false,
+        };
+
+        tx.send(BatchStreamMsg::Progress(1, 1)).unwrap();
+        tx.send(BatchStreamMsg::Row(row)).unwrap();
+        tx.send(BatchStreamMsg::Log(log)).unwrap();
+        tx.send(BatchStreamMsg::Finished(outcome)).unwrap();
+        drop(tx);
+
+        let drained = drain_batch_messages(&mut rx);
+        assert_eq!(drained.latest_progress, Some((1, 1)));
+        assert_eq!(drained.rows.len(), 1);
+        assert_eq!(drained.logs.len(), 1);
+        assert!(!drained.disconnected);
+        match drained.terminal {
+            Some(Ok(out)) => {
+                assert_eq!(out.run_id, "run-1");
+                assert_eq!(out.summary.total, 1);
+            }
+            other => panic!("expected Finished outcome, got {other:?}"),
+        }
+
+        let after = drain_batch_messages(&mut rx);
+        assert!(after.disconnected);
+        assert!(after.terminal.is_none());
+    }
+
+    #[test]
+    fn expanding_limit_clears_last_dry_run_passed_while_shrinking_preserves_it() {
+        let mut state = ContextSafetyState::new(true);
+
+        // limit=1 -> 10 clears last_dry_run_passed
+        state.record_dry_run_result(true, 1);
+        assert!(state.last_dry_run_passed);
+        assert_eq!(state.last_dry_run_limit, Some(1));
+        state.apply_limit_change(10);
+        assert!(!state.last_dry_run_passed);
+        assert_eq!(state.last_dry_run_limit, None);
+
+        // limit=1 -> 0 (all rows) clears last_dry_run_passed
+        state.record_dry_run_result(true, 1);
+        state.apply_limit_change(0);
+        assert!(!state.last_dry_run_passed);
+        assert_eq!(state.last_dry_run_limit, None);
+
+        // limit=10 -> 5 preserves last_dry_run_passed
+        state.record_dry_run_result(true, 10);
+        state.apply_limit_change(5);
+        assert!(state.last_dry_run_passed);
+        assert_eq!(state.last_dry_run_limit, Some(10));
+
+        // limit=0 (all rows) -> 5 preserves last_dry_run_passed
+        state.record_dry_run_result(true, 0);
+        state.apply_limit_change(5);
+        assert!(state.last_dry_run_passed);
+        assert_eq!(state.last_dry_run_limit, Some(0));
     }
 }

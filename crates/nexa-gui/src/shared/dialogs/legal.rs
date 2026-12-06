@@ -140,6 +140,9 @@ impl Render for LegalDialogBody {
 }
 
 pub fn open_legal_dialog(lang: Language, initial_tab: usize, window: &mut Window, cx: &mut App) {
+    if window.has_active_dialog(cx) {
+        return;
+    }
     let body_view = cx.new(|_| LegalDialogBody {
         lang,
         active_tab: initial_tab.min(2),

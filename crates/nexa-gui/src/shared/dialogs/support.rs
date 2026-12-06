@@ -182,6 +182,9 @@ pub fn open_support_dialog(
     window: &mut Window,
     cx: &mut App,
 ) {
+    if window.has_active_dialog(cx) {
+        return;
+    }
     let state = cx.new(|_| SupportDialogState {
         lang,
         settings,
