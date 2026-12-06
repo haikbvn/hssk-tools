@@ -5,14 +5,13 @@ use std::process::ExitCode;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 
-use nexa_app::{AppRuntime, RunHistoryEntry, ToolRegistry};
+use nexa_app::{AppRuntime, RunHistoryEntry};
 use nexa_platform::config::AppSettings;
-use nexa_platform::events::Language;
 use nexa_platform::logging::init_logging;
 use nexa_platform::storage::RunFilter;
-use nexa_sdk::{AuthRequirement, ToolCategory};
 
 use crate::tools::hssk::HsskCommand;
+use crate::tools::manager::{ToolsAction, ensure_tool_enabled};
 
 #[derive(Parser)]
 #[command(
@@ -27,8 +26,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// List registered Nexa tools and their capabilities
-    Tools,
+    /// Manage registered Nexa tools (list, inspect, enable/disable, pin, reset)
+    Tools {
+        #[command(subcommand)]
+        action: Option<ToolsAction>,
+    },
     /// Query cross-tool batch run history stored in local SQLite (nexa.db)
     History {
         /// Filter by tool identifier (e.g. hssk)
@@ -57,13 +59,19 @@ async fn main() -> ExitCode {
     }
 
     let result = match cli.command {
-        Commands::Tools => cmd_tools(),
+        Commands::Tools { action } => tools::manager::dispatch(&settings, action),
         Commands::History {
             tool,
             workflow,
             limit,
         } => cmd_history(&settings, tool, workflow, limit),
-        Commands::Hssk { command } => tools::hssk::dispatch(&settings, command).await,
+        Commands::Hssk { command } => {
+            match ensure_tool_enabled(&settings, nexa_tool_hssk::HSSK_TOOL_ID) {
+                Ok(Some(code)) => Ok(code),
+                Ok(None) => tools::hssk::dispatch(&settings, command).await,
+                Err(err) => Err(err),
+            }
+        }
     };
 
     match result {
@@ -74,62 +82,6 @@ async fn main() -> ExitCode {
             ExitCode::from(1)
         }
     }
-}
-
-fn format_category(category: ToolCategory) -> &'static str {
-    match category {
-        ToolCategory::PortalIntegrations => "portal",
-        ToolCategory::LocalUtilities => "local",
-        ToolCategory::DataAndReports => "data",
-    }
-}
-
-fn format_auth_requirement(auth: AuthRequirement) -> &'static str {
-    match auth {
-        AuthRequirement::None => "none",
-        AuthRequirement::Provider {
-            supports_offline_work: true,
-            ..
-        } => "provider (offline ok)",
-        AuthRequirement::Provider {
-            supports_offline_work: false,
-            ..
-        } => "provider",
-    }
-}
-
-fn format_tools_list(registry: &ToolRegistry) -> String {
-    let tools = registry.list();
-    if tools.is_empty() {
-        return "No tools registered.".to_string();
-    }
-
-    let mut lines = vec![format!(
-        "{:<14} {:<12} {:<10} {:<22} {}",
-        "ID", "CLI", "CATEGORY", "AUTH", "DISPLAY NAME"
-    )];
-    for tool in tools {
-        let d = tool.descriptor();
-        lines.push(format!(
-            "{:<14} {:<12} {:<10} {:<22} {}",
-            d.id,
-            d.cli_command,
-            format_category(d.category),
-            format_auth_requirement(d.auth),
-            tool.display_name(Language::En)
-        ));
-        let desc = tool.description(Language::En);
-        if !desc.trim().is_empty() {
-            lines.push(format!("  {desc}"));
-        }
-    }
-    lines.join("\n")
-}
-
-fn cmd_tools() -> Result<ExitCode> {
-    let registry = ToolRegistry::with_builtin_tools();
-    println!("{}", format_tools_list(&registry));
-    Ok(ExitCode::SUCCESS)
 }
 
 fn format_history_table(entries: &[RunHistoryEntry]) -> String {
@@ -218,6 +170,7 @@ mod tests {
     use std::path::PathBuf;
 
     use clap::CommandFactory;
+    use nexa_platform::errors::NexaError;
     use nexa_platform::storage::RunRecord;
     use nexa_tool_hssk::DEFAULT_MODULE_ID;
     use tempfile::TempDir;
@@ -230,6 +183,17 @@ mod tests {
             assert!(
                 help.contains(sub),
                 "expected subcommand {sub:?} in --help output:\n{help}"
+            );
+        }
+
+        let tools_sub = cmd
+            .find_subcommand_mut("tools")
+            .expect("tools subcommand should exist");
+        let tools_help = tools_sub.render_help().to_string();
+        for sub in ["list", "info", "enable", "disable", "pin", "reset"] {
+            assert!(
+                tools_help.contains(sub),
+                "expected tools subcommand {sub:?} in `nexa tools --help`:\n{tools_help}"
             );
         }
 
@@ -250,8 +214,81 @@ mod tests {
 
     #[test]
     fn cli_parses_namespaced_nexa_commands_and_rejects_flat_legacy_commands() {
-        let tools = Cli::try_parse_from(["nexa", "tools"]).unwrap();
-        assert!(matches!(tools.command, Commands::Tools));
+        let tools_bare = Cli::try_parse_from(["nexa", "tools"]).unwrap();
+        assert!(matches!(
+            tools_bare.command,
+            Commands::Tools { action: None }
+        ));
+
+        let tools_list_disabled =
+            Cli::try_parse_from(["nexa", "tools", "list", "--disabled"]).unwrap();
+        assert!(matches!(
+            tools_list_disabled.command,
+            Commands::Tools {
+                action: Some(ToolsAction::List {
+                    enabled: false,
+                    disabled: true,
+                })
+            }
+        ));
+
+        assert!(Cli::try_parse_from(["nexa", "tools", "list", "--enabled", "--disabled"]).is_err());
+
+        let tools_info = Cli::try_parse_from(["nexa", "tools", "info", "hssk"]).unwrap();
+        assert!(matches!(
+            tools_info.command,
+            Commands::Tools {
+                action: Some(ToolsAction::Info { ref id })
+            } if id == "hssk"
+        ));
+
+        let tools_enable = Cli::try_parse_from(["nexa", "tools", "enable", "hssk"]).unwrap();
+        assert!(matches!(
+            tools_enable.command,
+            Commands::Tools {
+                action: Some(ToolsAction::Enable { ref id })
+            } if id == "hssk"
+        ));
+
+        let tools_disable = Cli::try_parse_from(["nexa", "tools", "disable", "hssk"]).unwrap();
+        assert!(matches!(
+            tools_disable.command,
+            Commands::Tools {
+                action: Some(ToolsAction::Disable { ref id })
+            } if id == "hssk"
+        ));
+
+        let tools_unpin = Cli::try_parse_from(["nexa", "tools", "pin", "hssk", "--unpin"]).unwrap();
+        assert!(matches!(
+            tools_unpin.command,
+            Commands::Tools {
+                action: Some(ToolsAction::Pin { ref id, unpin: true })
+            } if id == "hssk"
+        ));
+
+        let tools_reset = Cli::try_parse_from([
+            "nexa",
+            "tools",
+            "reset",
+            "hssk",
+            "--cache",
+            "--session",
+            "--yes",
+        ])
+        .unwrap();
+        assert!(matches!(
+            tools_reset.command,
+            Commands::Tools {
+                action: Some(ToolsAction::Reset {
+                    ref id,
+                    cache: true,
+                    preferences: false,
+                    session: true,
+                    all: false,
+                    yes: true,
+                })
+            } if id == "hssk"
+        ));
 
         let hist_def = Cli::try_parse_from(["nexa", "history"]).unwrap();
         assert!(matches!(
@@ -394,18 +431,31 @@ mod tests {
     }
 
     #[test]
-    fn format_tools_list_includes_builtin_hssk_and_handles_empty() {
-        let empty = ToolRegistry::new();
-        assert_eq!(format_tools_list(&empty), "No tools registered.");
+    fn tools_dispatch_and_ensure_enabled_guard_roundtrip() {
+        let dir = TempDir::new().unwrap();
+        let settings = AppSettings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+        let runtime = AppRuntime::open(&settings).unwrap();
 
-        let registry = ToolRegistry::with_builtin_tools();
-        let output = format_tools_list(&registry);
-        assert!(output.contains("ID"));
-        assert!(output.contains("hssk"));
-        assert!(output.contains("portal"));
-        assert!(output.contains("provider (offline ok)"));
-        assert!(output.contains("Health Records (HSSK)"));
-        assert!(output.contains("hososuckhoe.com.vn"));
+        let list_code = tools::manager::dispatch(&settings, None).unwrap();
+        assert_eq!(list_code, ExitCode::SUCCESS);
+
+        assert!(runtime.tool_manager().ensure_enabled("hssk").is_ok());
+        assert_eq!(ensure_tool_enabled(&settings, "hssk").unwrap(), None);
+
+        runtime.tool_manager().set_enabled("hssk", false).unwrap();
+        let disabled_err = runtime.tool_manager().ensure_enabled("hssk").unwrap_err();
+        assert!(matches!(
+            disabled_err,
+            NexaError::ToolDisabled { ref tool_id } if tool_id == "hssk"
+        ));
+        assert_eq!(
+            ensure_tool_enabled(&settings, "hssk").unwrap(),
+            Some(ExitCode::FAILURE)
+        );
+
+        runtime.tool_manager().set_enabled("hssk", true).unwrap();
+        assert!(runtime.tool_manager().ensure_enabled("hssk").is_ok());
+        assert_eq!(ensure_tool_enabled(&settings, "hssk").unwrap(), None);
     }
 
     #[test]
