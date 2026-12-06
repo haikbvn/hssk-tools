@@ -1,5 +1,5 @@
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -27,19 +27,20 @@ use nexa_platform::events::{
 };
 use nexa_platform::http::{HttpThrottleConfig, build_http_client};
 use nexa_platform::lock::{RunLock, SingleInstanceLock};
-use nexa_platform::logging::redact_secrets;
+use nexa_platform::logging::{REDACTED, RotatingRedactingWriter, redact_secrets};
 use nexa_platform::maintenance::{find_old_runs, purge_runs};
 use nexa_platform::secrets::{
     Credentials, InMemorySecretStore, KR_SERVICE, OtpCode, ProviderSecretVault, SecretStore,
     TokenData, decode_exp, mask,
 };
-use nexa_platform::support_bundle::build_support_bundle;
+use nexa_platform::support_bundle::{build_support_bundle, sanitize_support_yaml};
 use nexa_platform::ui_settings::{
     BatchUiDefaults, Language, ThemePreference, UiSettings, clamp_ui_zoom,
 };
 use nexa_platform::updater::{
-    Asset, GITHUB_REPO, LATEST_RELEASE_URL, RELEASES_PAGE_URL, UpdateDownloadError, download_asset,
-    extract_release_info, fetch_release_info, is_newer, parse_version, select_asset,
+    Asset, GITHUB_REPO, LATEST_RELEASE_URL, MAX_UPDATE_BYTES, RELEASES_PAGE_URL,
+    UpdateDownloadError, download_asset, extract_release_info, fetch_release_info, is_newer,
+    parse_version, select_asset,
 };
 
 static ENV_MUTEX: Mutex<()> = Mutex::new(());
@@ -1079,6 +1080,554 @@ fn write_atomic_concurrent_calls_do_not_collide() {
         assert_eq!(
             fs::read_to_string(target).unwrap(),
             format!("worker-{i}-iter-9")
+        );
+    }
+}
+
+#[tokio::test]
+async fn updater_download_rejects_missing_digest_unsafe_name_bad_host_redirect_oversize_and_cancel()
+{
+    let server = MockServer::start().await;
+    let dir = tempdir().unwrap();
+    let settings = AppSettings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+    let dummy_sha = "a".repeat(64);
+
+    // 1. Missing or blank digest
+    for bad_digest in [None, Some("   ".to_string())] {
+        let asset = Asset {
+            name: "app.dmg".into(),
+            url: format!("{}/dl/any", server.uri()),
+            size: 16,
+            sha256: bad_digest,
+        };
+        assert!(matches!(
+            download_asset(
+                &asset,
+                &settings,
+                Some(dir.path()),
+                |_, _| {},
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_err(),
+            UpdateDownloadError::MissingDigest
+        ));
+    }
+
+    // 2. Unsafe filenames
+    for bad_name in ["", ".", "..", "../escape.dmg", "sub/app.dmg", "a\\b.exe"] {
+        let asset = Asset {
+            name: bad_name.into(),
+            url: format!("{}/dl/any", server.uri()),
+            size: 16,
+            sha256: Some(dummy_sha.clone()),
+        };
+        assert!(matches!(
+            download_asset(
+                &asset,
+                &settings,
+                Some(dir.path()),
+                |_, _| {},
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_err(),
+            UpdateDownloadError::DisallowedUrl(_)
+        ));
+    }
+
+    // 3. Disallowed host / non-HTTPS non-loopback URL
+    for bad_url in [
+        "https://evil.example.com/app.dmg",
+        "http://github.com/haikbvn/hssk-tools/releases/download/v2.0.0/app.dmg",
+        "not-a-valid-url",
+    ] {
+        let asset = Asset {
+            name: "app.dmg".into(),
+            url: bad_url.into(),
+            size: 16,
+            sha256: Some(dummy_sha.clone()),
+        };
+        assert!(matches!(
+            download_asset(
+                &asset,
+                &settings,
+                Some(dir.path()),
+                |_, _| {},
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_err(),
+            UpdateDownloadError::DisallowedUrl(_)
+        ));
+    }
+
+    // 4. Upfront size == 0 and size > MAX_UPDATE_BYTES rejected before network/disk I/O
+    for bad_size in [0u64, MAX_UPDATE_BYTES + 1] {
+        let asset = Asset {
+            name: "size_check.dmg".into(),
+            url: format!("{}/dl/unmounted", server.uri()),
+            size: bad_size,
+            sha256: Some(dummy_sha.clone()),
+        };
+        let err = download_asset(
+            &asset,
+            &settings,
+            Some(dir.path()),
+            |_, _| {},
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            UpdateDownloadError::SizeMismatch {
+                expected,
+                actual: 0
+            } if expected == bad_size
+        ));
+        assert!(!dir.path().join("size_check.dmg.part").exists());
+    }
+
+    // 5. Disallowed redirect target
+    Mock::given(method("GET"))
+        .and(path("/dl/bad-redirect"))
+        .respond_with(
+            ResponseTemplate::new(302)
+                .insert_header("location", "https://evil.example.com/app.dmg"),
+        )
+        .mount(&server)
+        .await;
+    let redir_asset = Asset {
+        name: "redir.dmg".into(),
+        url: format!("{}/dl/bad-redirect", server.uri()),
+        size: 16,
+        sha256: Some(dummy_sha.clone()),
+    };
+    assert!(matches!(
+        download_asset(
+            &redir_asset,
+            &settings,
+            Some(dir.path()),
+            |_, _| {},
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap_err(),
+        UpdateDownloadError::DisallowedRedirect(loc) if loc.contains("evil.example.com")
+    ));
+
+    // 6. Too many redirects
+    let loop_url = format!("{}/dl/loop", server.uri());
+    Mock::given(method("GET"))
+        .and(path("/dl/loop"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", loop_url.as_str()))
+        .mount(&server)
+        .await;
+    let loop_asset = Asset {
+        name: "loop.dmg".into(),
+        url: loop_url,
+        size: 16,
+        sha256: Some(dummy_sha.clone()),
+    };
+    assert!(matches!(
+        download_asset(
+            &loop_asset,
+            &settings,
+            Some(dir.path()),
+            |_, _| {},
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap_err(),
+        UpdateDownloadError::TooManyRedirects
+    ));
+
+    // 7. Oversized stream aborts mid-stream before writing past asset.size and deletes .part
+    let oversized_body = vec![b'Z'; 128 * 1024];
+    Mock::given(method("GET"))
+        .and(path("/dl/oversize"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(oversized_body))
+        .mount(&server)
+        .await;
+    let oversize_asset = Asset {
+        name: "oversize.dmg".into(),
+        url: format!("{}/dl/oversize", server.uri()),
+        size: 1024,
+        sha256: Some(dummy_sha.clone()),
+    };
+    let err = download_asset(
+        &oversize_asset,
+        &settings,
+        Some(dir.path()),
+        |_, _| {},
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        err,
+        UpdateDownloadError::SizeMismatch {
+            expected: 1024,
+            actual
+        } if actual > 1024
+    ));
+    assert!(!dir.path().join("oversize.dmg.part").exists());
+    assert!(!dir.path().join("oversize.dmg").exists());
+
+    // 8. Undersized stream fails SizeMismatch and deletes .part
+    Mock::given(method("GET"))
+        .and(path("/dl/undersize"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![b'Y'; 64]))
+        .mount(&server)
+        .await;
+    let undersize_asset = Asset {
+        name: "undersize.dmg".into(),
+        url: format!("{}/dl/undersize", server.uri()),
+        size: 512,
+        sha256: Some(dummy_sha.clone()),
+    };
+    assert!(matches!(
+        download_asset(
+            &undersize_asset,
+            &settings,
+            Some(dir.path()),
+            |_, _| {},
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap_err(),
+        UpdateDownloadError::SizeMismatch {
+            expected: 512,
+            actual: 64
+        }
+    ));
+    assert!(!dir.path().join("undersize.dmg.part").exists());
+
+    // 9. Mid-stream cancellation aborts and deletes .part
+    let cancel_body = vec![b'C'; 64 * 1024];
+    Mock::given(method("GET"))
+        .and(path("/dl/cancel"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(cancel_body.clone()))
+        .mount(&server)
+        .await;
+    let cancel_asset = Asset {
+        name: "cancel.dmg".into(),
+        url: format!("{}/dl/cancel", server.uri()),
+        size: cancel_body.len() as u64,
+        sha256: Some(sha256_hex(&cancel_body)),
+    };
+    let cancel_token = CancellationToken::new();
+    let cancel_in_cb = cancel_token.clone();
+    assert!(matches!(
+        download_asset(
+            &cancel_asset,
+            &settings,
+            Some(dir.path()),
+            move |_, _| {
+                cancel_in_cb.cancel();
+            },
+            cancel_token,
+        )
+        .await
+        .unwrap_err(),
+        UpdateDownloadError::Cancelled
+    ));
+    assert!(!dir.path().join("cancel.dmg.part").exists());
+    assert!(!dir.path().join("cancel.dmg").exists());
+}
+
+#[test]
+fn rotating_redacting_writer_redacts_tokens_and_rotates_backups() {
+    let dir = tempdir().unwrap();
+    let log_path = dir.path().join("logs/nexa.log");
+
+    // Direct redact_secrets checks for `"token"` and `token=` / `token:`
+    let json_redacted = redact_secrets(r#"{"token":"opaque-json-secret","other":"keep"}"#);
+    assert!(!json_redacted.contains("opaque-json-secret"));
+    assert!(json_redacted.contains(&format!("\"token\":\"{REDACTED}\"")));
+    assert!(json_redacted.contains("\"other\":\"keep\""));
+
+    let kv_redacted = redact_secrets("req token=opaque-kv-secret token: colon-kv-secret ok=1");
+    assert!(!kv_redacted.contains("opaque-kv-secret"));
+    assert!(!kv_redacted.contains("colon-kv-secret"));
+    assert!(kv_redacted.contains("ok=1"));
+
+    // RotatingRedactingWriter with small max_bytes rotates .1 / .2 / .3 and redacts all lines
+    let mut writer = RotatingRedactingWriter::open_with_max_bytes(&log_path, 70).unwrap();
+    let lines = [
+        "entry-1 {\"token\":\"json-tok-1\"} padding-bytes-for-rotation\n",
+        "entry-2 Bearer bearer-tok-2 padding-bytes-for-rotation\n",
+        "entry-3 token=kv-tok-3 password=pw-3 padding-for-rotation\n",
+        "entry-4 Authorization: Bearer bearer-tok-4 padding-for-rot\n",
+        "entry-5 {\"token\":\"json-tok-5\"} final-entry-padding-bytes\n",
+    ];
+    for line in lines {
+        writer.write_all(line.as_bytes()).unwrap();
+    }
+    writer.flush().unwrap();
+    drop(writer);
+
+    let b1 = PathBuf::from(format!("{}.1", log_path.display()));
+    let b2 = PathBuf::from(format!("{}.2", log_path.display()));
+    let b3 = PathBuf::from(format!("{}.3", log_path.display()));
+    let b4 = PathBuf::from(format!("{}.4", log_path.display()));
+
+    assert!(log_path.is_file());
+    assert!(b1.is_file());
+    assert!(b2.is_file());
+    assert!(b3.is_file());
+    assert!(!b4.exists(), "backups must be capped at 3");
+
+    let cur = fs::read_to_string(&log_path).unwrap();
+    let r1 = fs::read_to_string(&b1).unwrap();
+    let r2 = fs::read_to_string(&b2).unwrap();
+    let r3 = fs::read_to_string(&b3).unwrap();
+
+    assert!(cur.contains("entry-5"));
+    assert!(r1.contains("entry-4"));
+    assert!(r2.contains("entry-3"));
+    assert!(r3.contains("entry-2"));
+
+    let combined = format!("{cur}\n{r1}\n{r2}\n{r3}");
+    for secret in [
+        "json-tok-1",
+        "bearer-tok-2",
+        "kv-tok-3",
+        "pw-3",
+        "bearer-tok-4",
+        "json-tok-5",
+    ] {
+        assert!(
+            !combined.contains(secret),
+            "secret {secret:?} leaked into rotated log"
+        );
+    }
+    assert!(combined.contains(REDACTED));
+}
+
+#[cfg(unix)]
+#[test]
+fn maintenance_and_support_bundle_skip_symlinks_and_redact_defaults_and_events() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempdir().unwrap();
+    let outside = dir.path().join("outside");
+    let outside_run = outside.join("run-target");
+    let outside_nested_run = outside.join("run-20200103");
+    let outside_yaml_dir = outside.join("yaml_dir");
+    fs::create_dir_all(&outside_run).unwrap();
+    fs::create_dir_all(&outside_nested_run).unwrap();
+    fs::create_dir_all(&outside_yaml_dir).unwrap();
+    fs::write(outside_run.join("keep.txt"), "must-not-be-purged").unwrap();
+    fs::write(
+        outside_run.join("events.jsonl"),
+        "{\"leak\":\"OUTSIDE-EVENTS-LEAK\"}\n",
+    )
+    .unwrap();
+    fs::write(outside.join("secret.yaml"), "outside_yaml_secret: true\n").unwrap();
+    fs::write(
+        outside_yaml_dir.join("nested_secret.yml"),
+        "nested_outside_secret: true\n",
+    )
+    .unwrap();
+    fs::write(outside.join("secret.log"), "OUTSIDE-LOG-LEAK\n").unwrap();
+
+    let settings = AppSettings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+
+    // 1. Maintenance: real old runs found; symlinked run-* and symlinked tool dirs skipped
+    let output_dir = settings.output_dir().unwrap();
+    let real_flat = output_dir.join("run-20200101");
+    let real_nested = settings
+        .tool_output_dir("hssk")
+        .unwrap()
+        .join("run-20200102");
+    fs::create_dir_all(&real_flat).unwrap();
+    fs::create_dir_all(&real_nested).unwrap();
+
+    symlink(&outside_run, output_dir.join("run-symlink-top")).unwrap();
+    symlink(
+        &outside_run,
+        settings
+            .tool_output_dir("hssk")
+            .unwrap()
+            .join("run-symlink-nested"),
+    )
+    .unwrap();
+    symlink(&outside, output_dir.join("symlink-tool")).unwrap();
+
+    let future_now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64()
+        + 10.0 * 86_400.0;
+    let found = find_old_runs(&output_dir, 5, Some(future_now));
+    assert_eq!(found, vec![real_nested.clone(), real_flat.clone()]);
+    assert_eq!(purge_runs(&found), 2);
+    assert!(outside_run.join("keep.txt").is_file());
+    assert!(outside_nested_run.is_dir());
+
+    // 2. Support bundle: symlinked logs & YAMLs skipped, deep YAML capped, defaults & events redacted
+    let logs_dir = settings.logs_dir().unwrap();
+    fs::create_dir_all(&logs_dir).unwrap();
+    fs::write(
+        settings.log_file().unwrap(),
+        "WARN token=log-opaque-secret ok\n",
+    )
+    .unwrap();
+    symlink(outside.join("secret.log"), logs_dir.join("linked.log")).unwrap();
+
+    let cfg_dir = settings.config_dir().unwrap();
+    let wf_dir = settings
+        .tool_workflow_config_dir("hssk", "health-checkup")
+        .unwrap();
+    fs::create_dir_all(&wf_dir).unwrap();
+
+    let mapping_yaml = r#"# token=comment-secret-tok
+columns:
+  "Họ và tên*": { target: fullname, type: str, required: true }
+computed:
+  bmi:
+    from: [weight, height]
+search:
+  page: 1
+  allow_create_patient: false
+defaults:
+  medicalRecordInfo:
+    healthfacilitiesId: "27084"
+    doctorName: "BS Nguyen Van Secret"
+    typeOfExamination: 100
+    note: |
+      Secret clinic multiline note
+      # not a comment inside block scalar
+  medicalPatientDetailInfo: {}
+  inlineClinic: { clinicName: "PK Da Khoa Bi Mat", room: 42 }
+  tags: ["ClinicSecretTag"]
+after_defaults:
+  keep_me: visible_value
+"#;
+    fs::write(wf_dir.join("mapping.yaml"), mapping_yaml).unwrap();
+    symlink(outside.join("secret.yaml"), cfg_dir.join("linked_top.yaml")).unwrap();
+    symlink(
+        outside.join("secret.yaml"),
+        wf_dir.join("linked_nested.yaml"),
+    )
+    .unwrap();
+    symlink(
+        &outside_yaml_dir,
+        settings.tool_config_dir("hssk").unwrap().join("linked_dir"),
+    )
+    .unwrap();
+
+    // Exceed MAX_YAML_DEPTH (8) under config/tools/
+    let mut deep_dir = cfg_dir.join("tools");
+    for level in 0..10 {
+        deep_dir = deep_dir.join(format!("d{level}"));
+    }
+    fs::create_dir_all(&deep_dir).unwrap();
+    fs::write(deep_dir.join("too_deep.yaml"), "too_deep: true\n").unwrap();
+
+    // Real newest run with secret-bearing events.jsonl
+    let newest_run = settings
+        .tool_output_dir("hssk")
+        .unwrap()
+        .join("run-20261206");
+    fs::create_dir_all(&newest_run).unwrap();
+    let jwt = make_jwt(1_950_000_000);
+    fs::write(
+        newest_run.join("events.jsonl"),
+        format!(
+            "{{\"msg\":\"HTTP 500\",\"token\":\"evt-top-secret\",\"body\":\"Bearer {jwt} \\\"token\\\":\\\"evt-json-secret\\\" token=evt-kv-secret password=evt-pw phone=0912345678\",\"row\":7}}\n"
+        ),
+    )
+    .unwrap();
+
+    let zip_path = dir.path().join("support_hardened.zip");
+    build_support_bundle(&settings, &zip_path, true, None).unwrap();
+
+    let mut arch = ZipArchive::new(File::open(&zip_path).unwrap()).unwrap();
+    let mut entries = std::collections::BTreeMap::new();
+    for i in 0..arch.len() {
+        let mut f = arch.by_index(i).unwrap();
+        let name = f.name().unwrap().into_owned();
+        let mut body = String::new();
+        f.read_to_string(&mut body).unwrap();
+        entries.insert(name, body);
+    }
+
+    // Symlinked and over-depth files must be excluded
+    assert!(!entries.contains_key("logs/linked.log"));
+    assert!(!entries.contains_key("config/linked_top.yaml"));
+    assert!(!entries.contains_key("config/tools/hssk/health-checkup/linked_nested.yaml"));
+    assert!(!entries.contains_key("config/tools/hssk/linked_dir/nested_secret.yml"));
+    assert!(!entries.keys().any(|k| k.ends_with("too_deep.yaml")));
+
+    let all_text: String = entries.values().cloned().collect::<Vec<_>>().join("\n");
+    for leaked in [
+        "OUTSIDE-LOG-LEAK",
+        "OUTSIDE-EVENTS-LEAK",
+        "outside_yaml_secret",
+        "nested_outside_secret",
+        "log-opaque-secret",
+    ] {
+        assert!(!all_text.contains(leaked), "unexpected leak: {leaked}");
+    }
+
+    // Sanitized YAML preserves diagnostic sections/keys and redacts defaults scalars + secrets
+    let bundled_yaml = entries
+        .get("config/tools/hssk/health-checkup/mapping.yaml")
+        .expect("mapping.yaml included");
+    assert!(bundled_yaml.contains("columns:"));
+    assert!(bundled_yaml.contains("Họ và tên*"));
+    assert!(bundled_yaml.contains("computed:"));
+    assert!(bundled_yaml.contains("search:"));
+    assert!(bundled_yaml.contains("healthfacilitiesId:"));
+    assert!(bundled_yaml.contains("doctorName:"));
+    assert!(bundled_yaml.contains("medicalPatientDetailInfo: {}"));
+    assert!(bundled_yaml.contains("clinicName:"));
+    assert!(bundled_yaml.contains("after_defaults:"));
+    assert!(bundled_yaml.contains("visible_value"));
+    assert!(bundled_yaml.contains(REDACTED));
+    for secret in [
+        "27084",
+        "BS Nguyen Van Secret",
+        "Secret clinic multiline note",
+        "not a comment inside block scalar",
+        "PK Da Khoa Bi Mat",
+        "ClinicSecretTag",
+        "comment-secret-tok",
+    ] {
+        assert!(
+            !bundled_yaml.contains(secret),
+            "defaults/secret leaked in mapping.yaml: {secret}"
+        );
+    }
+
+    // Direct sanitize_support_yaml check for inline `defaults: { ... }`
+    let inline_yaml =
+        sanitize_support_yaml("defaults: { doctor: \"Dr. Secret\", facility: 999 }\n");
+    assert!(inline_yaml.contains("doctor:"));
+    assert!(inline_yaml.contains("facility:"));
+    assert!(inline_yaml.contains(REDACTED));
+    assert!(!inline_yaml.contains("Dr. Secret"));
+    assert!(!inline_yaml.contains("999"));
+
+    // Opted-in events.jsonl is included, redacted, and stays valid JSON
+    let bundled_events = entries.get("events.jsonl").expect("events.jsonl included");
+    assert!(serde_json::from_str::<Value>(bundled_events.trim()).is_ok());
+    assert!(bundled_events.contains("\"row\":7"));
+    assert!(bundled_events.contains(REDACTED));
+    for secret in [
+        jwt.as_str(),
+        "evt-top-secret",
+        "evt-json-secret",
+        "evt-kv-secret",
+        "evt-pw",
+        "0912345678",
+    ] {
+        assert!(
+            !bundled_events.contains(secret),
+            "secret leaked in events.jsonl: {secret}"
         );
     }
 }

@@ -15,6 +15,7 @@ use serde_json::Value;
 
 use nexa_platform::errors::NexaError;
 use nexa_platform::events::{MessageCode, RowStatus, render_status_en};
+use nexa_tabular::excel::export_writer::escape_csv_formula;
 use nexa_tabular::excel::failed_rows::{FailedRowEntry, write_failed_rows_in_dir};
 use nexa_tabular::excel::reader::RawRow;
 use nexa_tabular::excel::style::{
@@ -157,21 +158,26 @@ impl ReportSink for CsvReportSink {
 
         for o in ctx.results {
             let row_str = o.row_index.to_string();
-            let ident = o.identifier.as_deref().unwrap_or("");
+            let ident = escape_csv_formula(o.identifier.as_deref().unwrap_or(""));
             let status = status_token(o.status);
             let pid = scalar_string(o.patient_id.as_ref());
+            let pid_escaped = escape_csv_formula(&pid);
             let rid = scalar_string(o.record_id.as_ref());
+            let rid_escaped = escape_csv_formula(&rid);
             let msg = o.message();
+            let msg_escaped = escape_csv_formula(&msg);
             let warns = o.warning_texts().join("; ");
+            let warns_escaped = escape_csv_formula(&warns);
+            let ts_escaped = escape_csv_formula(o.timestamp.as_str());
             wtr.write_record([
                 row_str.as_str(),
-                ident,
+                ident.as_ref(),
                 status,
-                pid.as_str(),
-                rid.as_str(),
-                msg.as_str(),
-                warns.as_str(),
-                o.timestamp.as_str(),
+                pid_escaped.as_ref(),
+                rid_escaped.as_ref(),
+                msg_escaped.as_ref(),
+                warns_escaped.as_ref(),
+                ts_escaped.as_ref(),
             ])
             .map_err(csv_to_io)?;
         }

@@ -12,6 +12,7 @@ use nexa_platform::http::{
 };
 
 use crate::auth::ProfileData;
+use crate::auth::login::validate_portal_base_url;
 use crate::config::HsskConfig;
 
 /// Build default headers for [`HsskApiClient`].
@@ -65,22 +66,19 @@ pub struct HsskApiClient {
 impl HsskApiClient {
     /// Construct a new sequential [`HsskApiClient`].
     ///
-    /// Validates `Authorization: Bearer {token}` upfront and marks it sensitive.
+    /// Enforces HTTPS for non-loopback endpoints, validates `Authorization: Bearer {token}`
+    /// upfront, and marks it sensitive.
     pub fn new(
         token: impl AsRef<str>,
         config: HsskConfig,
         cancel: CancellationToken,
         on_log: Option<LogCallback>,
     ) -> Result<Self, NexaError> {
+        let base_url = validate_portal_base_url(&config.base_url)?;
         let headers = build_api_headers(&config)?;
-        let inner = ThrottledApiClient::new(
-            &config.base_url,
-            headers,
-            config.http.clone(),
-            cancel,
-            on_log,
-        )?
-        .with_bearer_token(token)?;
+        let inner =
+            ThrottledApiClient::new(&base_url, headers, config.http.clone(), cancel, on_log)?
+                .with_bearer_token(token)?;
 
         Ok(Self { inner, config })
     }

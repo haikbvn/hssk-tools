@@ -123,7 +123,7 @@ pub struct HsskAuthClient {
 
 impl HsskAuthClient {
     pub fn new(config: HsskConfig) -> Result<Self, AuthError> {
-        let base_url = validate_auth_base_url(&config.base_url)?;
+        let base_url = validate_portal_base_url(&config.base_url)?;
         let http = build_http_client(None, config.http.connect_timeout, config.http.read_timeout)
             .map_err(|err| AuthError::Network {
             detail: err.to_string(),
@@ -509,7 +509,8 @@ fn encode_password(raw: &str) -> Zeroizing<String> {
     Zeroizing::new(STANDARD.encode(raw.as_bytes()))
 }
 
-fn validate_auth_base_url(raw: &str) -> Result<String, AuthError> {
+/// Validate that an HSSK portal base URL uses `https://` (or loopback `http://` for local tests).
+pub(crate) fn validate_portal_base_url(raw: &str) -> Result<String, AuthError> {
     let trimmed = raw.trim().trim_end_matches('/');
     let url = Url::parse(trimmed).map_err(|_| AuthError::InsecureEndpoint {
         url: raw.to_string(),

@@ -18,9 +18,12 @@ fn now_unix_f64() -> f64 {
 }
 
 fn check_run_dir(path: &Path, cutoff: f64, old: &mut Vec<PathBuf>) {
-    let Ok(meta) = fs::metadata(path) else {
+    let Ok(meta) = fs::symlink_metadata(path) else {
         return;
     };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return;
+    }
     let Ok(modified) = meta.modified() else {
         return;
     };
@@ -52,10 +55,13 @@ pub fn find_old_runs(base: &Path, retention_days: u64, now_unix: Option<f64>) ->
 
     let mut old = Vec::new();
     for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() || !ft.is_dir() {
             continue;
         }
+        let path = entry.path();
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
@@ -63,10 +69,13 @@ pub fn find_old_runs(base: &Path, retention_days: u64, now_unix: Option<f64>) ->
             check_run_dir(&path, cutoff, &mut old);
         } else if let Ok(tool_entries) = fs::read_dir(&path) {
             for sub in tool_entries.flatten() {
-                let sub_path = sub.path();
-                if !sub_path.is_dir() {
+                let Ok(sub_ft) = sub.file_type() else {
+                    continue;
+                };
+                if sub_ft.is_symlink() || !sub_ft.is_dir() {
                     continue;
                 }
+                let sub_path = sub.path();
                 let Some(sub_name) = sub_path.file_name().and_then(|n| n.to_str()) else {
                     continue;
                 };

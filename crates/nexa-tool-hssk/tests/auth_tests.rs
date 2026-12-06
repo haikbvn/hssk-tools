@@ -27,7 +27,7 @@ use nexa_tool_hssk::auth::login::{
     HsskAuthClient, ProfileOutcome, SigninOutcome, build_auth_headers, mask_phone_defensively,
 };
 use nexa_tool_hssk::auth::profile::{
-    ProfileData, extract_facility_id, load_profile, parse_profile, save_profile,
+    ProfileData, extract_facility_id, fetch_profile, load_profile, parse_profile, save_profile,
 };
 use nexa_tool_hssk::auth::{HSSK_PROFILE_METADATA_KEY, HSSK_TOKEN_SECRET_KEY, hssk_vault};
 use nexa_tool_hssk::config::{HSSK_PROVIDER_ID, HsskConfig};
@@ -955,5 +955,98 @@ fn logout_clears_profile_metadata_even_when_secret_deletion_fails() {
     assert!(
         !profile_path.exists(),
         "HsskTool::clear_session must delete profile.json even when keyring secret deletion fails"
+    );
+}
+
+#[tokio::test]
+async fn api_client_and_fetch_profile_reject_non_loopback_http() {
+    let insecure_cfg = test_hssk_config("http://api.example.com");
+
+    // 1. Non-loopback cleartext HTTP is rejected by HsskApiClient::new and fetch_profile.
+    let api_err = HsskApiClient::new(
+        "tok-secret",
+        insecure_cfg.clone(),
+        CancellationToken::new(),
+        None,
+    )
+    .unwrap_err();
+    assert!(matches!(
+        api_err,
+        NexaError::Auth(AuthError::InsecureEndpoint { ref url }) if url == "http://api.example.com"
+    ));
+
+    let profile_headers = build_auth_headers(&insecure_cfg).unwrap();
+    let profile_err = fetch_profile(&insecure_cfg, "tok-secret", profile_headers, None)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        profile_err,
+        AuthError::InsecureEndpoint {
+            url: "http://api.example.com".to_string(),
+        }
+    );
+
+    // 2. Loopback http://127.0.0.1:<port> is allowed for both HsskApiClient and fetch_profile.
+    let server = MockServer::start().await;
+    assert!(server.uri().starts_with("http://127.0.0.1:"));
+
+    Mock::given(method("GET"))
+        .and(path("/ping"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok": true})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/resource/sys-users/"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {
+                "fullname": "Trạm Y tế Loopback",
+                "username": "tyt_27084_test"
+            }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let loopback_cfg = test_hssk_config(&server.uri());
+    let mut api_client = HsskApiClient::new(
+        "tok-secret",
+        loopback_cfg.clone(),
+        CancellationToken::new(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        api_client.get("/ping", None).await.unwrap(),
+        json!({"ok": true})
+    );
+
+    let loopback_headers = build_auth_headers(&loopback_cfg).unwrap();
+    let loaded_profile = fetch_profile(&loopback_cfg, "tok-secret", loopback_headers, None)
+        .await
+        .unwrap()
+        .expect("loopback profile should load");
+    assert_eq!(
+        loaded_profile.identity_label(),
+        "Trạm Y tế Loopback (CSYT 27084)"
+    );
+
+    // 3. HTTPS endpoints are accepted by HsskApiClient::new and pass fetch_profile URL validation.
+    let https_cfg = test_hssk_config("https://api.hososuckhoe.com.vn");
+    assert!(HsskApiClient::new("tok-secret", https_cfg, CancellationToken::new(), None).is_ok());
+
+    let unused_port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let https_local_cfg = test_hssk_config(&format!("https://127.0.0.1:{unused_port}"));
+    let https_headers = build_auth_headers(&https_local_cfg).unwrap();
+    let https_profile_err = fetch_profile(&https_local_cfg, "tok-secret", https_headers, None)
+        .await
+        .unwrap_err();
+    assert!(
+        !matches!(https_profile_err, AuthError::InsecureEndpoint { .. }),
+        "https:// endpoint must pass URL validation, got {https_profile_err:?}"
     );
 }

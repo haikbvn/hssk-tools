@@ -58,7 +58,12 @@ cp "$CLI_BIN" "$MACOS_DIR/nexa"
 chmod +x "$MACOS_DIR/nexa-gui" "$MACOS_DIR/nexa"
 
 cp "$REPO_ROOT/packaging/assets/icon.icns" "$RES_DIR/icon.icns"
-cp -R "$REPO_ROOT/config" "$RES_DIR/config"
+mkdir -p "$RES_DIR/config"
+while IFS= read -r -d '' cfg_file; do
+  rel_path="${cfg_file#"$REPO_ROOT/config/"}"
+  mkdir -p "$RES_DIR/config/$(dirname "$rel_path")"
+  cp "$cfg_file" "$RES_DIR/config/$rel_path"
+done < <(find "$REPO_ROOT/config" -type f -name '*.example.yaml' -print0)
 cp "$REPO_ROOT/assets/sponsor/momo.png" "$RES_DIR/assets/sponsor/momo.png"
 
 sed \

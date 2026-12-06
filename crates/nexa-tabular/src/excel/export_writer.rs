@@ -1,5 +1,6 @@
 //! Stream selected [`FieldMeta`] columns and JSON rows into `.xlsx` or `.csv`.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
@@ -44,6 +45,27 @@ fn header_label(field: &FieldMeta, language: Language) -> &'static str {
         field.api_path
     } else {
         preferred
+    }
+}
+
+/// Neutralize Excel/spreadsheet CSV formula injection (OWASP CSV Injection).
+///
+/// Prefixes a leading `'` when `cell` starts with `=`, `+`, `@`, `\t`, or `\r`, or when
+/// it starts with `-` and is not a plain finite negative number (e.g. `-42.5` stays as-is,
+/// while `-1+cmd|...`, `-inf`, `-NaN`, or `---` are prefixed with `'`).
+pub fn escape_csv_formula(cell: &str) -> Cow<'_, str> {
+    let needs_escape = match cell.as_bytes().first().copied() {
+        Some(b'=' | b'+' | b'@' | b'\t' | b'\r') => true,
+        Some(b'-') => !cell.parse::<f64>().is_ok_and(f64::is_finite),
+        _ => false,
+    };
+    if needs_escape {
+        let mut escaped = String::with_capacity(cell.len() + 1);
+        escaped.push('\'');
+        escaped.push_str(cell);
+        Cow::Owned(escaped)
+    } else {
+        Cow::Borrowed(cell)
     }
 }
 
@@ -228,7 +250,10 @@ impl ExportWriter {
                 let record: Vec<String> = self
                     .fields
                     .iter()
-                    .map(|f| value_as_csv_string(lookup_field_value(&get, f)))
+                    .map(|f| {
+                        let raw = value_as_csv_string(lookup_field_value(&get, f));
+                        escape_csv_formula(&raw).into_owned()
+                    })
                     .collect();
                 writer.write_record(&record).map_err(csv_to_io)?;
             }

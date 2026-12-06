@@ -22,12 +22,18 @@ static JWT_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static JSON_SECRET_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?i)"(password|otp|access_token|refresh_token|phoneNumber|phone|captcha)"\s*:\s*"([^"\\]|\\.)*""#,
+        r#"(?i)"(password|otp|access_token|refresh_token|token|phoneNumber|phone|captcha)"\s*:\s*"([^"\\]|\\.)*""#,
     )
     .expect("valid json secret regex")
 });
+static ESCAPED_JSON_SECRET_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?i)\\"(password|otp|access_token|refresh_token|token|phoneNumber|phone|captcha)\\"\s*:\s*\\"([^"\\]|\\[^"])*\\""#,
+    )
+    .expect("valid escaped json secret regex")
+});
 static KV_SECRET_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)\b(password|otp|access_token|refresh_token)\s*[=:]\s*([^\s,&"']+)"#)
+    Regex::new(r#"(?i)\b(password|otp|access_token|refresh_token|token)\s*[=:]\s*([^\s,&"']+)"#)
         .expect("valid kv secret regex")
 });
 static PHONE_KV_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -41,7 +47,10 @@ pub fn redact_secrets(input: &str) -> String {
     let step3 = JSON_SECRET_RE.replace_all(&step2, |caps: &regex::Captures<'_>| {
         format!("\"{}\":\"{}\"", &caps[1], REDACTED)
     });
-    let step4 = KV_SECRET_RE.replace_all(&step3, |caps: &regex::Captures<'_>| {
+    let step3b = ESCAPED_JSON_SECRET_RE.replace_all(&step3, |caps: &regex::Captures<'_>| {
+        format!("\\\"{}\\\":\\\"{}\\\"", &caps[1], REDACTED)
+    });
+    let step4 = KV_SECRET_RE.replace_all(&step3b, |caps: &regex::Captures<'_>| {
         format!("{}={}", &caps[1], REDACTED)
     });
     PHONE_KV_RE
@@ -55,10 +64,11 @@ struct RotatingState {
     path: PathBuf,
     file: Option<File>,
     written_bytes: u64,
+    max_bytes: u64,
 }
 
 impl RotatingState {
-    fn open(path: PathBuf) -> io::Result<Self> {
+    fn open(path: PathBuf, max_bytes: u64) -> io::Result<Self> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -68,6 +78,7 @@ impl RotatingState {
             path,
             file: Some(file),
             written_bytes: existing_len,
+            max_bytes: max_bytes.max(1),
         })
     }
 
@@ -106,8 +117,12 @@ pub struct RotatingRedactingWriter {
 
 impl RotatingRedactingWriter {
     pub fn open(path: PathBuf) -> io::Result<Self> {
+        Self::open_with_max_bytes(path, MAX_LOG_BYTES)
+    }
+
+    pub fn open_with_max_bytes(path: impl Into<PathBuf>, max_bytes: u64) -> io::Result<Self> {
         Ok(Self {
-            inner: Mutex::new(RotatingState::open(path)?),
+            inner: Mutex::new(RotatingState::open(path.into(), max_bytes)?),
         })
     }
 }
@@ -132,7 +147,9 @@ impl Write for &RotatingRedactingWriter {
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if guard.written_bytes.saturating_add(bytes.len() as u64) > MAX_LOG_BYTES {
+        if guard.written_bytes > 0
+            && guard.written_bytes.saturating_add(bytes.len() as u64) > guard.max_bytes
+        {
             guard.rotate()?;
         }
         if let Some(file) = guard.file.as_mut() {

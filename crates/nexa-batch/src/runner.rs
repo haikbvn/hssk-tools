@@ -339,12 +339,37 @@ fn id_str_to_value(raw: String) -> Value {
     Value::String(raw)
 }
 
-fn sanitize_artifact_relpath(raw: &str) -> Option<&Path> {
+/// Validate that an auxiliary artifact path stays strictly relative to `run_dir`.
+///
+/// Rejects empty paths, traversal (`..`), rooted/UNC paths (`/` or `\`), Windows drive
+/// prefixes (e.g. `C:foo`, `C:\foo`), NUL bytes, and paths without any normal component.
+pub fn sanitize_artifact_relpath(raw: &str) -> Option<&Path> {
+    if raw.is_empty() || raw.contains('\0') {
+        return None;
+    }
+    if raw.starts_with('/') || raw.starts_with('\\') {
+        return None;
+    }
+    let bytes = raw.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return None;
+    }
+    if raw.split(['/', '\\']).any(|seg| seg == "..") {
+        return None;
+    }
+
     let p = Path::new(raw);
-    if p.is_absolute()
-        || p.components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
-    {
+    let mut has_normal = false;
+    for c in p.components() {
+        match c {
+            std::path::Component::Normal(_) => has_normal = true,
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir
+            | std::path::Component::RootDir
+            | std::path::Component::Prefix(_) => return None,
+        }
+    }
+    if !has_normal {
         return None;
     }
     Some(p)

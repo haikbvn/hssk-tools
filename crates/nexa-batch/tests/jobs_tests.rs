@@ -21,7 +21,7 @@ use nexa_batch::operation::{
 };
 use nexa_batch::runner::{
     BatchRunner, Callbacks, RowResult, RunOptions, estimate_batch_seconds,
-    token_expiry_warning_from_exp,
+    sanitize_artifact_relpath, token_expiry_warning_from_exp,
 };
 use nexa_platform::CancellationToken;
 use nexa_platform::api::transport::{ApiTransport, DynTransport};
@@ -2022,4 +2022,213 @@ async fn mid_batch_rate_limited_and_auth_expired_abort_cleanly() {
         Some(LedgerState::Done)
     );
     assert_eq!(store2.get_state(&ns, "ID-2|17/06/2026").unwrap(), None);
+}
+
+#[test]
+fn csv_sinks_neutralize_formula_prefixes_while_keeping_negative_numbers() {
+    use nexa_batch::report::{CsvReportSink, ReportContext, ReportSink};
+    use nexa_batch::runner::RunSummary;
+
+    let dir = tempdir().unwrap();
+    let mapping = mock_mapping();
+    let summary = RunSummary::default();
+
+    let mut r1 = RowResult::new(2, Some("=CMD()".to_string()), RowStatus::Created);
+    r1.patient_id = Some(json!("+1"));
+    r1.record_id = Some(json!(-42.5));
+    r1.msgs = vec![Msg::new(MessageCode::Passthrough).with_detail("@SUM(1,2)")];
+    r1.warnings = vec![Msg::new(MessageCode::Passthrough).with_detail("-1+1")];
+    r1.timestamp = "2026-12-06T10:00:00".to_string();
+
+    let mut r2 = RowResult::new(3, Some("\t=2+2".to_string()), RowStatus::Failed);
+    r2.patient_id = Some(json!("\r=3+3"));
+    r2.record_id = Some(json!(-42));
+    r2.msgs = vec![Msg::new(MessageCode::Passthrough).with_detail("-inf")];
+    r2.warnings = vec![Msg::new(MessageCode::Passthrough).with_detail("-NaN")];
+    r2.timestamp = "---".to_string();
+
+    let results = vec![r1, r2];
+    let ctx = ReportContext {
+        tool_id: "mock-tool",
+        workflow_id: "mock-clinical",
+        mode: BatchMode::Create,
+        dry_run: true,
+        run_id: "run-csv-escape",
+        run_dir: dir.path(),
+        started_at: "2026-12-06T10:00:00",
+        duration_ms: 10,
+        summary: &summary,
+        results: &results,
+        raw_rows: &[],
+        mapping: &mapping,
+    };
+
+    CsvReportSink.write(&ctx).unwrap();
+
+    let csv_bytes = fs::read(dir.path().join("results.csv")).unwrap();
+    assert!(csv_bytes.starts_with(b"\xEF\xBB\xBF"));
+    let mut rdr = csv::Reader::from_reader(&csv_bytes[3..]);
+    let records: Vec<Vec<String>> = rdr
+        .records()
+        .map(|r| r.unwrap().iter().map(str::to_string).collect())
+        .collect();
+
+    assert_eq!(records.len(), 2);
+    assert_eq!(
+        records[0],
+        vec![
+            "2",
+            "'=CMD()",
+            "CREATED",
+            "'+1",
+            "-42.5",
+            "'@SUM(1,2)",
+            "'-1+1",
+            "2026-12-06T10:00:00",
+        ]
+    );
+    assert_eq!(
+        records[1],
+        vec![
+            "3", "'\t=2+2", "FAILED", "'\r=3+3", "-42", "'-inf", "'-NaN", "'---",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn sanitize_artifact_relpath_blocks_traversal_and_drive_prefixes() {
+    // Unsafe paths must be rejected uniformly on Unix and Windows.
+    for unsafe_path in [
+        "",
+        ".",
+        "./",
+        "..",
+        "../escape.json",
+        "sub/../../escape.json",
+        "sub\\..\\escape.json",
+        "/etc/passwd",
+        "\\windows\\system32",
+        "\\\\server\\share\\file.json",
+        "C:foo",
+        "C:foo\\bar.json",
+        "C:\\foo.json",
+        "c:/foo.json",
+        "bad\0name.json",
+    ] {
+        assert_eq!(
+            sanitize_artifact_relpath(unsafe_path),
+            None,
+            "expected unsafe artifact path {unsafe_path:?} to be rejected"
+        );
+    }
+
+    // Safe relative paths stay accepted.
+    for safe_path in [
+        "first_search_response.json",
+        "./first_search_response.json",
+        "debug/row_2.json",
+        "debug/./row_2.json",
+    ] {
+        assert_eq!(
+            sanitize_artifact_relpath(safe_path),
+            Some(Path::new(safe_path)),
+            "expected safe artifact path {safe_path:?} to be accepted"
+        );
+    }
+
+    // End-to-end verification through BatchRunner: unsafe artifacts are ignored while safe ones write.
+    struct ArtifactOp;
+
+    #[async_trait::async_trait]
+    impl BatchOperation for ArtifactOp {
+        fn tool_id(&self) -> &'static str {
+            "artifact-tool"
+        }
+        fn workflow_id(&self) -> &'static str {
+            "artifact-wf"
+        }
+        fn mode(&self) -> BatchMode {
+            BatchMode::Create
+        }
+        fn uses_ledger(&self) -> bool {
+            false
+        }
+        fn dedup_key(&self, row: &RawRow) -> String {
+            row.dedup_key_for("Mã định danh", Some("Ngày khám"))
+        }
+        async fn prepare_row(
+            &mut self,
+            row: &CoercedRow,
+            _transport: DynTransport<'_>,
+        ) -> Result<PreparedRow, NexaError> {
+            Ok(PreparedRow::ready(
+                row.row_index,
+                row.identifier(),
+                "k".to_string(),
+                json!({ "ok": true }),
+            )
+            .with_artifacts(vec![
+                ("../escaped.json".to_string(), json!({ "bad": 1 })),
+                ("C:drive_rel.json".to_string(), json!({ "bad": 2 })),
+                ("\\rooted.json".to_string(), json!({ "bad": 3 })),
+                ("nested/safe.json".to_string(), json!({ "good": true })),
+            ]))
+        }
+        async fn execute_send(
+            &mut self,
+            _prepared: &PreparedRow,
+            _transport: DynTransport<'_>,
+        ) -> Result<SendOutcome, NexaError> {
+            Ok(SendOutcome::new(None))
+        }
+    }
+
+    let dir = tempdir().unwrap();
+    let settings = AppSettings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+    let xlsx = dir.path().join("artifacts.xlsx");
+    write_test_xlsx(&xlsx, &[("ART-1", "17/06/2026", Some("75"))]);
+
+    let store = SqliteStore::open_in_memory().unwrap();
+    let mut op = ArtifactOp;
+    let mut noop = NoopTransport;
+    let opts = RunOptions {
+        input_path: xlsx,
+        mapping: mock_mapping(),
+        mode: ExecutionMode::DryRun,
+        limit: None,
+        settings,
+        throttle: HttpThrottleConfig::default(),
+        retry_pending: false,
+        reset_ledger: false,
+        cancel: CancellationToken::new(),
+        token_exp_unix: None,
+    };
+
+    let outcome = BatchRunner::run(
+        &mut op,
+        &MockSchema,
+        &mut noop,
+        &store,
+        &opts,
+        &Callbacks::default(),
+    )
+    .await
+    .unwrap();
+
+    assert!(outcome.run_dir.join("nested/safe.json").is_file());
+    assert!(
+        !outcome
+            .run_dir
+            .parent()
+            .unwrap()
+            .join("escaped.json")
+            .exists()
+    );
+    let top_level_names: HashSet<String> = fs::read_dir(&outcome.run_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(!top_level_names.contains("C:drive_rel.json"));
+    assert!(!top_level_names.contains("\\rooted.json"));
+    assert!(!top_level_names.contains("rooted.json"));
 }

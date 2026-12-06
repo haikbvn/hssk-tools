@@ -15,7 +15,9 @@ use nexa_tabular::excel::coerce::{
     RowResult, check_row_facility_mismatch, coerce_cells, coerce_one, coerce_row,
     extract_row_facility_code,
 };
-use nexa_tabular::excel::export_writer::{ExportFormat, ExportWriter, write_export};
+use nexa_tabular::excel::export_writer::{
+    ExportFormat, ExportWriter, escape_csv_formula, write_export,
+};
 use nexa_tabular::excel::failed_rows::{
     ERROR_COLUMN_HEADER, FailedRowEntry, write_failed_rows_in_dir,
 };
@@ -4768,4 +4770,95 @@ fn failed_rows_xlsx_writes_pre_1900_datetime_as_text_without_error() {
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[1][1], Data::String("1899-12-31 08:30:00".to_string()));
     assert_eq!(rows[2][1], Data::String("1850-05-20 00:00:00".to_string()));
+}
+
+#[test]
+fn csv_sinks_neutralize_formula_prefixes_while_keeping_negative_numbers() {
+    use std::borrow::Cow;
+
+    // Direct helper coverage: dangerous formula prefixes get leading `'`.
+    for (input, expected) in [
+        ("=CMD()", "'=CMD()"),
+        ("+1", "'+1"),
+        ("@SUM(A1:A2)", "'@SUM(A1:A2)"),
+        ("\t=1+1", "'\t=1+1"),
+        ("\r=1+1", "'\r=1+1"),
+        ("-1+1", "'-1+1"),
+        ("-1+cmd|' /C calc'!A0", "'-1+cmd|' /C calc'!A0"),
+        ("-inf", "'-inf"),
+        ("-NaN", "'-NaN"),
+        ("---", "'---"),
+    ] {
+        let escaped = escape_csv_formula(input);
+        assert!(
+            matches!(escaped, Cow::Owned(_)),
+            "expected owned for {input:?}"
+        );
+        assert_eq!(escaped.as_ref(), expected);
+    }
+
+    // Plain negative finite numbers and normal values stay untouched (borrowed).
+    for safe in [
+        "",
+        "-42.5",
+        "-42",
+        "-0.001",
+        "0",
+        "027148003240",
+        "Bình thường",
+    ] {
+        let escaped = escape_csv_formula(safe);
+        assert!(
+            matches!(escaped, Cow::Borrowed(_)),
+            "expected borrowed for {safe:?}"
+        );
+        assert_eq!(escaped.as_ref(), safe);
+    }
+
+    // End-to-end ExportWriter CSV mode coverage.
+    let dir = tempdir().unwrap();
+    let csv_path = dir.path().join("formula_guard.csv");
+    let fields = vec![TEST_FIELDS[0], TEST_FIELDS[4], TEST_FIELDS[9]];
+    let mut writer =
+        ExportWriter::create(&csv_path, ExportFormat::Csv, fields, Language::En).unwrap();
+
+    let make_row = |id: &str, desc: &str, temp: Value| {
+        let mut row = BTreeMap::new();
+        row.insert("medicalIdentifierCode".to_string(), json!(id));
+        row.insert("heartDesc".to_string(), json!(desc));
+        row.insert("temperature".to_string(), temp);
+        row
+    };
+
+    writer
+        .write_row(&make_row("=CMD()", "+1", json!(-42.5)))
+        .unwrap();
+    writer
+        .write_row(&make_row("@SUM(1,2)", "-1+1", json!(-42)))
+        .unwrap();
+    writer
+        .write_row(&make_row("\t=2+2", "\r=3+3", json!("-inf")))
+        .unwrap();
+    writer
+        .write_row(&make_row("-NaN", "---", json!("normal")))
+        .unwrap();
+    writer.finish().unwrap();
+
+    let csv_bytes = fs::read(&csv_path).unwrap();
+    assert!(csv_bytes.starts_with(b"\xEF\xBB\xBF"));
+    let mut rdr = csv::Reader::from_reader(&csv_bytes[3..]);
+    let records: Vec<Vec<String>> = rdr
+        .records()
+        .map(|r| r.unwrap().iter().map(str::to_string).collect())
+        .collect();
+
+    assert_eq!(
+        records,
+        vec![
+            vec!["'=CMD()", "'+1", "-42.5"],
+            vec!["'@SUM(1,2)", "'-1+1", "-42"],
+            vec!["'\t=2+2", "'\r=3+3", "'-inf"],
+            vec!["'-NaN", "'---", "normal"],
+        ]
+    );
 }

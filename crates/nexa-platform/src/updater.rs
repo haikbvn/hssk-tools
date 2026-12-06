@@ -41,6 +41,7 @@ const ALLOWED_HOSTS: &[&str] = &[
     "release-assets.githubusercontent.com",
 ];
 const MAX_REDIRECTS: usize = 5;
+pub const MAX_UPDATE_BYTES: u64 = 512 * 1024 * 1024;
 
 /// Downloadable release asset metadata parsed from GitHub Releases JSON.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -339,6 +340,13 @@ where
         return Err(UpdateDownloadError::DisallowedUrl(asset.url.clone()));
     }
 
+    if asset.size == 0 || asset.size > MAX_UPDATE_BYTES {
+        return Err(UpdateDownloadError::SizeMismatch {
+            expected: asset.size,
+            actual: 0,
+        });
+    }
+
     let dest = match dest_dir {
         Some(d) => {
             fs::create_dir_all(d)?;
@@ -364,7 +372,7 @@ where
         .connect_timeout(Duration::from_secs_f64(
             settings.default_http.connect_timeout.max(1.0),
         ))
-        .timeout(Duration::from_secs_f64(
+        .read_timeout(Duration::from_secs_f64(
             settings.default_http.read_timeout.max(30.0),
         ))
         .build()
@@ -420,9 +428,16 @@ where
             if cancel.is_cancelled() {
                 return Err(UpdateDownloadError::Cancelled);
             }
+            let next_done = done.saturating_add(chunk.len() as u64);
+            if next_done > asset.size {
+                return Err(UpdateDownloadError::SizeMismatch {
+                    expected: asset.size,
+                    actual: next_done,
+                });
+            }
             out_file.write_all(&chunk)?;
             hasher.update(&chunk);
-            done = done.saturating_add(chunk.len() as u64);
+            done = next_done;
             on_progress(done, asset.size);
         }
 

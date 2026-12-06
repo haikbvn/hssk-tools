@@ -13,6 +13,7 @@ use nexa_platform::http::build_http_client;
 use nexa_platform::secrets::{OsKeyringStore, ProviderSecretVault};
 
 use crate::auth::HSSK_PROFILE_METADATA_KEY;
+use crate::auth::login::validate_portal_base_url;
 use crate::config::{HSSK_PROVIDER_ID, HsskConfig};
 
 static FACILITY_ID_RE: LazyLock<Regex> =
@@ -170,7 +171,7 @@ pub async fn fetch_profile(
     headers: HeaderMap,
     client_override: Option<&Client>,
 ) -> Result<Option<ProfileData>, AuthError> {
-    let base = config.base_url.trim_end_matches('/');
+    let base = validate_portal_base_url(&config.base_url)?;
     let url = format!("{base}/api/v1/resource/sys-users/?isLogin=true");
 
     let owned_client;
