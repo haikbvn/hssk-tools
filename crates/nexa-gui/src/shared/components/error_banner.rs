@@ -35,7 +35,6 @@ pub struct BannerAction {
 enum BannerActionStyle {
     Secondary,
     Primary,
-    DangerOutline,
 }
 
 struct StyledBannerAction {
@@ -84,15 +83,6 @@ impl ErrorBanner {
         self.actions.push(StyledBannerAction {
             action,
             style: BannerActionStyle::Primary,
-        });
-        self
-    }
-
-    #[allow(dead_code)]
-    pub fn danger_action(mut self, action: BannerAction) -> Self {
-        self.actions.push(StyledBannerAction {
-            action,
-            style: BannerActionStyle::DangerOutline,
         });
         self
     }
@@ -192,11 +182,8 @@ impl RenderOnce for ErrorBanner {
                         let act = styled.action;
                         let cb = act.on_click.clone();
                         let mut btn = match styled.style {
-                            BannerActionStyle::Secondary => Button::new(act.id).secondary(),
+                            BannerActionStyle::Secondary => Button::new(act.id),
                             BannerActionStyle::Primary => Button::new(act.id).primary(),
-                            BannerActionStyle::DangerOutline => {
-                                Button::new(act.id).danger().outline()
-                            }
                         }
                         .compact()
                         .xsmall()

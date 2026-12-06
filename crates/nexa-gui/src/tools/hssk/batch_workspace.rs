@@ -23,10 +23,10 @@ use nexa_platform::events::{Language, LogLevel, MessageCode, RowStatus};
 use nexa_platform::ui_settings::{RunMode, UiSettings};
 use nexa_sdk::NexaTool;
 use nexa_tool_hssk::{
-    AutofillSummary, BatchMode, CatalogSyncStatus, ClinicalModule, ExecutionMode,
-    FAILED_ROWS_FILENAME, GuideSection, HSSK_TOOL_ID, HsskTool, HsskUiSettings, ModuleCapabilities,
-    RunOutcome, TemplateCatalogOptions, TemplateGenerationResult, TemplateMode, TemplateOptions,
-    ValidationReport, has_resolved_facility_id,
+    AutofillSummary, BatchMode, CatalogSyncStatus, ClinicalModule, ExecutionMode, GuideSection,
+    HSSK_TOOL_ID, HsskTool, HsskUiSettings, ModuleCapabilities, RunOutcome, TemplateCatalogOptions,
+    TemplateGenerationResult, TemplateMode, TemplateOptions, ValidationReport,
+    has_resolved_facility_id,
 };
 use zeroize::Zeroizing;
 
@@ -350,11 +350,7 @@ impl BatchWorkspaceView {
         let sub_results = cx.subscribe_in(
             &results_panel,
             window,
-            |this, _, ev: &ResultsPanelEvent, window, cx| match ev {
-                ResultsPanelEvent::StartDryRunRequested => {
-                    this.batch.update(cx, |b, cx| b.set_dry_run(true, cx));
-                    this.request_start_run(window, cx);
-                }
+            |this, _, ev: &ResultsPanelEvent, _window, cx| match ev {
                 ResultsPanelEvent::LoadFailedRowsRequested(path) => {
                     this.set_excel_path(path.clone(), cx);
                 }
@@ -2248,7 +2244,6 @@ impl BatchWorkspaceView {
         let lang = self.lang;
         let b = self.batch.read(cx);
         let mode = b.batch_mode();
-        let caps = b.active_module().capabilities();
         let has_valid_token = self.has_valid_token(cx);
         let show_facility_prompt =
             has_valid_token && mode == BatchMode::Create && !self.has_facility_id(cx);
@@ -2287,7 +2282,7 @@ impl BatchWorkspaceView {
                     ErrorBannerKind::Info,
                     tr(lang, TextKey::BannerOfflineBlocker),
                 )
-                .action(BannerAction {
+                .primary_action(BannerAction {
                     id: gpui_kit::ElementId::Name("bw-offline-signin".into()),
                     label: tr(lang, TextKey::BtnSignInNow).into(),
                     icon: Some(IconName::User),
@@ -2349,10 +2344,6 @@ impl BatchWorkspaceView {
             let failed_count = summary.failed_count();
             let ok_count = summary.ok_count();
             let skipped_count = summary.skipped_count();
-            let results_path = outcome.run_dir.join("results.xlsx");
-            let has_results = outcome.has_results_xlsx || results_path.is_file();
-            let failed_path = outcome.run_dir.join(FAILED_ROWS_FILENAME);
-            let has_failed = outcome.has_failed_rows_xlsx || failed_path.is_file();
             let ws_dismiss = ws.clone();
 
             if b.last_dry_run_passed() {
@@ -2403,43 +2394,7 @@ impl BatchWorkspaceView {
                         "{failed_count} row(s) failed ({ok_count} succeeded, {skipped_count} skipped). Edit failed_rows.xlsx and reload it to retry."
                     ),
                 };
-                let mut banner = ErrorBanner::new(kind, msg);
-                if has_failed {
-                    let open_failed = failed_path.clone();
-                    let load_failed = failed_path;
-                    let ws_load = ws.clone();
-                    banner = banner
-                        .danger_action(BannerAction {
-                            id: gpui_kit::ElementId::Name("bw-open-failed-rows".into()),
-                            label: tr(lang, TextKey::BtnOpenFailedRows).into(),
-                            icon: Some(IconName::TriangleAlert),
-                            on_click: Rc::new(move |_, _| {
-                                let _ = open::that(&open_failed);
-                            }),
-                        })
-                        .action(BannerAction {
-                            id: gpui_kit::ElementId::Name("bw-load-failed-retry".into()),
-                            label: tr(lang, TextKey::BtnLoadFailedRowsRetry).into(),
-                            icon: Some(IconName::RotateCcw),
-                            on_click: Rc::new(move |_, cx| {
-                                let _ = ws_load.update(cx, |v, cx| {
-                                    v.set_excel_path(load_failed.clone(), cx);
-                                });
-                            }),
-                        });
-                }
-                if has_results {
-                    let open_res = results_path;
-                    banner = banner.action(BannerAction {
-                        id: gpui_kit::ElementId::Name("bw-open-results".into()),
-                        label: tr(lang, TextKey::BtnOpenResults).into(),
-                        icon: Some(IconName::FileSpreadsheet),
-                        on_click: Rc::new(move |_, _| {
-                            let _ = open::that(&open_res);
-                        }),
-                    });
-                }
-                return Some(wrap_banner(banner.on_dismiss(
+                return Some(wrap_banner(ErrorBanner::new(kind, msg).on_dismiss(
                     "bw-workflow-dismiss",
                     move |_, cx| {
                         let _ = ws_dismiss.update(cx, |v, cx| {
@@ -2459,27 +2414,17 @@ impl BatchWorkspaceView {
                         "Live run completed: {ok_count} succeeded ({skipped_count} already-sent skipped)."
                     ),
                 };
-                let mut banner = ErrorBanner::new(ErrorBannerKind::Success, msg);
-                if has_results {
-                    let open_res = results_path;
-                    banner = banner.action(BannerAction {
-                        id: gpui_kit::ElementId::Name("bw-open-results-live".into()),
-                        label: tr(lang, TextKey::BtnOpenResults).into(),
-                        icon: Some(IconName::FileSpreadsheet),
-                        on_click: Rc::new(move |_, _| {
-                            let _ = open::that(&open_res);
-                        }),
-                    });
-                }
-                return Some(wrap_banner(banner.on_dismiss(
-                    "bw-workflow-dismiss",
-                    move |_, cx| {
-                        let _ = ws_dismiss.update(cx, |v, cx| {
-                            v.workflow_banner_dismissed = true;
-                            cx.notify();
-                        });
-                    },
-                )));
+                return Some(wrap_banner(
+                    ErrorBanner::new(ErrorBannerKind::Success, msg).on_dismiss(
+                        "bw-workflow-dismiss",
+                        move |_, cx| {
+                            let _ = ws_dismiss.update(cx, |v, cx| {
+                                v.workflow_banner_dismissed = true;
+                                cx.notify();
+                            });
+                        },
+                    ),
+                ));
             }
         }
 
@@ -2497,53 +2442,17 @@ impl BatchWorkspaceView {
                         val.invalid_rows, val.total_rows, val.warning_count
                     ),
                 };
-                let mut banner = ErrorBanner::new(ErrorBannerKind::Error, msg);
-                if let Some(path) = b.input_path().cloned() {
-                    banner = banner.action(BannerAction {
-                        id: gpui_kit::ElementId::Name("bw-val-open-excel".into()),
-                        label: tr(lang, TextKey::BtnOpenExcelFile).into(),
-                        icon: Some(IconName::ExternalLink),
-                        on_click: Rc::new(move |_, _| {
-                            let _ = open::that(&path);
-                        }),
-                    });
-                }
-                let ws_reval = ws.clone();
-                banner = banner.action(BannerAction {
-                    id: gpui_kit::ElementId::Name("bw-val-revalidate".into()),
-                    label: tr(lang, TextKey::BtnRevalidate).into(),
-                    icon: Some(IconName::RefreshCw),
-                    on_click: Rc::new(move |_, cx| {
-                        let _ = ws_reval.update(cx, |v, cx| {
-                            v.start_validate(cx);
-                        });
-                    }),
-                });
-                if caps.supports_autofill
-                    && matches!(mode, BatchMode::Update | BatchMode::Delete)
-                    && val.blank_record_id_rows > 0
-                {
-                    let ws_auto = ws.clone();
-                    banner = banner.action(BannerAction {
-                        id: gpui_kit::ElementId::Name("bw-val-autofill".into()),
-                        label: tr(lang, TextKey::BtnAutofillRecordId).into(),
-                        icon: Some(IconName::WandSparkles),
-                        on_click: Rc::new(move |_, cx| {
-                            let _ = ws_auto.update(cx, |v, cx| {
-                                v.run_autofill(cx);
+                return Some(wrap_banner(
+                    ErrorBanner::new(ErrorBannerKind::Error, msg).on_dismiss(
+                        "bw-workflow-dismiss",
+                        move |_, cx| {
+                            let _ = ws_dismiss.update(cx, |v, cx| {
+                                v.workflow_banner_dismissed = true;
+                                cx.notify();
                             });
-                        }),
-                    });
-                }
-                return Some(wrap_banner(banner.on_dismiss(
-                    "bw-workflow-dismiss",
-                    move |_, cx| {
-                        let _ = ws_dismiss.update(cx, |v, cx| {
-                            v.workflow_banner_dismissed = true;
-                            cx.notify();
-                        });
-                    },
-                )));
+                        },
+                    ),
+                ));
             }
 
             if val.warning_count > 0 {

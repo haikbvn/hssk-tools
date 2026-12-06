@@ -64,7 +64,6 @@ pub const ALL_ROW_STATUSES: &[RowStatus] = &[
 /// Events emitted by [`ResultsPanel`] for parent workspace orchestration.
 #[derive(Debug, Clone)]
 pub enum ResultsPanelEvent {
-    StartDryRunRequested,
     LoadFailedRowsRequested(PathBuf),
 }
 
@@ -116,11 +115,40 @@ impl ResultsChromeState {
         }
     }
 
-    pub fn toggle_inspector(&mut self, first_visible_row_id: Option<usize>) {
-        self.inspector_open = !self.inspector_open;
-        self.inspector_user_hidden = !self.inspector_open;
-        if self.inspector_open && self.selected_row_id.is_none() {
-            self.selected_row_id = first_visible_row_id;
+    /// Whether the row detail inspector is actually displayed right now.
+    pub fn is_inspector_visible(&self, has_selected_detail: bool, is_clean_ready: bool) -> bool {
+        self.results_tab == ResultsTab::Table
+            && !is_clean_ready
+            && self.inspector_open
+            && has_selected_detail
+    }
+
+    /// Whether toggling the row detail inspector can change visible state right now.
+    pub fn can_toggle_inspector(&self, visible_row_count: usize, is_clean_ready: bool) -> bool {
+        self.results_tab == ResultsTab::Table && !is_clean_ready && visible_row_count > 0
+    }
+
+    /// Whether split logs+table view is actively displayed right now.
+    pub fn is_split_view_active(&self, is_clean_ready: bool) -> bool {
+        self.split_view && !is_clean_ready
+    }
+
+    pub fn toggle_inspector(
+        &mut self,
+        currently_visible: bool,
+        first_visible_row_id: Option<usize>,
+    ) {
+        if currently_visible {
+            self.inspector_open = false;
+            self.inspector_user_hidden = true;
+        } else {
+            if self.selected_row_id.is_none() {
+                self.selected_row_id = first_visible_row_id;
+            }
+            if self.selected_row_id.is_some() {
+                self.inspector_open = true;
+                self.inspector_user_hidden = false;
+            }
         }
     }
 
@@ -2183,16 +2211,23 @@ impl Render for ResultsPanel {
                 menu
             });
 
-        let inspector_active = self.chrome.inspector_open;
         let clean_ready_total = (self.chrome.results_tab == ResultsTab::Table && !has_rows)
             .then_some(self.validation_clean_total)
             .flatten();
         let is_clean_ready = clean_ready_total.is_some();
+        let inspector_visible = self
+            .chrome
+            .is_inspector_visible(selected_detail.is_some(), is_clean_ready);
+        let can_toggle_inspector = self
+            .chrome
+            .can_toggle_inspector(visible_count, is_clean_ready);
+        let split_active = self.chrome.is_split_view_active(is_clean_ready);
 
         let split_toggle_btn = Toggle::new("results-toggle-split-view")
             .outline()
             .xsmall()
-            .checked(self.chrome.split_view)
+            .checked(split_active)
+            .disabled(is_clean_ready)
             .tooltip(tr(lang, TextKey::TooltipSplitView))
             .icon(Icon::new(IconName::PanelBottom).with_size(Size::XSmall))
             .on_click(cx.listener(|this, _checked: &bool, _window, cx| {
@@ -2203,17 +2238,19 @@ impl Render for ResultsPanel {
         let inspector_toggle_btn = Toggle::new("results-toggle-inspector")
             .outline()
             .xsmall()
-            .checked(inspector_active)
+            .checked(inspector_visible)
+            .disabled(!can_toggle_inspector)
             .tooltip(tr(lang, TextKey::TooltipToggleInspector))
             .icon(Icon::new(IconName::PanelRight).with_size(Size::XSmall))
-            .on_click(cx.listener(|this, _checked: &bool, _window, cx| {
+            .on_click(cx.listener(move |this, _checked: &bool, _window, cx| {
                 let first_row_id = this
                     .table_state
                     .read(cx)
                     .delegate()
                     .model
                     .row_index_at_visible(0);
-                this.chrome.toggle_inspector(first_row_id);
+                this.chrome
+                    .toggle_inspector(inspector_visible, first_row_id);
                 this.sync_selection(cx);
                 cx.notify();
             }));
@@ -2292,17 +2329,7 @@ impl Render for ResultsPanel {
                     .size_full()
                     .child(
                         EmptyState::new(IconName::CircleCheck, ready_title)
-                            .description(tr(lang, TextKey::ReadyValidationDesc))
-                            .action(
-                                Button::new("results-ready-start-dry-run")
-                                    .secondary()
-                                    .small()
-                                    .icon(IconName::Play)
-                                    .label(tr(lang, TextKey::BtnStartDryRun))
-                                    .on_click(cx.listener(|_, _, _, cx| {
-                                        cx.emit(ResultsPanelEvent::StartDryRunRequested);
-                                    })),
-                            ),
+                            .description(tr(lang, TextKey::ReadyValidationDesc)),
                     )
                     .into_any_element()
             }
@@ -2424,6 +2451,14 @@ impl Render for ResultsPanel {
             String::new()
         };
 
+        let inline_failed_path = open_failed_path.clone();
+        let inline_results_path = open_results_path;
+        let menu_failed_path = open_failed_path;
+        let menu_report_path = open_report_path;
+        let has_any_menu_action =
+            menu_failed_path.is_some() || menu_report_path.is_some() || has_rows;
+        let weak_export = panel_entity;
+
         let footer = h_flex()
             .h(rems(2.125))
             .flex_shrink_0()
@@ -2456,44 +2491,15 @@ impl Render for ResultsPanel {
                                 .text_color(muted_fg)
                                 .child(footer_status),
                         )
-                    })
-                    .child(
-                        Button::new("results-export-csv")
-                            .secondary()
-                            .compact()
-                            .xsmall()
-                            .icon(IconName::Download)
-                            .label(tr(lang, TextKey::BtnExportCsv))
-                            .disabled(!has_rows)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.export_csv(window, cx);
-                            })),
-                    ),
+                    }),
             )
             .child(
                 h_flex()
                     .items_center()
                     .gap_1p5()
                     .flex_shrink_0()
-                    .when_some(open_failed_path, |this, failed_path| {
-                        let open_path = failed_path.clone();
-                        let load_path = failed_path;
-                        let label =
-                            format!("{} ({failed_count})", tr(lang, TextKey::BtnOpenFailedRows));
+                    .when_some(inline_failed_path, |this, load_path| {
                         this.child(
-                            Button::new("results-open-failed-rows")
-                                .danger()
-                                .outline()
-                                .compact()
-                                .xsmall()
-                                .icon(IconName::TriangleAlert)
-                                .label(label)
-                                .tooltip(tr(lang, TextKey::TipOpenFailedRows))
-                                .on_click(move |_, _, _| {
-                                    let _ = open::that(&open_path);
-                                }),
-                        )
-                        .child(
                             Button::new("results-load-failed-rows")
                                 .secondary()
                                 .compact()
@@ -2507,32 +2513,69 @@ impl Render for ResultsPanel {
                                 })),
                         )
                     })
+                    .when_some(inline_results_path, |this, results_path| {
+                        this.child(
+                            Button::new("results-open-xlsx")
+                                .secondary()
+                                .compact()
+                                .xsmall()
+                                .icon(IconName::FileSpreadsheet)
+                                .label(tr(lang, TextKey::BtnOpenResults))
+                                .on_click(move |_, _, _| {
+                                    let _ = open::that(&results_path);
+                                }),
+                        )
+                    })
                     .child(
-                        Button::new("results-open-xlsx")
-                            .secondary()
+                        Button::new("results-more-actions")
+                            .ghost()
                             .compact()
                             .xsmall()
-                            .icon(IconName::FileSpreadsheet)
-                            .label(tr(lang, TextKey::BtnOpenResults))
-                            .disabled(open_results_path.is_none())
-                            .on_click(move |_, _, _| {
-                                if let Some(ref p) = open_results_path {
-                                    let _ = open::that(p);
+                            .icon(IconName::Ellipsis)
+                            .tooltip(tr(lang, TextKey::HistoryMoreActionsTip))
+                            .accessibility_label(tr(lang, TextKey::HistoryMoreActionsTip))
+                            .disabled(!has_any_menu_action)
+                            .dropdown_menu(move |mut menu, _window, _cx| {
+                                let has_artifact_item =
+                                    menu_failed_path.is_some() || menu_report_path.is_some();
+                                if let Some(ref failed_path) = menu_failed_path {
+                                    let path = failed_path.clone();
+                                    menu =
+                                        menu.item(
+                                            PopupMenuItem::new(format!(
+                                                "{} ({failed_count})",
+                                                tr(lang, TextKey::BtnOpenFailedRows)
+                                            ))
+                                            .icon(Icon::new(IconName::TriangleAlert))
+                                            .on_click(move |_, _, _| {
+                                                let _ = open::that(&path);
+                                            }),
+                                        );
                                 }
-                            }),
-                    )
-                    .child(
-                        Button::new("results-open-dir")
-                            .secondary()
-                            .compact()
-                            .xsmall()
-                            .icon(IconName::FolderOpen)
-                            .label(tr(lang, TextKey::BtnOpenReport))
-                            .disabled(open_report_path.is_none())
-                            .on_click(move |_, _, _| {
-                                if let Some(ref p) = open_report_path {
-                                    let _ = open::that(p);
+                                if let Some(ref report_dir) = menu_report_path {
+                                    let dir = report_dir.clone();
+                                    menu = menu.item(
+                                        PopupMenuItem::new(tr(lang, TextKey::BtnOpenReport))
+                                            .icon(Icon::new(IconName::FolderOpen))
+                                            .on_click(move |_, _, _| {
+                                                let _ = open::that(&dir);
+                                            }),
+                                    );
                                 }
+                                if has_artifact_item {
+                                    menu = menu.separator();
+                                }
+                                let weak = weak_export.clone();
+                                menu.item(
+                                    PopupMenuItem::new(tr(lang, TextKey::BtnExportCsv))
+                                        .icon(Icon::new(IconName::Download))
+                                        .disabled(!has_rows)
+                                        .on_click(move |_, window, cx| {
+                                            let _ = weak.update(cx, |p, cx| {
+                                                p.export_csv(window, cx);
+                                            });
+                                        }),
+                                )
                             }),
                     ),
             );
@@ -2804,6 +2847,9 @@ mod tests {
         assert!(st.inspector_open);
         assert_eq!(st.selected_row_id, None);
         assert!(!st.unread_log_warning);
+        assert!(!st.is_inspector_visible(false, false));
+        assert!(!st.can_toggle_inspector(0, false));
+        assert!(!st.is_split_view_active(false));
 
         st.on_log_warning();
         assert!(st.unread_log_warning);
@@ -2811,20 +2857,27 @@ mod tests {
         st.select_tab(ResultsTab::Logs);
         assert_eq!(st.results_tab, ResultsTab::Logs);
         assert!(!st.unread_log_warning);
+        assert!(!st.can_toggle_inspector(3, false));
 
         st.toggle_split_view();
         assert!(st.split_view);
         assert_eq!(st.results_tab, ResultsTab::Table);
+        assert!(st.is_split_view_active(false));
+        assert!(!st.is_split_view_active(true));
+        assert!(!st.can_toggle_inspector(3, true));
         st.on_log_warning();
         assert!(!st.unread_log_warning);
 
         st.on_select_row(12);
         assert_eq!(st.selected_row_id, Some(12));
         assert!(st.inspector_open);
+        assert!(st.is_inspector_visible(true, false));
+        assert!(!st.is_inspector_visible(true, true));
 
         st.close_inspector();
         assert!(!st.inspector_open);
         assert!(st.inspector_user_hidden);
+        assert!(!st.is_inspector_visible(true, false));
 
         st.on_select_row(15);
         assert_eq!(st.selected_row_id, Some(15));
@@ -2834,14 +2887,25 @@ mod tests {
         assert_eq!(st.selected_row_id, Some(7));
         assert!(st.inspector_open);
         assert!(!st.inspector_user_hidden);
+        assert!(st.is_inspector_visible(true, false));
 
         st.on_clear_selection();
         assert_eq!(st.selected_row_id, None);
+        assert!(!st.is_inspector_visible(false, false));
+        assert!(st.can_toggle_inspector(3, false));
 
-        st.close_inspector();
-        st.toggle_inspector(Some(4));
+        // With rows visible and no selection, one click selects row 4 and shows inspector.
+        st.toggle_inspector(false, Some(4));
         assert!(st.inspector_open);
+        assert!(!st.inspector_user_hidden);
         assert_eq!(st.selected_row_id, Some(4));
+        assert!(st.is_inspector_visible(true, false));
+
+        // Clicking again while visible hides the inspector.
+        st.toggle_inspector(true, Some(4));
+        assert!(!st.inspector_open);
+        assert!(st.inspector_user_hidden);
+        assert!(!st.is_inspector_visible(true, false));
     }
 
     #[test]

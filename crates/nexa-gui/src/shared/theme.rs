@@ -119,6 +119,10 @@ fn apply_light_palette(theme: &mut Theme) {
 
     theme.colors.group_box = white;
     theme.colors.group_box_foreground = fg;
+    theme.colors.button = white;
+    theme.colors.button_hover = Hsla::from(rgb(0xF4F4F5));
+    theme.colors.button_active = Hsla::from(rgb(0xE6E6E9));
+    theme.colors.button_foreground = fg;
     theme.colors.button_secondary = Hsla::from(rgb(0xF1F2F4));
     theme.colors.button_secondary_hover = Hsla::from(rgb(0xE6E7EA));
     theme.colors.button_secondary_active = Hsla::from(rgb(0xDCDDE2));
@@ -224,6 +228,10 @@ fn apply_dark_palette(theme: &mut Theme) {
 
     theme.colors.group_box = panel;
     theme.colors.group_box_foreground = fg;
+    theme.colors.button = Hsla::from(rgb(0x1E1F24));
+    theme.colors.button_hover = Hsla::from(rgb(0x27282E));
+    theme.colors.button_active = Hsla::from(rgb(0x303138));
+    theme.colors.button_foreground = fg;
     theme.colors.button_secondary = Hsla::from(rgb(0x1E1F24));
     theme.colors.button_secondary_hover = Hsla::from(rgb(0x27282E));
     theme.colors.button_secondary_active = Hsla::from(rgb(0x303138));
@@ -398,6 +406,10 @@ mod tests {
         assert_eq!(strong_border(&dark), Hsla::from(rgb(0x2E2F36)));
         assert_eq!(dark.colors.group_box, dark.colors.popover);
         assert_eq!(dark.colors.group_box_foreground, dark.colors.foreground);
+        assert_eq!(dark.colors.button, Hsla::from(rgb(0x1E1F24)));
+        assert_eq!(dark.colors.button_hover, Hsla::from(rgb(0x27282E)));
+        assert_eq!(dark.colors.button_active, Hsla::from(rgb(0x303138)));
+        assert_eq!(dark.colors.button_foreground, dark.colors.foreground);
         assert_eq!(dark.colors.button_secondary, Hsla::from(rgb(0x1E1F24)));
         assert_eq!(
             dark.colors.button_secondary_hover,
@@ -441,6 +453,10 @@ mod tests {
         assert_eq!(strong_border(&light), Hsla::from(rgb(0xD1D5DB)));
         assert_eq!(light.colors.group_box, light.colors.popover);
         assert_eq!(light.colors.group_box_foreground, light.colors.foreground);
+        assert_eq!(light.colors.button, Hsla::from(rgb(0xFFFFFF)));
+        assert_eq!(light.colors.button_hover, Hsla::from(rgb(0xF4F4F5)));
+        assert_eq!(light.colors.button_active, Hsla::from(rgb(0xE6E6E9)));
+        assert_eq!(light.colors.button_foreground, light.colors.foreground);
         assert_eq!(light.colors.button_secondary, Hsla::from(rgb(0xF1F2F4)));
         assert_eq!(
             light.colors.button_secondary_hover,
