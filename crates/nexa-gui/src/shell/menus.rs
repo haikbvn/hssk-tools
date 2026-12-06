@@ -3,9 +3,9 @@ use nexa_platform::events::Language;
 
 use crate::i18n::{TextKey, tr};
 use crate::shared::actions::{
-    ExportSupportBundle, OpenAbout, OpenFile, OpenPreferences, OpenPrivacy, OpenReportsRoot,
-    OpenSecurity, OpenSponsor, OpenTerms, OpenToolManager, OpenUserGuide, PurgeOldReports, QuitApp,
-    ToggleSidebar, ZoomIn, ZoomOut, ZoomReset,
+    ExportSupportBundle, NavigateBack, NavigateForward, OpenAbout, OpenFile, OpenPreferences,
+    OpenPrivacy, OpenReportsRoot, OpenSecurity, OpenSponsor, OpenTerms, OpenToolManager,
+    OpenUserGuide, PurgeOldReports, QuitApp, ToggleSidebar, ZoomIn, ZoomOut, ZoomReset,
 };
 
 /// Build localized native application menus for the active [`Language`].
@@ -61,6 +61,9 @@ fn build_app_menus_for_platform(lang: Language, is_macos: bool) -> Vec<Menu> {
                 MenuItem::separator(),
                 MenuItem::action(tr(lang, TextKey::MenuToggleSidebar), ToggleSidebar),
                 MenuItem::action(tr(lang, TextKey::NavToolManager), OpenToolManager),
+                MenuItem::separator(),
+                MenuItem::action(tr(lang, TextKey::TooltipBack), NavigateBack),
+                MenuItem::action(tr(lang, TextKey::TooltipForward), NavigateForward),
             ],
         },
     ];
@@ -103,7 +106,7 @@ mod tests {
             mac_menus[2].name.as_ref(),
             tr(Language::En, TextKey::MenuView)
         );
-        assert_eq!(mac_menus[2].items.len(), 6);
+        assert_eq!(mac_menus[2].items.len(), 9);
         assert_eq!(
             mac_menus[3].name.as_ref(),
             tr(Language::En, TextKey::MenuHelp)

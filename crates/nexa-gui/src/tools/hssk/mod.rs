@@ -30,9 +30,6 @@ use crate::i18n::{TextKey, format_ttl, tr};
 use crate::shared::components::{BannerAction, ErrorBanner, ErrorBannerKind};
 use crate::shared::theme::{SemanticTone, tone_color};
 use crate::shell::root::AppServices;
-use crate::tools::hssk::account_switcher::{
-    AccountSwitcherCallbacks, render_hssk_account_switcher,
-};
 use crate::tools::hssk::batch_workspace::{BatchWorkspaceEvent, BatchWorkspaceView};
 use crate::tools::hssk::controllers::{HsskSessionController, SessionEvent, SessionState};
 use crate::tools::hssk::login_dialog::open_hssk_login_dialog;
@@ -412,80 +409,6 @@ impl GuiToolInstance for HsskGuiToolInstance {
 
     fn render_content(&mut self, _window: &mut Window, _cx: &mut App) -> AnyElement {
         self.batch_view.clone().into_any_element()
-    }
-
-    fn render_sidebar_header(
-        &mut self,
-        collapsed: bool,
-        _window: &mut Window,
-        cx: &mut App,
-    ) -> Option<AnyElement> {
-        let lang = self.coordinator.read(cx).lang;
-        let pipeline_busy = self.is_busy(cx);
-        let login_url = self.services.runtime.hssk().config().login_url.clone();
-
-        let services_in = self.services.clone();
-        let session_in = self.session.clone();
-        let emit_in = self.emit.clone();
-        let coord_in = self.coordinator.downgrade();
-        let on_sign_in = Rc::new(move |window: &mut Window, cx: &mut App| {
-            let lang = coord_in
-                .read_with(cx, |c, _| c.lang)
-                .unwrap_or_else(|_| services_in.current_lang());
-            open_hssk_login_dialog(
-                HsskLoginMode::SignIn,
-                lang,
-                services_in.clone(),
-                session_in.clone(),
-                emit_in.clone(),
-                window,
-                cx,
-            );
-        });
-
-        let services_sw = self.services.clone();
-        let session_sw = self.session.clone();
-        let emit_sw = self.emit.clone();
-        let coord_sw = self.coordinator.downgrade();
-        let on_switch_account = Rc::new(move |window: &mut Window, cx: &mut App| {
-            let lang = coord_sw
-                .read_with(cx, |c, _| c.lang)
-                .unwrap_or_else(|_| services_sw.current_lang());
-            open_hssk_login_dialog(
-                HsskLoginMode::SwitchAccount,
-                lang,
-                services_sw.clone(),
-                session_sw.clone(),
-                emit_sw.clone(),
-                window,
-                cx,
-            );
-        });
-
-        let coord_retry = self.coordinator.downgrade();
-        let on_retry_profile = Rc::new(move |cx: &mut App| {
-            let _ = coord_retry.update(cx, |c, cx| c.retry_profile(cx));
-        });
-
-        let session_out = self.session.downgrade();
-        let on_sign_out = Rc::new(move |_window: &mut Window, cx: &mut App| {
-            let _ = session_out.update(cx, |s, cx| s.sign_out(cx));
-        });
-
-        Some(render_hssk_account_switcher(
-            lang,
-            collapsed,
-            pipeline_busy,
-            login_url,
-            &self.session,
-            AccountSwitcherCallbacks {
-                on_sign_in,
-                on_switch_account,
-                on_retry_profile,
-                on_sign_out,
-            },
-            cx,
-        ))
     }
 
     fn render_banners(&mut self, _window: &mut Window, cx: &mut App) -> Vec<AnyElement> {

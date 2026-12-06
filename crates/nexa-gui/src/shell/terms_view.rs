@@ -3,8 +3,9 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Size, h_flex, v_flex};
 use gpui_kit::{
-    Context, EventEmitter, FontWeight, InteractiveElement as _, IntoElement, ObjectFit,
-    ParentElement as _, Render, Styled as _, StyledImage as _, Window, div, img, relative, rems,
+    Context, EventEmitter, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
+    ObjectFit, ParentElement as _, Render, Styled as _, StyledImage as _, Window, div, img,
+    relative, rems,
 };
 use nexa_platform::events::Language;
 use nexa_platform::ui_settings::ThemePreference;
@@ -25,6 +26,7 @@ pub enum TermsEvent {
 pub struct TermsView {
     lang: Language,
     theme_pref: ThemePreference,
+    focus_handle: FocusHandle,
 }
 
 impl EventEmitter<TermsEvent> for TermsView {}
@@ -54,8 +56,12 @@ fn theme_label(lang: Language, pref: ThemePreference) -> &'static str {
 }
 
 impl TermsView {
-    pub fn new(lang: Language, theme_pref: ThemePreference) -> Self {
-        Self { lang, theme_pref }
+    pub fn new(lang: Language, theme_pref: ThemePreference, cx: &mut Context<Self>) -> Self {
+        Self {
+            lang,
+            theme_pref,
+            focus_handle: cx.focus_handle().tab_stop(false),
+        }
     }
 
     fn toggle_language(&mut self, cx: &mut Context<Self>) {
@@ -119,6 +125,8 @@ impl Render for TermsView {
         let theme_pref = self.theme_pref;
 
         v_flex()
+            .id("nexa-terms-root")
+            .track_focus(&self.focus_handle)
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
@@ -126,6 +134,7 @@ impl Render for TermsView {
             .child(
                 div()
                     .flex_1()
+                    .min_h_0()
                     .flex()
                     .items_center()
                     .justify_center()
@@ -134,6 +143,7 @@ impl Render for TermsView {
                         v_flex()
                             .w_full()
                             .max_w(rems(41.25))
+                            .max_h_full()
                             .rounded(theme.radius_tokens().xl)
                             .border_1()
                             .border_color(strong_border(theme))
@@ -220,7 +230,9 @@ impl Render for TermsView {
                             .child(
                                 div()
                                     .id("terms-body-scroll")
-                                    .h(rems(20.0))
+                                    .flex_1()
+                                    .min_h(rems(10.0))
+                                    .max_h(rems(24.0))
                                     .overflow_y_scrollbar()
                                     .child(
                                         v_flex()

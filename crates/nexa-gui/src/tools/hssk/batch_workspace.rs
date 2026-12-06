@@ -6,6 +6,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::separator::Separator;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, h_flex, v_flex,
@@ -36,6 +37,9 @@ use crate::shared::components::{
 use crate::shared::theme::{SemanticTone, production_banner_colors, recessed_bg, surface_tint};
 use crate::shell::root::AppServices;
 use crate::tools::NavTarget;
+use crate::tools::hssk::account_switcher::{
+    AccountSwitcherCallbacks, render_hssk_account_switcher,
+};
 use crate::tools::hssk::confirm_production::{LiveConfirmContext, open_confirm_production_dialog};
 use crate::tools::hssk::controllers::batch_job::{ValidationSummary, effective_row_count};
 use crate::tools::hssk::controllers::{
@@ -1325,6 +1329,8 @@ impl BatchWorkspaceView {
 
     fn render_band1_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
+        let border_color = theme.border;
+        let fg_color = theme.foreground;
         let lang = self.lang;
         let b = self.batch.read(cx);
         let busy = b.is_busy();
@@ -1334,6 +1340,40 @@ impl BatchWorkspaceView {
         let module_id = module.id();
         let show_file_actions = has_file && matches!(self.active_tab, WorkspaceTab::Mode(_));
 
+        let ws_signin = cx.entity().downgrade();
+        let ws_switch = cx.entity().downgrade();
+        let ws_retry = cx.entity().downgrade();
+        let ws_signout = cx.entity().downgrade();
+        let account_pill = render_hssk_account_switcher(
+            lang,
+            busy,
+            self.services.runtime.hssk().config().login_url.clone(),
+            &self.session,
+            AccountSwitcherCallbacks {
+                on_sign_in: Rc::new(move |_window, cx| {
+                    let _ = ws_signin.update(cx, |_, cx| {
+                        cx.emit(BatchWorkspaceEvent::RequestSignIn);
+                    });
+                }),
+                on_switch_account: Rc::new(move |_window, cx| {
+                    let _ = ws_switch.update(cx, |_, cx| {
+                        cx.emit(BatchWorkspaceEvent::RequestSignIn);
+                    });
+                }),
+                on_retry_profile: Rc::new(move |cx| {
+                    let _ = ws_retry.update(cx, |_, cx| {
+                        cx.emit(BatchWorkspaceEvent::RetryProfile);
+                    });
+                }),
+                on_sign_out: Rc::new(move |_window, cx| {
+                    let _ = ws_signout.update(cx, |this, cx| {
+                        this.session.update(cx, |s, cx| s.sign_out(cx));
+                    });
+                }),
+            },
+            cx,
+        );
+
         h_flex()
             .h_10()
             .flex_shrink_0()
@@ -1342,13 +1382,13 @@ impl BatchWorkspaceView {
             .justify_between()
             .gap_2p5()
             .border_b_1()
-            .border_color(theme.border)
+            .border_color(border_color)
             .child(
                 div()
                     .min_w_0()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.foreground)
+                    .text_color(fg_color)
                     .truncate()
                     .child(module_title),
             )
@@ -1401,7 +1441,9 @@ impl BatchWorkspaceView {
                                     module_id.to_string(),
                                 ));
                             })),
-                    ),
+                    )
+                    .child(Separator::vertical().h_4())
+                    .child(account_pill),
             )
     }
 
@@ -1576,11 +1618,6 @@ impl BatchWorkspaceView {
                             .items_center()
                             .gap_2()
                             .text_center()
-                            .when(!busy, |this| {
-                                this.on_click(cx.listener(|this, _, _window, cx| {
-                                    this.choose_excel(cx);
-                                }))
-                            })
                             .child(
                                 div()
                                     .size_10()
@@ -1651,7 +1688,7 @@ impl BatchWorkspaceView {
                             ),
                     )
                     .when(!recent_files.is_empty(), |this| {
-                        this.child(div().w_full().h_px().bg(theme.border)).child(
+                        this.child(Separator::horizontal()).child(
                             v_flex()
                                 .w_full()
                                 .gap_1()
@@ -1662,21 +1699,23 @@ impl BatchWorkspaceView {
                                         .text_color(theme.muted_foreground)
                                         .child(tr(lang, TextKey::HeroRecentHeading)),
                                 )
-                                .children(recent_files.into_iter().enumerate().map(
-                                    |(idx, path_str)| {
-                                        let label = elide_middle(&path_str, 58);
-                                        Button::new(("ws-hero-recent", idx))
-                                            .ghost()
-                                            .compact()
-                                            .xsmall()
-                                            .icon(IconName::Clock)
-                                            .label(label)
-                                            .disabled(busy)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.open_recent_file(path_str.clone(), cx);
-                                            }))
-                                    },
-                                )),
+                                .children(recent_files.into_iter().map(|path_str| {
+                                    let label = elide_middle(&path_str, 58);
+                                    Button::new(gpui_kit::ElementId::Name(
+                                        format!("ws-hero-recent-{path_str}").into(),
+                                    ))
+                                    .ghost()
+                                    .compact()
+                                    .xsmall()
+                                    .icon(IconName::Clock)
+                                    .label(label)
+                                    .disabled(busy)
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.open_recent_file(path_str.clone(), cx);
+                                        },
+                                    ))
+                                })),
                         )
                     }),
             )
@@ -1922,7 +1961,7 @@ impl BatchWorkspaceView {
                             })
                             .child(
                                 Button::new("ws-load-autofilled")
-                                    .primary()
+                                    .secondary()
                                     .compact()
                                     .xsmall()
                                     .icon(IconName::FileSpreadsheet)
@@ -2262,7 +2301,7 @@ impl BatchWorkspaceView {
                     ErrorBannerKind::Info,
                     tr(lang, TextKey::BannerOfflineBlocker),
                 )
-                .primary_action(BannerAction {
+                .action(BannerAction {
                     id: gpui_kit::ElementId::Name("bw-offline-signin".into()),
                     label: tr(lang, TextKey::BtnSignInNow).into(),
                     icon: Some(IconName::User),
@@ -2344,7 +2383,7 @@ impl BatchWorkspaceView {
                 let ws_live = ws.clone();
                 return Some(wrap_banner(
                     ErrorBanner::new(ErrorBannerKind::Success, msg)
-                        .primary_action(BannerAction {
+                        .action(BannerAction {
                             id: gpui_kit::ElementId::Name("bw-switch-to-live".into()),
                             label: tr(lang, TextKey::BtnSwitchToLive).into(),
                             icon: Some(IconName::TriangleAlert),
@@ -2392,7 +2431,7 @@ impl BatchWorkspaceView {
                                 let _ = open::that(&open_failed);
                             }),
                         })
-                        .primary_action(BannerAction {
+                        .action(BannerAction {
                             id: gpui_kit::ElementId::Name("bw-load-failed-retry".into()),
                             label: tr(lang, TextKey::BtnLoadFailedRowsRetry).into(),
                             icon: Some(IconName::RotateCcw),
@@ -2499,7 +2538,7 @@ impl BatchWorkspaceView {
                     && val.blank_record_id_rows > 0
                 {
                     let ws_auto = ws.clone();
-                    banner = banner.primary_action(BannerAction {
+                    banner = banner.action(BannerAction {
                         id: gpui_kit::ElementId::Name("bw-val-autofill".into()),
                         label: tr(lang, TextKey::BtnAutofillRecordId).into(),
                         icon: Some(IconName::WandSparkles),

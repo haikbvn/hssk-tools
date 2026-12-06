@@ -7,15 +7,15 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Size, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, Window, div, rems,
+    AnyElement, App, Entity, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div, rems,
 };
 use nexa_platform::events::Language;
 use nexa_platform::secrets::mask;
 use nexa_tool_hssk::ProfileData;
 
 use crate::i18n::{TextKey, format_ttl, tr};
-use crate::shared::theme::surface_tint;
+use crate::shared::theme::{SemanticTone, surface_tint, tone_color};
 use crate::tools::hssk::controllers::{HsskSessionController, SessionState};
 
 fn monogram_from_label(label: &str) -> String {
@@ -33,10 +33,7 @@ fn monogram_from_label(label: &str) -> String {
 }
 
 fn open_portal_label(lang: Language) -> &'static str {
-    match lang {
-        Language::Vi => "Mở hososuckhoe.com.vn",
-        Language::En => "Open hososuckhoe.com.vn",
-    }
+    tr(lang, TextKey::HsskOpenPortal)
 }
 
 /// Callback requiring both window and app contexts.
@@ -45,7 +42,7 @@ pub type WindowActionCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 /// Callback requiring only the app context.
 pub type AppActionCallback = Rc<dyn Fn(&mut App)>;
 
-/// Actions triggered from the HSSK sidebar account switcher dropdown.
+/// Actions triggered from the HSSK workspace header account switcher dropdown.
 #[derive(Clone)]
 pub struct AccountSwitcherCallbacks {
     pub on_sign_in: WindowActionCallback,
@@ -54,11 +51,10 @@ pub struct AccountSwitcherCallbacks {
     pub on_sign_out: WindowActionCallback,
 }
 
-/// Render the HSSK tool-scoped sidebar header account switcher (signed-in facility pill +
+/// Render the HSSK tool-scoped workspace header account switcher (signed-in facility pill +
 /// dropdown or offline Sign-In button).
 pub fn render_hssk_account_switcher(
     lang: Language,
-    collapsed: bool,
     pipeline_busy: bool,
     login_url: String,
     session: &Entity<HsskSessionController>,
@@ -71,13 +67,15 @@ pub fn render_hssk_account_switcher(
     let sess = session.read(cx);
     let retrying = sess.is_busy();
 
-    let (is_auth, identity, monogram, profile_missing, status_summary) = match sess.state() {
+    let (is_auth, identity, monogram, profile_missing, status_summary, status_tone) = match sess
+        .state()
+    {
         SessionState::Authenticated { token, profile } => {
             let rem = token.seconds_remaining();
-            let state_label = match rem {
-                Some(s) if s <= 0 => tr(lang, TextKey::SessionExpired),
-                Some(s) if s <= 300 => tr(lang, TextKey::SessionExpiring),
-                _ => tr(lang, TextKey::SessionOnline),
+            let (state_label, tone) = match rem {
+                Some(s) if s <= 0 => (tr(lang, TextKey::SessionExpired), SemanticTone::Danger),
+                Some(s) if s <= 300 => (tr(lang, TextKey::SessionExpiring), SemanticTone::Warning),
+                _ => (tr(lang, TextKey::SessionOnline), SemanticTone::Success),
             };
             let ttl_text = format_ttl(lang, rem);
             let identity = profile
@@ -87,7 +85,14 @@ pub fn render_hssk_account_switcher(
                 .unwrap_or_else(|| format!("Token {}", mask(&token.token)));
             let mono = monogram_from_label(&identity);
             let summary = format!("{state_label} · {ttl_text}");
-            (true, identity, Some(mono), profile.is_none(), summary)
+            (
+                true,
+                identity,
+                Some(mono),
+                profile.is_none(),
+                summary,
+                Some(tone),
+            )
         }
         SessionState::Offline => (
             false,
@@ -95,6 +100,7 @@ pub fn render_hssk_account_switcher(
             None,
             false,
             tr(lang, TextKey::SessionOffline).to_string(),
+            None,
         ),
     };
 
@@ -103,12 +109,14 @@ pub fn render_hssk_account_switcher(
     let fg = theme.foreground;
     let muted = theme.muted;
     let muted_fg = theme.muted_foreground;
+    let radius_full = theme.radius_full();
+    let dot_color = status_tone.map(|tone| tone_color(theme, tone));
 
     let avatar = div()
         .flex()
         .items_center()
         .justify_center()
-        .size(rems(1.125))
+        .size(rems(1.0))
         .rounded(theme.radius_tokens().sm)
         .flex_shrink_0()
         .bg(if is_auth { primary_tint } else { muted })
@@ -123,29 +131,36 @@ pub fn render_hssk_account_switcher(
         });
 
     let identity_for_menu = identity.clone();
-    let identity_for_tip = identity.clone();
+    let tooltip_text = format!("{identity} · {status_summary}");
     let login_url_menu = login_url;
 
-    let acct_button = Button::new("hssk-sidebar-account-switcher")
-        .ghost()
+    let acct_button = Button::new("hssk-header-account-switcher")
+        .secondary()
         .compact()
-        .xsmall()
-        .when(!collapsed, |b| b.dropdown_caret(true))
+        .small()
+        .dropdown_caret(true)
         .child(
             h_flex()
                 .items_center()
                 .gap_1p5()
                 .min_w_0()
                 .child(avatar)
-                .when(!collapsed, |row| {
+                .child(
+                    div()
+                        .max_w(rems(11.5))
+                        .truncate()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(if is_auth { fg } else { muted_fg })
+                        .child(identity),
+                )
+                .when_some(dot_color, |row, color| {
                     row.child(
                         div()
-                            .max_w(rems(9.5))
-                            .truncate()
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(fg)
-                            .child(identity),
+                            .size_1p5()
+                            .flex_shrink_0()
+                            .rounded(radius_full)
+                            .bg(color),
                     )
                 }),
         )
@@ -216,19 +231,13 @@ pub fn render_hssk_account_switcher(
             }
         });
 
-    let acct_wrapped = div()
-        .id("hssk-sidebar-account-switcher-wrap")
-        .min_w_0()
-        .when(collapsed, |el| {
-            el.tooltip(move |window, cx| Tooltip::new(identity_for_tip.clone()).build(window, cx))
+    div()
+        .id("hssk-header-account-switcher-wrap")
+        .flex_shrink_0()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .when(is_auth, |el| {
+            el.tooltip(move |window, cx| Tooltip::new(tooltip_text.clone()).build(window, cx))
         })
-        .child(acct_button);
-
-    h_flex()
-        .w_full()
-        .items_center()
-        .when(collapsed, |el| el.justify_center())
-        .when(!collapsed, |el| el.justify_between().gap_1().px_0p5())
-        .child(acct_wrapped)
+        .child(acct_button)
         .into_any_element()
 }

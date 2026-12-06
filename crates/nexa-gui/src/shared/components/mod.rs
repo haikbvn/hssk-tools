@@ -14,9 +14,9 @@ pub use error_banner::{BannerAction, ErrorBanner, ErrorBannerKind};
 pub use key_value_grid::{KeyValueGrid, KeyValueItem};
 #[allow(unused_imports)]
 pub use nav_rail::{
-    NavHelpAction, NavRail, NavRailItem, NavRailSection, build_help_nav_section,
-    build_workspace_nav_sections, nav_rail_element_id, nav_target_element_id,
-    tool_category_title_key, tool_icon_to_icon_name,
+    NAV_RAIL_COLLAPSED_WIDTH_REMS, NAV_RAIL_WIDTH_REMS, NavHelpAction, NavRail, NavRailItem,
+    NavRailSection, build_help_nav_section, build_workspace_nav_sections, nav_rail_element_id,
+    nav_target_element_id, tool_category_title_key, tool_icon_to_icon_name,
 };
 #[allow(unused_imports)]
 pub use pill_tabs::{PillTabBar, PillTabItem, SegmentedControl, SegmentedOption};

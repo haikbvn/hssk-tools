@@ -3,11 +3,12 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -22,7 +23,6 @@ use nexa_platform::ui_settings::{
 };
 
 use crate::i18n::{TextKey, tr};
-use crate::shared::components::{ErrorBanner, ErrorBannerKind};
 use crate::shared::theme::{recessed_bg, surface_tint};
 use crate::shell::root::AppServices;
 use crate::tools::NavTarget;
@@ -55,17 +55,13 @@ pub enum SettingsEvent {
     DiscardAndNavigate(NavTarget),
 }
 
-/// Snapshot of General + Batch Defaults values for pure dirty tracking.
+/// Snapshot of Batch Defaults values for pure dirty tracking.
+/// General preferences apply immediately on interaction.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunPrefsSnapshot {
     pub delay: f64,
     pub limit: u32,
     pub dry_run: bool,
-    pub check_updates: bool,
-    pub auto_purge: bool,
-    pub language: Language,
-    pub theme: ThemePreference,
-    pub ui_zoom: f32,
 }
 
 impl From<&UiSettings> for RunPrefsSnapshot {
@@ -74,16 +70,11 @@ impl From<&UiSettings> for RunPrefsSnapshot {
             delay: ui.batch_defaults.delay,
             limit: ui.batch_defaults.limit,
             dry_run: ui.batch_defaults.dry_run,
-            check_updates: ui.check_updates,
-            auto_purge: ui.auto_purge,
-            language: ui.language,
-            theme: ui.theme,
-            ui_zoom: clamp_ui_zoom(ui.ui_zoom),
         }
     }
 }
 
-/// Pure dirty-state coordinator for inline Settings tabs (unit-tested independently).
+/// Pure dirty-state coordinator for Batch Defaults edits (unit-tested independently).
 #[derive(Debug, Clone)]
 pub struct PreferencesDirtyTracker {
     pub run_snapshot: RunPrefsSnapshot,
@@ -94,11 +85,6 @@ impl PreferencesDirtyTracker {
         (cur.delay - self.run_snapshot.delay).abs() > 1e-6
             || cur.limit != self.run_snapshot.limit
             || cur.dry_run != self.run_snapshot.dry_run
-            || cur.check_updates != self.run_snapshot.check_updates
-            || cur.auto_purge != self.run_snapshot.auto_purge
-            || cur.language != self.run_snapshot.language
-            || cur.theme != self.run_snapshot.theme
-            || (cur.ui_zoom - self.run_snapshot.ui_zoom).abs() > 1e-4
     }
 
     pub fn mark_clean(&mut self, cur: RunPrefsSnapshot) {
@@ -161,11 +147,10 @@ pub struct SettingsView {
     selected_theme: ThemePreference,
     selected_ui_zoom: f32,
 
-    // Dirty tracking, discard guard & inline feedback
+    // Dirty tracking & discard guard (Batch Defaults)
     tracker: PreferencesDirtyTracker,
     discard_guard: DiscardNavigationGuard,
     pending_prompt: PendingPrompt,
-    feedback: Option<String>,
     _subs: Vec<Subscription>,
 }
 
@@ -195,15 +180,13 @@ impl SettingsView {
             st
         });
 
-        let sub_delay = cx.subscribe_in(&delay_input, window, |this, _, ev: &InputEvent, _, cx| {
+        let sub_delay = cx.subscribe_in(&delay_input, window, |_, _, ev: &InputEvent, _, cx| {
             if matches!(ev, InputEvent::Change) {
-                this.feedback = None;
                 cx.notify();
             }
         });
-        let sub_limit = cx.subscribe_in(&limit_input, window, |this, _, ev: &InputEvent, _, cx| {
+        let sub_limit = cx.subscribe_in(&limit_input, window, |_, _, ev: &InputEvent, _, cx| {
             if matches!(ev, InputEvent::Change) {
-                this.feedback = None;
                 cx.notify();
             }
         });
@@ -225,48 +208,45 @@ impl SettingsView {
             tracker: PreferencesDirtyTracker { run_snapshot },
             discard_guard: DiscardNavigationGuard::default(),
             pending_prompt: PendingPrompt::None,
-            feedback: None,
             _subs: vec![sub_delay, sub_limit],
         }
     }
 
     pub fn set_language(&mut self, lang: Language, cx: &mut Context<Self>) {
-        let was_dirty = self.is_dirty(cx);
         if self.lang != lang {
             self.lang = lang;
         }
-        if !was_dirty {
-            self.selected_language = lang;
-            self.tracker.run_snapshot.language = lang;
-        }
+        self.selected_language = lang;
         cx.notify();
     }
 
-    /// Keep Settings UI zoom synchronized with external shortcuts/menu changes when clean.
+    /// Keep Settings UI zoom synchronized with external shortcuts/menu changes.
     pub fn sync_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
-        if self.is_dirty(cx) {
-            return;
-        }
-        let clamped = clamp_ui_zoom(zoom);
-        self.selected_ui_zoom = clamped;
-        self.tracker.run_snapshot.ui_zoom = clamped;
+        self.selected_ui_zoom = clamp_ui_zoom(zoom);
         cx.notify();
     }
 
-    /// Re-read `ui_settings` when the form is clean so external theme/language toggles stay in sync.
+    /// Re-read `ui_settings` so external theme/language toggles stay in sync.
+    /// Pending Batch Defaults edits are preserved while dirty.
     pub fn sync_from_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_dirty(cx) {
-            return;
-        }
         let latest = self
             .services
             .ui_settings
             .lock()
             .map(|u| u.clone())
             .unwrap_or_default();
-        self.apply_run_snapshot_to_widgets(&RunPrefsSnapshot::from(&latest), window, cx);
+        self.check_updates = latest.check_updates;
+        self.auto_purge = latest.auto_purge;
+        self.selected_language = latest.language;
+        self.selected_theme = latest.theme;
+        self.selected_ui_zoom = clamp_ui_zoom(latest.ui_zoom);
         self.lang = latest.language;
-        self.tracker.run_snapshot = RunPrefsSnapshot::from(&latest);
+
+        if !self.is_dirty(cx) {
+            let snap = RunPrefsSnapshot::from(&latest);
+            self.apply_run_snapshot_to_widgets(&snap, window, cx);
+            self.tracker.run_snapshot = snap;
+        }
         cx.notify();
     }
 
@@ -307,11 +287,6 @@ impl SettingsView {
             st.set_value(snap.limit.to_string(), window, cx);
         });
         self.dry_run = snap.dry_run;
-        self.check_updates = snap.check_updates;
-        self.auto_purge = snap.auto_purge;
-        self.selected_language = snap.language;
-        self.selected_theme = snap.theme;
-        self.selected_ui_zoom = clamp_ui_zoom(snap.ui_zoom);
     }
 
     fn current_run_snapshot(&self, cx: &App) -> RunPrefsSnapshot {
@@ -340,47 +315,62 @@ impl SettingsView {
             delay,
             limit,
             dry_run: self.dry_run,
-            check_updates: self.check_updates,
-            auto_purge: self.auto_purge,
-            language: self.selected_language,
-            theme: self.selected_theme,
-            ui_zoom: self.selected_ui_zoom,
         }
     }
 
-    fn apply_changes(&mut self, cx: &mut Context<Self>) -> bool {
-        let cur_run = self.current_run_snapshot(cx);
-        if !self.tracker.is_dirty(&cur_run) {
-            return true;
-        }
-
-        let lang_changed = cur_run.language != self.tracker.run_snapshot.language;
-        let theme_changed = cur_run.theme != self.tracker.run_snapshot.theme;
-        let zoom_changed = (cur_run.ui_zoom - self.tracker.run_snapshot.ui_zoom).abs() > 1e-4;
+    fn apply_general_change(
+        &mut self,
+        lang_changed: bool,
+        theme_changed: bool,
+        zoom_changed: bool,
+        cx: &mut Context<Self>,
+    ) {
         if let Ok(mut ui) = self.services.ui_settings.lock() {
-            ui.batch_defaults.delay = cur_run.delay;
-            ui.batch_defaults.limit = cur_run.limit;
-            ui.batch_defaults.dry_run = cur_run.dry_run;
-            ui.check_updates = cur_run.check_updates;
-            ui.auto_purge = cur_run.auto_purge;
-            ui.language = cur_run.language;
-            ui.theme = cur_run.theme;
-            ui.ui_zoom = cur_run.ui_zoom;
+            ui.check_updates = self.check_updates;
+            ui.auto_purge = self.auto_purge;
+            ui.language = self.selected_language;
+            ui.theme = self.selected_theme;
+            ui.ui_zoom = clamp_ui_zoom(self.selected_ui_zoom);
             if let Err(err) = ui.save(&self.services.settings) {
                 tracing::warn!(error = %err, "failed to save ui-settings.json from Settings");
             }
         }
         if lang_changed {
-            self.lang = cur_run.language;
+            self.lang = self.selected_language;
         }
-
-        self.tracker.mark_clean(cur_run);
-        self.pending_prompt = PendingPrompt::None;
-        self.feedback = Some(tr(self.lang, TextKey::MsgPrefsApplied).to_string());
         cx.emit(SettingsEvent::Applied {
             lang_changed,
             theme_changed,
             zoom_changed,
+        });
+        cx.notify();
+    }
+
+    fn apply_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let cur_run = self.current_run_snapshot(cx);
+        if !self.tracker.is_dirty(&cur_run) {
+            return true;
+        }
+
+        if let Ok(mut ui) = self.services.ui_settings.lock() {
+            ui.batch_defaults.delay = cur_run.delay;
+            ui.batch_defaults.limit = cur_run.limit;
+            ui.batch_defaults.dry_run = cur_run.dry_run;
+            if let Err(err) = ui.save(&self.services.settings) {
+                tracing::warn!(error = %err, "failed to save ui-settings.json from Settings");
+            }
+        }
+
+        self.tracker.mark_clean(cur_run);
+        self.pending_prompt = PendingPrompt::None;
+        window.push_notification(
+            Notification::success(tr(self.lang, TextKey::MsgPrefsApplied)),
+            cx,
+        );
+        cx.emit(SettingsEvent::Applied {
+            lang_changed: false,
+            theme_changed: false,
+            zoom_changed: false,
         });
         cx.notify();
         true
@@ -390,22 +380,26 @@ impl SettingsView {
         let run_snap = self.tracker.run_snapshot.clone();
         self.apply_run_snapshot_to_widgets(&run_snap, window, cx);
         self.pending_prompt = PendingPrompt::None;
-        self.feedback = None;
         cx.notify();
     }
 
     fn restore_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pending_prompt = PendingPrompt::None;
-        self.feedback = None;
         match self.active_tab {
             SettingsTab::General => {
                 let defaults = UiSettings::default();
+                let theme_changed = self.selected_theme != defaults.theme;
+                let zoom_changed = (self.selected_ui_zoom - DEFAULT_UI_ZOOM).abs() > 1e-4;
                 self.check_updates = defaults.check_updates;
                 self.auto_purge = defaults.auto_purge;
                 self.selected_theme = defaults.theme;
                 self.selected_ui_zoom = DEFAULT_UI_ZOOM;
                 // Language is intentionally preserved on Restore defaults.
-                cx.notify();
+                self.apply_general_change(false, theme_changed, zoom_changed, cx);
+                window.push_notification(
+                    Notification::info(tr(self.lang, TextKey::MsgPrefsApplied)),
+                    cx,
+                );
             }
             SettingsTab::BatchDefaults => {
                 let defaults = UiSettings::default();
@@ -429,18 +423,9 @@ impl SettingsView {
         let recessed = recessed_bg(theme);
         let border = theme.border;
 
-        let theme_desc = match lang {
-            Language::Vi => "Theo hệ thống hoặc cố định giao diện Sáng / Tối.",
-            Language::En => "Follow OS appearance or lock to Light / Dark.",
-        };
-        let reports_title = match lang {
-            Language::Vi => "Thư mục báo cáo cục bộ",
-            Language::En => "Local reports folder",
-        };
-        let reports_desc = match lang {
-            Language::Vi => "Quản lý các tệp results.xlsx và failed_rows.xlsx đã lưu trên máy.",
-            Language::En => "Manage saved results.xlsx and failed_rows.xlsx run reports.",
-        };
+        let theme_desc = tr(lang, TextKey::SettingsThemeDesc);
+        let reports_title = tr(lang, TextKey::SettingsReportsTitle);
+        let reports_desc = tr(lang, TextKey::SettingsReportsDesc);
 
         let theme_control = {
             let selected_theme_ix = match self.selected_theme {
@@ -453,13 +438,15 @@ impl SettingsView {
                 .with_size(Size::Small)
                 .selected_index(selected_theme_ix)
                 .on_click(cx.listener(|this, idx: &usize, _window, cx| {
-                    this.selected_theme = match *idx {
+                    let next = match *idx {
                         0 => ThemePreference::System,
                         1 => ThemePreference::Light,
                         _ => ThemePreference::Dark,
                     };
-                    this.feedback = None;
-                    cx.notify();
+                    if this.selected_theme != next {
+                        this.selected_theme = next;
+                        this.apply_general_change(false, true, false, cx);
+                    }
                 }))
                 .child(Tab::new().label(tr(lang, TextKey::ThemeSystem)))
                 .child(Tab::new().label(tr(lang, TextKey::ThemeLight)))
@@ -476,12 +463,14 @@ impl SettingsView {
                 .with_size(Size::Small)
                 .selected_index(selected_lang_ix)
                 .on_click(cx.listener(|this, idx: &usize, _window, cx| {
-                    this.selected_language = match *idx {
+                    let next = match *idx {
                         0 => Language::Vi,
                         _ => Language::En,
                     };
-                    this.feedback = None;
-                    cx.notify();
+                    if this.selected_language != next {
+                        this.selected_language = next;
+                        this.apply_general_change(true, false, false, cx);
+                    }
                 }))
                 .child(Tab::new().label("Tiếng Việt"))
                 .child(Tab::new().label("English"))
@@ -506,9 +495,11 @@ impl SettingsView {
                         .tooltip(tr(lang, TextKey::MenuZoomOut))
                         .disabled(at_min)
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.selected_ui_zoom = step_ui_zoom_out(this.selected_ui_zoom);
-                            this.feedback = None;
-                            cx.notify();
+                            let next = step_ui_zoom_out(this.selected_ui_zoom);
+                            if (next - this.selected_ui_zoom).abs() > 1e-4 {
+                                this.selected_ui_zoom = next;
+                                this.apply_general_change(false, false, true, cx);
+                            }
                         })),
                 )
                 .child(
@@ -520,9 +511,10 @@ impl SettingsView {
                         .tooltip(tr(lang, TextKey::BtnZoomReset))
                         .disabled(at_default)
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.selected_ui_zoom = DEFAULT_UI_ZOOM;
-                            this.feedback = None;
-                            cx.notify();
+                            if (DEFAULT_UI_ZOOM - this.selected_ui_zoom).abs() > 1e-4 {
+                                this.selected_ui_zoom = DEFAULT_UI_ZOOM;
+                                this.apply_general_change(false, false, true, cx);
+                            }
                         })),
                 )
                 .child(
@@ -535,9 +527,11 @@ impl SettingsView {
                         .tooltip(tr(lang, TextKey::MenuZoomIn))
                         .disabled(at_max)
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.selected_ui_zoom = step_ui_zoom_in(this.selected_ui_zoom);
-                            this.feedback = None;
-                            cx.notify();
+                            let next = step_ui_zoom_in(this.selected_ui_zoom);
+                            if (next - this.selected_ui_zoom).abs() > 1e-4 {
+                                this.selected_ui_zoom = next;
+                                this.apply_general_change(false, false, true, cx);
+                            }
                         })),
                 )
         };
@@ -615,9 +609,10 @@ impl SettingsView {
                                     .checked(self.check_updates)
                                     .accessibility_label(tr(lang, TextKey::ChkCheckUpdates))
                                     .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                                        this.check_updates = *checked;
-                                        this.feedback = None;
-                                        cx.notify();
+                                        if this.check_updates != *checked {
+                                            this.check_updates = *checked;
+                                            this.apply_general_change(false, false, false, cx);
+                                        }
                                     })),
                             ))
                             .child(setting_row(
@@ -635,16 +630,21 @@ impl SettingsView {
                                             // Require explicit confirmation defaulting to No.
                                             this.pending_prompt =
                                                 PendingPrompt::ConfirmEnableAutoPurge;
+                                            cx.notify();
                                         } else {
+                                            let changed = this.auto_purge;
                                             this.auto_purge = false;
                                             if this.pending_prompt
                                                 == PendingPrompt::ConfirmEnableAutoPurge
                                             {
                                                 this.pending_prompt = PendingPrompt::None;
                                             }
+                                            if changed {
+                                                this.apply_general_change(false, false, false, cx);
+                                            } else {
+                                                cx.notify();
+                                            }
                                         }
-                                        this.feedback = None;
-                                        cx.notify();
                                     })),
                             ))
                             .when(
@@ -725,10 +725,18 @@ impl SettingsView {
                                                             ))
                                                             .on_click(cx.listener(
                                                                 |this, _, _, cx| {
+                                                                    let changed = !this.auto_purge;
                                                                     this.auto_purge = true;
                                                                     this.pending_prompt =
                                                                         PendingPrompt::None;
-                                                                    cx.notify();
+                                                                    if changed {
+                                                                        this.apply_general_change(
+                                                                            false, false, false,
+                                                                            cx,
+                                                                        );
+                                                                    } else {
+                                                                        cx.notify();
+                                                                    }
                                                                 },
                                                             )),
                                                     ),
@@ -825,7 +833,6 @@ impl SettingsView {
                             .accessibility_label(tr(lang, TextKey::ChkDryRunDefault))
                             .on_change(cx.listener(|this, checked: &bool, _, cx| {
                                 this.dry_run = *checked;
-                                this.feedback = None;
                                 cx.notify();
                             })),
                     )),
@@ -842,51 +849,16 @@ impl SettingsView {
         let muted_fg = theme.muted_foreground;
         let version = nexa_platform::crate_version();
 
-        let (guide_desc, guide_btn) = match lang {
-            Language::Vi => (
-                "Quy trình sử dụng Nexa, chế độ chạy thử, kiểm tra ngoại tuyến và tài liệu từng công cụ.",
-                "Mở hướng dẫn",
-            ),
-            Language::En => (
-                "Step-by-step Nexa workflow, dry-run safety, offline validation, and per-tool guides.",
-                "Open guide",
-            ),
-        };
-        let (support_desc, support_btn) = match lang {
-            Language::Vi => (
-                "Đóng gói nhật ký đã che toàn bộ token/mật khẩu cùng cấu hình YAML để gửi hỗ trợ.",
-                tr(lang, TextKey::MenuSupportBundle),
-            ),
-            Language::En => (
-                "Bundle redacted logs (never tokens or database) and YAML configs for diagnostics.",
-                tr(lang, TextKey::MenuSupportBundle),
-            ),
-        };
-        let (legal_desc, legal_btn) = match lang {
-            Language::Vi => (
-                "Điều khoản sử dụng, Chính sách bảo mật và lưu trữ Keychain hệ thống.",
-                "Xem tài liệu",
-            ),
-            Language::En => (
-                "Terms of Use, Privacy Policy, and OS Keychain credential handling.",
-                "View documents",
-            ),
-        };
-        let (sponsor_desc, sponsor_btn) = match lang {
-            Language::Vi => (
-                tr(lang, TextKey::SponsorIntro),
-                tr(lang, TextKey::MenuSponsor),
-            ),
-            Language::En => (
-                tr(lang, TextKey::SponsorIntro),
-                tr(lang, TextKey::MenuSponsor),
-            ),
-        };
+        let guide_desc = tr(lang, TextKey::SettingsGuideDesc);
+        let guide_btn = tr(lang, TextKey::SettingsBtnOpenGuide);
+        let support_desc = tr(lang, TextKey::SettingsSupportDesc);
+        let support_btn = tr(lang, TextKey::MenuSupportBundle);
+        let legal_desc = tr(lang, TextKey::SettingsLegalDesc);
+        let legal_btn = tr(lang, TextKey::SettingsBtnViewDocuments);
+        let sponsor_desc = tr(lang, TextKey::SponsorIntro);
+        let sponsor_btn = tr(lang, TextKey::MenuSponsor);
         let about_title = format!("{} v{version}", tr(lang, TextKey::AboutTitle));
-        let about_btn = match lang {
-            Language::Vi => "Thông tin phiên bản",
-            Language::En => "Version info",
-        };
+        let about_btn = tr(lang, TextKey::SettingsBtnVersionInfo);
 
         let radius_lg = theme.radius_tokens().lg;
         let card = |id: &'static str,
@@ -1167,20 +1139,6 @@ impl Render for SettingsView {
                             .px_6()
                             .py_5()
                             .gap_4()
-                            .when_some(self.feedback.clone(), |this, msg| {
-                                let view = cx.entity().downgrade();
-                                this.child(
-                                    ErrorBanner::new(ErrorBannerKind::Success, msg).on_dismiss(
-                                        "settings-feedback-dismiss",
-                                        move |_, cx| {
-                                            let _ = view.update(cx, |v, cx| {
-                                                v.feedback = None;
-                                                cx.notify();
-                                            });
-                                        },
-                                    ),
-                                )
-                            })
                             .child(body_content),
                     ),
             )
@@ -1255,8 +1213,8 @@ impl Render for SettingsView {
                                         .compact()
                                         .small()
                                         .label(tr(lang, TextKey::BtnSaveChanges))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            if this.apply_changes(cx)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            if this.apply_changes(window, cx)
                                                 && let Some(target) =
                                                     this.discard_guard.take_pending()
                                             {
@@ -1313,8 +1271,8 @@ impl Render for SettingsView {
                                         .compact()
                                         .small()
                                         .label(tr(lang, TextKey::BtnSaveChanges))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            let _ = this.apply_changes(cx);
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            let _ = this.apply_changes(window, cx);
                                         })),
                                 ),
                         ),
@@ -1328,45 +1286,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dirty_tracker_tracks_theme_and_run_changes() {
+    fn dirty_tracker_tracks_batch_default_changes() {
         let base_run = RunPrefsSnapshot::from(&UiSettings::default());
-        assert_eq!(base_run.theme, ThemePreference::System);
-        assert!((base_run.ui_zoom - DEFAULT_UI_ZOOM).abs() <= 1e-6);
-
         let mut tracker = PreferencesDirtyTracker {
             run_snapshot: base_run.clone(),
         };
 
         assert!(!tracker.is_dirty(&base_run));
 
-        // Theme change marks dirty
-        let mut theme_modified = base_run.clone();
-        theme_modified.theme = ThemePreference::Dark;
-        assert!(tracker.is_dirty(&theme_modified));
+        // Delay within epsilon stays clean; real delay change marks dirty
+        let mut delay_modified = base_run.clone();
+        delay_modified.delay = base_run.delay + 1e-7;
+        assert!(!tracker.is_dirty(&delay_modified));
+        delay_modified.delay = 2.5;
+        assert!(tracker.is_dirty(&delay_modified));
+        delay_modified.delay = base_run.delay;
+        assert!(!tracker.is_dirty(&delay_modified));
 
-        // Reverting theme back to System clears dirty
-        theme_modified.theme = ThemePreference::System;
-        assert!(!tracker.is_dirty(&theme_modified));
-
-        // UI zoom change marks dirty; within epsilon stays clean
-        let mut zoom_modified = base_run.clone();
-        zoom_modified.ui_zoom = DEFAULT_UI_ZOOM + 1e-5;
-        assert!(!tracker.is_dirty(&zoom_modified));
-        zoom_modified.ui_zoom = 1.10;
-        assert!(tracker.is_dirty(&zoom_modified));
-        zoom_modified.ui_zoom = DEFAULT_UI_ZOOM;
-        assert!(!tracker.is_dirty(&zoom_modified));
-
-        // Delay, limit, dry_run, check_updates, auto_purge, and language changes mark dirty
+        // Limit & dry_run changes mark dirty
         let mut modified_run = base_run.clone();
         modified_run.delay = 2.5;
         modified_run.limit = 50;
-        modified_run.dry_run = false;
-        modified_run.check_updates = !base_run.check_updates;
-        modified_run.auto_purge = !base_run.auto_purge;
-        modified_run.language = Language::En;
-        modified_run.theme = ThemePreference::Light;
-        modified_run.ui_zoom = 1.25;
+        modified_run.dry_run = !base_run.dry_run;
         assert!(tracker.is_dirty(&modified_run));
 
         // Apply marks clean

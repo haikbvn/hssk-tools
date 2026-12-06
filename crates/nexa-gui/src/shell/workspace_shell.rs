@@ -5,6 +5,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::separator::Separator;
 use gpui_kit::component::status_bar::StatusBar;
@@ -17,7 +18,7 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, EventEmitter, ExternalPaths,
     FocusHandle, Focusable, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
     ObjectFit, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, Subscription, Window, div, img, px, relative, rems,
+    StyledImage as _, Subscription, Window, div, img, relative, rems,
 };
 use nexa_app::{ManagedToolSnapshot, ToolResetScope};
 use nexa_platform::events::Language;
@@ -28,22 +29,22 @@ use serde_json::{Map, Value, json};
 
 use crate::i18n::{TextKey, tr};
 use crate::shared::actions::{
-    CloseTab, CopySelection, ExportSupportBundle, OpenAbout, OpenFile, OpenPreferences,
-    OpenPrivacy, OpenReportsRoot, OpenSecurity, OpenSponsor, OpenTerms, OpenToolManager,
-    OpenUserGuide, PurgeOldReports, QuitApp, StartAction, StopAction, ToggleSidebar,
-    ValidateAction, WORKSPACE_KEY_CONTEXT,
+    CloseTab, CopySelection, ExportSupportBundle, NavigateBack, NavigateForward, NextTab,
+    OpenAbout, OpenFile, OpenPreferences, OpenPrivacy, OpenReportsRoot, OpenSecurity, OpenSponsor,
+    OpenTerms, OpenToolManager, OpenUserGuide, PrevTab, PurgeOldReports, QuitApp, StartAction,
+    StopAction, ToggleSidebar, ValidateAction, WORKSPACE_KEY_CONTEXT,
 };
 use crate::shared::assets::ASSET_APP_ICON;
 use crate::shared::components::{
-    BannerAction, ErrorBanner, ErrorBannerKind, NavHelpAction, NavRail, TitlebarTabStrip,
-    WorkspaceTabItem, WorkspaceTabState, build_help_nav_section, build_workspace_nav_sections,
-    nav_target_element_id, tool_icon_to_icon_name,
+    BannerAction, ErrorBanner, ErrorBannerKind, NAV_RAIL_WIDTH_REMS, NavHelpAction, NavRail,
+    TitlebarTabStrip, WorkspaceTabItem, WorkspaceTabState, build_help_nav_section,
+    build_workspace_nav_sections, nav_target_element_id, tool_icon_to_icon_name,
 };
 use crate::shared::dialogs::{
     about::open_about_dialog, legal::open_legal_dialog, sponsor::open_sponsor_dialog,
     support::open_support_dialog,
 };
-use crate::shared::theme::surface_tint;
+use crate::shared::theme::{dialog_width, surface_tint};
 use crate::shell::controllers::{
     HistoryController, UpdateBannerState, UpdaterController, UpdaterEvent,
 };
@@ -152,9 +153,16 @@ impl WorkspaceShellView {
                 services.tokio_rt.clone(),
             )
         });
-        let tool_manager_view = cx.new(|cx| ToolManagerView::new(lang, services.clone(), cx));
+        let tool_manager_view =
+            cx.new(|cx| ToolManagerView::new(lang, services.clone(), window, cx));
         let history_view = cx.new(|cx| {
-            HistoryView::new(lang, services.registry().clone(), history_ctrl.clone(), cx)
+            HistoryView::new(
+                lang,
+                services.registry().clone(),
+                history_ctrl.clone(),
+                window,
+                cx,
+            )
         });
         let settings_view = cx.new(|cx| SettingsView::new(services.clone(), window, cx));
         let guide_view = cx.new(|cx| GuideView::new(lang, services.registry().clone(), cx));
@@ -180,14 +188,8 @@ impl WorkspaceShellView {
             lang,
         );
 
-        let tab_state = WorkspaceTabState::new(
-            vec![
-                initial_target.clone(),
-                NavTarget::History,
-                NavTarget::Settings,
-            ],
-            initial_target.clone(),
-        );
+        let tab_state =
+            WorkspaceTabState::new(vec![initial_target.clone()], initial_target.clone());
 
         let obs_updater = cx.observe(&updater, |_, _, cx| cx.notify());
         let obs_tool_manager = cx.observe(&tool_manager_view, |_, _, cx| cx.notify());
@@ -328,7 +330,7 @@ impl WorkspaceShellView {
 
         view.focus_handle.focus(window, cx);
         if initial_ui.auto_purge {
-            view.run_auto_purge_on_launch();
+            view.run_auto_purge_on_launch(window, cx);
         }
         if initial_ui.check_updates {
             view.updater.update(cx, |u, cx| {
@@ -804,11 +806,10 @@ impl WorkspaceShellView {
         let msg = tr(lang, TextKey::MsgStillStopping).to_string();
         self.shell_notice = Some((ErrorBannerKind::Warning, msg.clone(), None));
         if !window.has_active_dialog(cx) {
-            window.open_dialog(cx, move |dialog, _window, _cx| {
+            window.open_dialog(cx, move |dialog, window, _cx| {
                 dialog
                     .title(tr(lang, TextKey::DlgStillStopping))
-                    // Documented API exception: Dialog::width requires Pixels.
-                    .width(px(420.0))
+                    .width(dialog_width(420.0, window))
                     .centered()
                     .child(
                         div()
@@ -843,9 +844,9 @@ impl WorkspaceShellView {
                 inst.set_language(new_lang, window, cx);
             }
             self.tool_manager_view
-                .update(cx, |v, cx| v.set_language(new_lang, cx));
+                .update(cx, |v, cx| v.set_language(new_lang, window, cx));
             self.history_view
-                .update(cx, |h, cx| h.set_language(new_lang, cx));
+                .update(cx, |h, cx| h.set_language(new_lang, window, cx));
             self.settings_view
                 .update(cx, |s, cx| s.set_language(new_lang, cx));
             self.guide_view
@@ -869,7 +870,7 @@ impl WorkspaceShellView {
         cx.notify();
     }
 
-    fn run_auto_purge_on_launch(&mut self) {
+    fn run_auto_purge_on_launch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Ok(base) = self.services.settings.output_dir() else {
             return;
         };
@@ -883,7 +884,7 @@ impl WorkspaceShellView {
                 Language::Vi => format!("Đã xoá {removed} thư mục báo cáo cũ khi khởi động."),
                 Language::En => format!("Removed {removed} old report folder(s) on launch."),
             };
-            self.shell_notice = Some((ErrorBannerKind::Info, msg, None));
+            window.push_notification(Notification::info(msg), cx);
         }
     }
 
@@ -907,9 +908,9 @@ impl WorkspaceShellView {
                 let focus_no = cancel_focus.clone();
                 dialog
                     .title(tr(lang, TextKey::UpdateInstallWinTitle))
-                    // Documented API exception: Dialog::width requires Pixels.
-                    .width(px(440.0))
+                    .width(dialog_width(440.0, window))
                     .centered()
+                    .close_button(false)
                     .overlay_closable(false)
                     .child(
                         div()
@@ -941,13 +942,11 @@ impl WorkspaceShellView {
                     )
             });
         } else if cfg!(target_os = "macos") {
-            let _ = window;
             let _ = open::that(&path);
-            self.shell_notice = Some((
-                ErrorBannerKind::Success,
-                tr(self.lang, TextKey::UpdateInstallMacHint).to_string(),
-                None,
-            ));
+            window.push_notification(
+                Notification::success(tr(self.lang, TextKey::UpdateInstallMacHint)),
+                cx,
+            );
         } else {
             let _ = (window, path);
             self.shell_notice = Some((
@@ -984,8 +983,7 @@ impl WorkspaceShellView {
                 Language::Vi => format!("Không có thư mục báo cáo nào cũ hơn {days} ngày."),
                 Language::En => format!("No report folders are older than {days} days."),
             };
-            self.shell_notice = Some((ErrorBannerKind::Info, msg, None));
-            cx.notify();
+            window.push_notification(Notification::info(msg), cx);
             return;
         }
 
@@ -999,7 +997,6 @@ impl WorkspaceShellView {
                 "Delete {count} report folder(s) older than {days} days?\nThis cannot be undone."
             ),
         };
-        let ws = cx.entity().downgrade();
         let cancel_focus = cx.focus_handle().tab_stop(true);
         let initial_focus = std::rc::Rc::new(std::cell::Cell::new(true));
 
@@ -1008,14 +1005,13 @@ impl WorkspaceShellView {
                 cancel_focus.focus(window, cx);
             }
             let old_paths = old.clone();
-            let ws_weak = ws.clone();
             let no_focus = cancel_focus.clone();
 
             dialog
                 .title(tr(lang, TextKey::DlgPurgeTitle))
-                // Documented API exception: Dialog::width requires Pixels.
-                .width(px(440.0))
+                .width(dialog_width(440.0, window))
                 .centered()
+                .close_button(false)
                 .overlay_closable(false)
                 .child(
                     div()
@@ -1040,20 +1036,16 @@ impl WorkspaceShellView {
                                 .label(tr(lang, TextKey::BtnPurgeConfirm))
                                 .on_click(move |_, window, cx| {
                                     let removed = purge_runs(&old_paths);
+                                    let msg = match lang {
+                                        Language::Vi => {
+                                            format!("Đã xoá {removed} thư mục báo cáo cũ.")
+                                        }
+                                        Language::En => {
+                                            format!("Deleted {removed} old report folder(s).")
+                                        }
+                                    };
                                     window.close_dialog(cx);
-                                    let _ = ws_weak.update(cx, |view, cx| {
-                                        let msg = match view.lang {
-                                            Language::Vi => {
-                                                format!("Đã xoá {removed} thư mục báo cáo cũ.")
-                                            }
-                                            Language::En => {
-                                                format!("Deleted {removed} old report folder(s).")
-                                            }
-                                        };
-                                        view.shell_notice =
-                                            Some((ErrorBannerKind::Info, msg, None));
-                                        cx.notify();
-                                    });
+                                    window.push_notification(Notification::info(msg), cx);
                                 }),
                         ),
                 )
@@ -1088,17 +1080,13 @@ impl WorkspaceShellView {
     }
 
     fn open_support_bundle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let ws = cx.entity().downgrade();
         let snapshot = self.ui_snapshot_json(cx);
         open_support_dialog(
             self.lang,
             self.services.settings.clone(),
             snapshot,
-            move |msg, _window, cx| {
-                let _ = ws.update(cx, |view, cx| {
-                    view.shell_notice = Some((ErrorBannerKind::Info, msg, None));
-                    cx.notify();
-                });
+            move |msg, window, cx| {
+                window.push_notification(Notification::success(msg), cx);
             },
             window,
             cx,
@@ -1253,6 +1241,26 @@ impl WorkspaceShellView {
         self.close_tab(active, window, cx);
     }
 
+    fn select_next_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tabs = self.tab_state.open_tabs();
+        if tabs.len() <= 1 {
+            return;
+        }
+        let cur_ix = tabs.iter().position(|t| t == &self.nav_target).unwrap_or(0);
+        let next = tabs[(cur_ix + 1) % tabs.len()].clone();
+        self.select_nav_target(next, window, cx);
+    }
+
+    fn select_prev_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tabs = self.tab_state.open_tabs();
+        if tabs.len() <= 1 {
+            return;
+        }
+        let cur_ix = tabs.iter().position(|t| t == &self.nav_target).unwrap_or(0);
+        let prev = tabs[(cur_ix + tabs.len() - 1) % tabs.len()].clone();
+        self.select_nav_target(prev, window, cx);
+    }
+
     fn route_tool_command(
         &mut self,
         cmd: ToolCommand,
@@ -1288,7 +1296,7 @@ impl WorkspaceShellView {
         }
     }
 
-    fn tab_meta(&self, target: &NavTarget, cx: &App) -> (String, IconName) {
+    fn tab_meta(&self, target: &NavTarget) -> (String, IconName) {
         let lang = self.lang;
         match target {
             NavTarget::Tool { tool_id, .. } => {
@@ -1310,19 +1318,11 @@ impl WorkspaceShellView {
             ),
             NavTarget::History => (tr(lang, TextKey::NavHistory).to_string(), IconName::Clock),
             NavTarget::Settings => (
-                format!(
-                    "{} › {}",
-                    tr(lang, TextKey::NavSettings),
-                    self.settings_view.read(cx).active_tab_label()
-                ),
+                tr(lang, TextKey::NavSettings).to_string(),
                 IconName::Settings,
             ),
             NavTarget::Guide => (
-                format!(
-                    "{} › {}",
-                    tr(lang, TextKey::NavGuide),
-                    self.guide_view.read(cx).active_tab_label()
-                ),
+                tr(lang, TextKey::MenuUserGuide).to_string(),
                 IconName::BookOpen,
             ),
         }
@@ -1347,7 +1347,7 @@ impl WorkspaceShellView {
         let tabs: Vec<WorkspaceTabItem> = open_tabs
             .iter()
             .map(|target| {
-                let (label, icon) = self.tab_meta(target, cx);
+                let (label, icon) = self.tab_meta(target);
                 let active = *target == self.nav_target;
                 let ws_select = cx.entity().downgrade();
                 let ws_close = cx.entity().downgrade();
@@ -1468,6 +1468,9 @@ impl WorkspaceShellView {
             );
 
         TitlebarTabStrip::new()
+            .when(!collapsed, |strip| {
+                strip.leading_zone_width(rems(NAV_RAIL_WIDTH_REMS))
+            })
             .sidebar_toggle(
                 collapsed,
                 tr(
@@ -1749,18 +1752,17 @@ impl WorkspaceShellView {
 impl Render for WorkspaceShellView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Render active mounted tool chrome & content before immutable shell helpers.
-        let (tool_sidebar_header, tool_banners, tool_status_slot, tool_content) = if let Some(tid) =
+        let (tool_banners, tool_status_slot, tool_content) = if let Some(tid) =
             self.nav_target.tool_id()
             && let Some(inst) = self.mounted_tools.get_mut(tid)
         {
             (
-                inst.render_sidebar_header(self.sidebar_collapsed, window, cx),
                 inst.render_banners(window, cx),
                 inst.render_status_bar_items(window, cx),
                 Some(inst.render_content(window, cx)),
             )
         } else {
-            (None, Vec::new(), ToolStatusSlot::default(), None)
+            (Vec::new(), ToolStatusSlot::default(), None)
         };
 
         let mut nav_entries = self.enabled_nav_entries();
@@ -1771,16 +1773,13 @@ impl Render for WorkspaceShellView {
         }
 
         let titlebar = self.render_titlebar(&nav_entries, cx);
-        let sidebar_header =
-            tool_sidebar_header.unwrap_or_else(|| self.render_default_sidebar_header(cx));
+        let sidebar_header = self.render_default_sidebar_header(cx);
         let update_banner = self.render_update_banner(cx);
         let status_bar = self.render_status_bar(tool_status_slot, cx);
 
         let theme = cx.theme();
-        let is_dark = theme.is_dark();
         let lang = self.lang;
-        let drag_border_color = theme.info;
-        let drag_bg_tint = surface_tint(theme.info, is_dark);
+        let drop_target_bg = theme.drop_target;
 
         let notice_el = self.shell_notice.clone().map(|(kind, text, action)| {
             let ws = cx.entity().downgrade();
@@ -1890,6 +1889,18 @@ impl Render for WorkspaceShellView {
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                 this.close_active_tab(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &NavigateBack, window, cx| {
+                this.go_back(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NavigateForward, window, cx| {
+                this.go_forward(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NextTab, window, cx| {
+                this.select_next_tab(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PrevTab, window, cx| {
+                this.select_prev_tab(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &OpenFile, window, cx| {
                 this.route_tool_command(ToolCommand::OpenFile, window, cx);
             }))
@@ -1935,13 +1946,7 @@ impl Render for WorkspaceShellView {
             .on_action(cx.listener(|this, _: &OpenAbout, window, cx| {
                 open_about_dialog(this.lang, window, cx);
             }))
-            .drag_over::<ExternalPaths>(move |style, _paths, _window, _cx| {
-                style
-                    .border_2()
-                    .border_dashed()
-                    .border_color(drag_border_color)
-                    .bg(drag_bg_tint)
-            })
+            .drag_over::<ExternalPaths>(move |style, _paths, _window, _cx| style.bg(drop_target_bg))
             .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.route_dropped_paths(paths, window, cx);
             }))

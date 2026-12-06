@@ -4,9 +4,11 @@ use std::path::PathBuf;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
@@ -17,10 +19,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AppContext as _, ClipboardItem, Context, ElementId, Entity, EventEmitter, FocusHandle,
-    FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement as _, Render, Role, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Window, div, px, relative, rems,
+    AppContext as _, Context, ElementId, Entity, EventEmitter, FocusHandle, FontWeight,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render,
+    Role, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, relative, rems,
 };
 use nexa_app::{ManagedToolSnapshot, MoveDirection};
 use nexa_platform::events::Language;
@@ -30,7 +31,7 @@ use crate::i18n::{TextKey, format_ttl, tr};
 use crate::shared::components::{
     EmptyState, StatusBadge, tool_category_title_key, tool_icon_to_icon_name,
 };
-use crate::shared::theme::{SemanticTone, recessed_bg};
+use crate::shared::theme::{SemanticTone, dialog_width, recessed_bg, scaled_px};
 use crate::shell::root::AppServices;
 
 /// Filter tab inside [`ToolManagerView`].
@@ -165,18 +166,40 @@ pub struct ToolManagerView {
     selected_tool_id: Option<String>,
     filter_tab: ToolFilterTab,
     category_filter: Option<ToolCategory>,
-    search_input: Option<Entity<InputState>>,
-    search_placeholder_lang: Language,
+    search_input: Entity<InputState>,
+    split_state: Entity<ResizableState>,
     search_query: String,
     list_focus_handle: FocusHandle,
-    feedback: Option<String>,
     _subs: Vec<Subscription>,
 }
 
 impl EventEmitter<ToolManagerEvent> for ToolManagerView {}
 
 impl ToolManagerView {
-    pub fn new(lang: Language, services: AppServices, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        lang: Language,
+        services: AppServices,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let placeholder = tr(lang, TextKey::ToolMgrSearchPlaceholder);
+        let search_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(placeholder)
+                .clean_on_escape()
+        });
+        let sub_search = cx.subscribe_in(
+            &search_input,
+            window,
+            |this, entity, ev: &InputEvent, _window, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.search_query = entity.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        );
+        let split_state = cx.new(|_| ResizableState::default());
+
         let mut view = Self {
             lang,
             services,
@@ -186,21 +209,23 @@ impl ToolManagerView {
             selected_tool_id: None,
             filter_tab: ToolFilterTab::All,
             category_filter: None,
-            search_input: None,
-            search_placeholder_lang: lang,
+            search_input,
+            split_state,
             search_query: String::new(),
             list_focus_handle: cx.focus_handle().tab_stop(true),
-            feedback: None,
-            _subs: Vec::new(),
+            _subs: vec![sub_search],
         };
         view.reload_snapshots();
         view
     }
 
-    pub fn set_language(&mut self, lang: Language, cx: &mut Context<Self>) {
+    pub fn set_language(&mut self, lang: Language, window: &mut Window, cx: &mut Context<Self>) {
         if self.lang != lang {
             self.lang = lang;
-            self.feedback = None;
+            let placeholder = tr(lang, TextKey::ToolMgrSearchPlaceholder);
+            self.search_input.update(cx, |state, cx| {
+                state.set_placeholder(placeholder, window, cx);
+            });
             self.reload_snapshots();
             cx.notify();
         }
@@ -240,53 +265,12 @@ impl ToolManagerView {
         }
     }
 
-    fn ensure_search_input(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Entity<InputState> {
-        if let Some(ref input) = self.search_input {
-            if self.search_placeholder_lang != self.lang {
-                let placeholder = tr(self.lang, TextKey::ToolMgrSearchPlaceholder);
-                input.update(cx, |state, cx| {
-                    state.set_placeholder(placeholder, window, cx);
-                });
-                self.search_placeholder_lang = self.lang;
-            }
-            return input.clone();
-        }
-
-        let placeholder = tr(self.lang, TextKey::ToolMgrSearchPlaceholder);
-        let input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(placeholder)
-                .clean_on_escape()
-        });
-        let sub = cx.subscribe_in(
-            &input,
-            window,
-            |this, entity, ev: &InputEvent, _window, cx| {
-                if matches!(ev, InputEvent::Change) {
-                    this.search_query = entity.read(cx).value().to_string();
-                    this.feedback = None;
-                    cx.notify();
-                }
-            },
-        );
-        self._subs.push(sub);
-        self.search_placeholder_lang = self.lang;
-        self.search_input = Some(input.clone());
-        input
-    }
-
     fn clear_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.filter_tab = ToolFilterTab::All;
         self.category_filter = None;
         self.search_query.clear();
-        self.feedback = None;
-        if let Some(ref input) = self.search_input {
-            input.update(cx, |st, cx| st.set_value("", window, cx));
-        }
+        self.search_input
+            .update(cx, |st, cx| st.set_value("", window, cx));
         cx.notify();
     }
 
@@ -333,7 +317,6 @@ impl ToolManagerView {
                     None => filtered.len().saturating_sub(1),
                 };
                 self.selected_tool_id = Some(filtered[next_ix].0.clone());
-                self.feedback = None;
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -343,7 +326,16 @@ impl ToolManagerView {
                     None => 0,
                 };
                 self.selected_tool_id = Some(filtered[next_ix].0.clone());
-                self.feedback = None;
+                cx.stop_propagation();
+                cx.notify();
+            }
+            "home" => {
+                self.selected_tool_id = Some(filtered[0].0.clone());
+                cx.stop_propagation();
+                cx.notify();
+            }
+            "end" => {
+                self.selected_tool_id = Some(filtered[filtered.len() - 1].0.clone());
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -405,9 +397,10 @@ impl ToolManagerView {
             dialog
                 .title(title.clone())
                 // Documented API exception: Dialog::width requires Pixels.
-                .width(px(460.0))
+                .width(dialog_width(460.0, window))
                 .centered()
                 .overlay_closable(false)
+                .close_button(false)
                 .keyboard(true)
                 .on_ok(move |_, _, _| false)
                 .child(dlg_state.clone())
@@ -446,7 +439,6 @@ impl ToolManagerView {
         &self,
         filtered: &[&ManagedToolSnapshot],
         selected_id: Option<&str>,
-        search_input: &Entity<InputState>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -463,7 +455,6 @@ impl ToolManagerView {
             || !self.search_query.trim().is_empty();
 
         let list_body = if filtered.is_empty() {
-            let clear_input = search_input.clone();
             let mut empty = EmptyState::new(
                 IconName::SlidersHorizontal,
                 tr(lang, TextKey::ToolMgrEmptyListTitle),
@@ -478,7 +469,6 @@ impl ToolManagerView {
                         .label(tr(lang, TextKey::ToolMgrClearFilters))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.clear_filters(window, cx);
-                            let _ = &clear_input;
                         })),
                 );
             }
@@ -527,7 +517,6 @@ impl ToolManagerView {
                         .when(!is_selected, |el| el.hover(move |s| s.bg(hover_bg)))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.selected_tool_id = Some(tid_select.clone());
-                            this.feedback = None;
                             this.list_focus_handle.focus(window, cx);
                             cx.notify();
                         }))
@@ -632,23 +621,16 @@ impl ToolManagerView {
                 .into_any_element()
         };
 
-        v_flex()
-            .w(rems(19.5))
-            .flex_shrink_0()
-            .h_full()
-            .min_h_0()
-            .border_r_1()
-            .border_color(border)
-            .child(
-                div()
-                    .id("tool-mgr-list-scroll")
-                    .track_focus(&self.list_focus_handle)
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scrollbar()
-                    .on_key_down(cx.listener(Self::handle_list_key_down))
-                    .child(list_body),
-            )
+        v_flex().size_full().min_h_0().child(
+            div()
+                .id("tool-mgr-list-scroll")
+                .track_focus(&self.list_focus_handle)
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scrollbar()
+                .on_key_down(cx.listener(Self::handle_list_key_down))
+                .child(list_body),
+        )
     }
 
     fn render_inspector(
@@ -691,7 +673,6 @@ impl ToolManagerView {
         let border = theme.border;
         let recessed = recessed_bg(theme);
         let radius_lg = theme.radius_tokens().lg;
-        let radius_md = theme.radius_tokens().md;
         let mono_font = theme.mono_font_family.clone();
 
         let status_badge = if enabled {
@@ -961,21 +942,11 @@ impl ToolManagerView {
                                     .child(cli_text),
                             )
                             .child(
-                                Button::new("tool-mgr-copy-cli")
-                                    .ghost()
-                                    .compact()
+                                Clipboard::new("tool-mgr-copy-cli")
                                     .xsmall()
-                                    .icon(IconName::Copy)
-                                    .accessibility_label(tr(lang, TextKey::ToolMgrTipCopyCli))
                                     .tooltip(tr(lang, TextKey::ToolMgrTipCopyCli))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            cli_copy.clone(),
-                                        ));
-                                        this.feedback =
-                                            Some(tr(lang, TextKey::ToolMgrCopiedCli).to_string());
-                                        cx.notify();
-                                    })),
+                                    .accessibility_label(tr(lang, TextKey::ToolMgrTipCopyCli))
+                                    .value(cli_copy),
                             ),
                     ))
                     .when(!snap.workflows.is_empty(), |card| {
@@ -1325,20 +1296,6 @@ impl ToolManagerView {
                     .p_5()
                     .gap_5()
                     .child(identity_header)
-                    .when_some(self.feedback.clone(), |col, msg| {
-                        col.child(
-                            div()
-                                .px_3()
-                                .py_1p5()
-                                .rounded(radius_md)
-                                .border_1()
-                                .border_color(border)
-                                .bg(recessed)
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(msg),
-                        )
-                    })
                     .child(capabilities_section)
                     .when_some(auth_section, |col, sec| col.child(sec))
                     .child(maintenance_section),
@@ -1349,7 +1306,6 @@ impl ToolManagerView {
 
 impl Render for ToolManagerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let search_input = self.ensure_search_input(window, cx);
         let theme = cx.theme();
         let lang = self.lang;
         let border = theme.border;
@@ -1389,7 +1345,6 @@ impl Render for ToolManagerView {
                     3 => ToolFilterTab::Pinned,
                     _ => ToolFilterTab::All,
                 };
-                this.feedback = None;
                 cx.notify();
             }));
 
@@ -1429,7 +1384,6 @@ impl Render for ToolManagerView {
                             .on_click(move |_, _, cx| {
                                 let _ = vw.update(cx, |this, cx| {
                                     this.category_filter = cat_opt;
-                                    this.feedback = None;
                                     cx.notify();
                                 });
                             }),
@@ -1492,7 +1446,7 @@ impl Render for ToolManagerView {
                             .gap_2()
                             .child(
                                 div().w_56().child(
-                                    Input::new(&search_input)
+                                    Input::new(&self.search_input)
                                         .with_size(Size::Small)
                                         .cleanable(true)
                                         .bg(recessed)
@@ -1506,21 +1460,23 @@ impl Render for ToolManagerView {
                             .child(category_dropdown),
                     ),
             )
-            // Master-Detail Split Body
+            // Resizable Master-Detail Split Body
             .child(
-                h_flex()
-                    .flex_1()
-                    .w_full()
-                    .min_h_0()
-                    .items_stretch()
-                    .child(self.render_master_list(
-                        &filtered,
-                        selected_id,
-                        &search_input,
-                        window,
-                        cx,
-                    ))
-                    .child(self.render_inspector(selected_snap, cx)),
+                div().flex_1().w_full().min_h_0().overflow_hidden().child(
+                    h_resizable("tool-mgr-split")
+                        .with_state(&self.split_state)
+                        .child(
+                            resizable_panel()
+                                .size(scaled_px(300.0, window))
+                                .size_range(scaled_px(240.0, window)..scaled_px(440.0, window))
+                                .child(self.render_master_list(&filtered, selected_id, window, cx)),
+                        )
+                        .child(
+                            resizable_panel()
+                                .size_range(scaled_px(360.0, window)..scaled_px(2400.0, window))
+                                .child(self.render_inspector(selected_snap, cx)),
+                        ),
+                ),
             )
     }
 }

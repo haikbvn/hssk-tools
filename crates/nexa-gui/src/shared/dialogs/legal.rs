@@ -5,11 +5,12 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size, WindowExt as _, v_flex};
 use gpui_kit::{
     App, AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, Styled as _, Window, div, px, relative, rems,
+    Render, Styled as _, Window, div, relative, rems,
 };
 use nexa_platform::events::Language;
 
 use crate::i18n::{TextKey, tr};
+use crate::shared::theme::dialog_width;
 
 pub fn legal_body(lang: Language, tab: usize) -> &'static str {
     match (lang, tab) {
@@ -119,7 +120,8 @@ impl Render for LegalDialogBody {
             .child(
                 div()
                     .id("legal-dialog-scroll")
-                    .h(rems(22.5))
+                    .h(rems(20.0))
+                    .max_h(rems(22.5))
                     .rounded(theme.radius_tokens().lg)
                     .border_1()
                     .border_color(theme.border)
@@ -143,11 +145,11 @@ pub fn open_legal_dialog(lang: Language, initial_tab: usize, window: &mut Window
         active_tab: initial_tab.min(2),
     });
 
-    window.open_dialog(cx, move |dialog, _window, _cx| {
+    window.open_dialog(cx, move |dialog, window, _cx| {
         dialog
             .title(tr(lang, TextKey::LegalInfoTitle))
             // Documented API exception: Dialog::width requires Pixels.
-            .width(px(640.0))
+            .width(dialog_width(640.0, window))
             .centered()
             .keyboard(true)
             .child(body_view.clone())

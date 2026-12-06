@@ -15,6 +15,10 @@ gpui_kit::actions!(
         ToggleSidebar,
         OpenToolManager,
         CloseTab,
+        NavigateBack,
+        NavigateForward,
+        NextTab,
+        PrevTab,
         OpenReportsRoot,
         PurgeOldReports,
         OpenUserGuide,
@@ -48,6 +52,11 @@ pub fn app_key_bindings(is_mac: bool) -> Vec<KeyBinding> {
     } else {
         ("ctrl-=", "ctrl-+", "ctrl--", "ctrl-0", "ctrl-shift-x")
     };
+    let (nav_back, nav_fwd, next_tab, prev_tab) = if is_mac {
+        ("cmd-[", "cmd-]", "cmd-shift-]", "cmd-shift-[")
+    } else {
+        ("alt-left", "alt-right", "ctrl-tab", "ctrl-shift-tab")
+    };
     vec![
         KeyBinding::new(open, OpenFile, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new(prefs, OpenPreferences, Some(WORKSPACE_KEY_CONTEXT)),
@@ -58,6 +67,10 @@ pub fn app_key_bindings(is_mac: bool) -> Vec<KeyBinding> {
         KeyBinding::new(toggle_sidebar, ToggleSidebar, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new(tool_mgr, OpenToolManager, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new(close_tab, CloseTab, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new(nav_back, NavigateBack, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new(nav_fwd, NavigateForward, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new(next_tab, NextTab, Some(WORKSPACE_KEY_CONTEXT)),
+        KeyBinding::new(prev_tab, PrevTab, Some(WORKSPACE_KEY_CONTEXT)),
         KeyBinding::new(quit, QuitApp, None),
         KeyBinding::new(zoom_eq, ZoomIn, None),
         KeyBinding::new(zoom_plus, ZoomIn, None),
@@ -77,7 +90,7 @@ mod tests {
 
     #[test]
     fn app_key_bindings_parse_for_mac_and_non_mac() {
-        assert_eq!(app_key_bindings(true).len(), 14);
-        assert_eq!(app_key_bindings(false).len(), 14);
+        assert_eq!(app_key_bindings(true).len(), 18);
+        assert_eq!(app_key_bindings(false).len(), 18);
     }
 }

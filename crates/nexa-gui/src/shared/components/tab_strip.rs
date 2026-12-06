@@ -14,7 +14,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Window, WindowControlArea, div, px, rems,
 };
 
-use crate::shared::actions::{ToggleSidebar, WORKSPACE_KEY_CONTEXT};
+use crate::shared::actions::{NavigateBack, NavigateForward, ToggleSidebar, WORKSPACE_KEY_CONTEXT};
 
 type TitlebarClickHandler = Rc<dyn Fn(&mut Window, &mut App) + 'static>;
 
@@ -266,6 +266,7 @@ struct NavHistoryConfig {
 /// sidebar toggle, Back/Forward buttons, rounded 26px workspace tabs, and optional `+` / trailing slots.
 #[derive(IntoElement)]
 pub struct TitlebarTabStrip {
+    leading_zone_width: Option<DefiniteLength>,
     sidebar_toggle: Option<SidebarToggleConfig>,
     nav_history: Option<NavHistoryConfig>,
     tabs: Vec<WorkspaceTabItem>,
@@ -283,6 +284,7 @@ impl Default for TitlebarTabStrip {
 impl TitlebarTabStrip {
     pub fn new() -> Self {
         Self {
+            leading_zone_width: None,
             sidebar_toggle: None,
             nav_history: None,
             tabs: Vec::new(),
@@ -290,6 +292,14 @@ impl TitlebarTabStrip {
             plus_slot: None,
             trailing: None,
         }
+    }
+
+    /// Reserve an exact width for the leading chrome zone (traffic-light clearance +
+    /// sidebar/back/forward controls) so the first workspace tab aligns flush with the
+    /// main content sheet edge below when the sidebar is expanded.
+    pub fn leading_zone_width(mut self, width: impl Into<DefiniteLength>) -> Self {
+        self.leading_zone_width = Some(width.into());
+        self
     }
 
     pub fn sidebar_toggle(
@@ -376,116 +386,149 @@ impl RenderOnce for TitlebarTabStrip {
         let has_controls = self.sidebar_toggle.is_some() || self.nav_history.is_some();
         let has_center_title = self.center_title.is_some();
 
+        let leading_zone = h_flex()
+            .pl(leading_pad)
+            .flex_shrink_0()
+            .items_center()
+            .when_some(self.leading_zone_width, |el, w| {
+                el.w(w).justify_between().gap_1().pr_2()
+            })
+            .when(self.leading_zone_width.is_none() && has_controls, |el| {
+                el.gap_0p5().pr_2()
+            })
+            .when_some(self.sidebar_toggle, |row, cfg| {
+                let icon = if cfg.collapsed {
+                    IconName::PanelLeftOpen
+                } else {
+                    IconName::PanelLeftClose
+                };
+                let tip = cfg.tooltip;
+                let a11y_label = tip.clone();
+                let on_click = cfg.on_click;
+                row.child(
+                    div()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .child(
+                            Button::new("titlebar-toggle-sidebar")
+                                .ghost()
+                                .compact()
+                                .xsmall()
+                                .icon(icon)
+                                .accessibility_label(a11y_label)
+                                .tooltip_with_action(
+                                    tip,
+                                    &ToggleSidebar,
+                                    Some(WORKSPACE_KEY_CONTEXT),
+                                )
+                                .on_click(move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    on_click(window, cx);
+                                }),
+                        ),
+                )
+            })
+            .when_some(self.nav_history, |row, nav| {
+                let back_tip = nav.back_tooltip;
+                let back_a11y = back_tip.clone();
+                let fwd_tip = nav.forward_tooltip;
+                let fwd_a11y = fwd_tip.clone();
+                let on_back = nav.on_back;
+                let on_forward = nav.on_forward;
+                let can_back = nav.can_back;
+                let can_fwd = nav.can_forward;
+
+                row.child(
+                    h_flex()
+                        .items_center()
+                        .gap_0p5()
+                        .flex_shrink_0()
+                        .child(
+                            div()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .child(
+                                    Button::new("titlebar-nav-back")
+                                        .ghost()
+                                        .compact()
+                                        .xsmall()
+                                        .icon(IconName::ChevronLeft)
+                                        .disabled(!can_back)
+                                        .accessibility_label(back_a11y)
+                                        .tooltip_with_action(
+                                            back_tip,
+                                            &NavigateBack,
+                                            Some(WORKSPACE_KEY_CONTEXT),
+                                        )
+                                        .on_click(move |_, window, cx| {
+                                            cx.stop_propagation();
+                                            on_back(window, cx);
+                                        }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .child(
+                                    Button::new("titlebar-nav-forward")
+                                        .ghost()
+                                        .compact()
+                                        .xsmall()
+                                        .icon(IconName::ChevronRight)
+                                        .disabled(!can_fwd)
+                                        .accessibility_label(fwd_a11y)
+                                        .tooltip_with_action(
+                                            fwd_tip,
+                                            &NavigateForward,
+                                            Some(WORKSPACE_KEY_CONTEXT),
+                                        )
+                                        .on_click(move |_, window, cx| {
+                                            cx.stop_propagation();
+                                            on_forward(window, cx);
+                                        }),
+                                ),
+                        ),
+                )
+            });
+
         h_flex()
             .id("nexa-titlebar-strip")
             .w_full()
             .h(rems(2.375))
             .flex_shrink_0()
             .items_center()
-            .pl(leading_pad)
             .pr_3()
-            .gap_2()
             .bg(title_bg)
             .window_control_area(WindowControlArea::Drag)
-            .when(has_controls, |this| {
-                this.child(
-                    h_flex()
-                        .items_center()
-                        .gap_0p5()
-                        .flex_shrink_0()
-                        .when_some(self.sidebar_toggle, |row, cfg| {
-                            let icon = if cfg.collapsed {
-                                IconName::PanelLeftOpen
-                            } else {
-                                IconName::PanelLeftClose
-                            };
-                            let tip = cfg.tooltip;
-                            let a11y_label = tip.clone();
-                            let on_click = cfg.on_click;
-                            row.child(
-                                div()
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation();
-                                    })
-                                    .child(
-                                        Button::new("titlebar-toggle-sidebar")
-                                            .ghost()
-                                            .compact()
-                                            .xsmall()
-                                            .icon(icon)
-                                            .accessibility_label(a11y_label)
-                                            .tooltip_with_action(
-                                                tip,
-                                                &ToggleSidebar,
-                                                Some(WORKSPACE_KEY_CONTEXT),
-                                            )
-                                            .on_click(move |_, window, cx| {
-                                                cx.stop_propagation();
-                                                on_click(window, cx);
-                                            }),
-                                    ),
-                            )
-                        })
-                        .when_some(self.nav_history, |row, nav| {
-                            let back_tip = nav.back_tooltip;
-                            let back_a11y = back_tip.clone();
-                            let fwd_tip = nav.forward_tooltip;
-                            let fwd_a11y = fwd_tip.clone();
-                            let on_back = nav.on_back;
-                            let on_forward = nav.on_forward;
-                            let can_back = nav.can_back;
-                            let can_fwd = nav.can_forward;
-
-                            row.child(
-                                div()
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation();
-                                    })
-                                    .child(
-                                        Button::new("titlebar-nav-back")
-                                            .ghost()
-                                            .compact()
-                                            .xsmall()
-                                            .icon(IconName::ChevronLeft)
-                                            .disabled(!can_back)
-                                            .accessibility_label(back_a11y)
-                                            .tooltip(back_tip)
-                                            .on_click(move |_, window, cx| {
-                                                cx.stop_propagation();
-                                                on_back(window, cx);
-                                            }),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation();
-                                    })
-                                    .child(
-                                        Button::new("titlebar-nav-forward")
-                                            .ghost()
-                                            .compact()
-                                            .xsmall()
-                                            .icon(IconName::ChevronRight)
-                                            .disabled(!can_fwd)
-                                            .accessibility_label(fwd_a11y)
-                                            .tooltip(fwd_tip)
-                                            .on_click(move |_, window, cx| {
-                                                cx.stop_propagation();
-                                                on_forward(window, cx);
-                                            }),
-                                    ),
-                            )
-                        }),
-                )
-            })
+            .child(leading_zone)
             .when(!self.tabs.is_empty(), |this| {
+                let tab_focus_handles: Vec<_> = self
+                    .tabs
+                    .iter()
+                    .map(|tab| {
+                        window
+                            .use_keyed_state((tab.id.clone(), "focus"), cx, |_, cx| {
+                                cx.focus_handle().tab_stop(true)
+                            })
+                            .read(cx)
+                            .clone()
+                            .tab_stop(true)
+                    })
+                    .collect();
+                let tab_count = tab_focus_handles.len();
+
                 this.child(
                     h_flex()
+                        .id("workspace-tab-list")
+                        .role(Role::TabList)
                         .items_center()
                         .gap_1()
                         .min_w_0()
-                        .children(self.tabs.into_iter().map(|tab| {
+                        .children(self.tabs.into_iter().enumerate().map(|(ix, tab)| {
                             let active = tab.active;
                             let on_select = tab.on_select;
                             let on_select_key = on_select.clone();
@@ -493,10 +536,8 @@ impl RenderOnce for TitlebarTabStrip {
                                 show_close_buttons && tab.closable && tab.on_close.is_some();
                             let tab_id = tab.id.clone();
                             let close_id = (tab_id.clone(), "close");
-                            let focus_handle = window
-                                .use_keyed_state((tab_id, "focus"), cx, |_, cx| cx.focus_handle())
-                                .read(cx)
-                                .clone();
+                            let focus_handle = tab_focus_handles[ix].clone();
+                            let handles_for_key = tab_focus_handles.clone();
                             let is_focused =
                                 focus_handle.is_focused(window) && window.is_window_active();
                             let aria_label = tab.label.clone();
@@ -544,11 +585,33 @@ impl RenderOnce for TitlebarTabStrip {
                                     on_select(window, cx);
                                 })
                                 .on_key_down(move |event, window, cx| {
-                                    if !event.keystroke.modifiers.modified()
-                                        && matches!(event.keystroke.key.as_str(), "enter" | "space")
-                                    {
-                                        cx.stop_propagation();
-                                        on_select_key(window, cx);
+                                    if event.keystroke.modifiers.modified() {
+                                        return;
+                                    }
+                                    match event.keystroke.key.as_str() {
+                                        "enter" | "space" => {
+                                            cx.stop_propagation();
+                                            on_select_key(window, cx);
+                                        }
+                                        "left" if tab_count > 1 => {
+                                            cx.stop_propagation();
+                                            let prev = if ix == 0 { tab_count - 1 } else { ix - 1 };
+                                            handles_for_key[prev].focus(window, cx);
+                                        }
+                                        "right" if tab_count > 1 => {
+                                            cx.stop_propagation();
+                                            let next = (ix + 1) % tab_count;
+                                            handles_for_key[next].focus(window, cx);
+                                        }
+                                        "home" if tab_count > 1 => {
+                                            cx.stop_propagation();
+                                            handles_for_key[0].focus(window, cx);
+                                        }
+                                        "end" if tab_count > 1 => {
+                                            cx.stop_propagation();
+                                            handles_for_key[tab_count - 1].focus(window, cx);
+                                        }
+                                        _ => {}
                                     }
                                 })
                                 .child(
@@ -618,6 +681,17 @@ impl RenderOnce for TitlebarTabStrip {
 #[cfg(test)]
 mod tests {
     use super::WorkspaceTabState;
+
+    #[test]
+    fn single_tab_launch_starts_with_sole_active_tab() {
+        let t = "hssk:health-checkup".to_string();
+        let state = WorkspaceTabState::new(vec![t.clone()], t.clone());
+        assert_eq!(state.open_tabs().len(), 1);
+        assert_eq!(state.active(), &t);
+        assert!(!state.can_go_back());
+        assert!(!state.can_go_forward());
+        assert_eq!(state.open_tabs(), &[t]);
+    }
 
     #[test]
     fn new_deduplicates_and_ensures_active_present() {

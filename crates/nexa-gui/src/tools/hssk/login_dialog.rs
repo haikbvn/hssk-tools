@@ -2,11 +2,12 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::{App, AppContext as _, Entity, ParentElement as _, Window, px};
+use gpui_kit::{App, AppContext as _, Entity, ParentElement as _, Window};
 use nexa_platform::events::Language;
 use nexa_tool_hssk::{HSSK_TOOL_ID, HsskUiSettings};
 
 use crate::i18n::{TextKey, tr};
+use crate::shared::theme::dialog_width;
 use crate::shell::root::AppServices;
 use crate::tools::hssk::controllers::HsskSessionController;
 use crate::tools::hssk::login_view::{HsskLoginEvent, HsskLoginMode, HsskLoginView};
@@ -90,8 +91,7 @@ pub fn open_hssk_login_dialog(
 
         dialog
             .title(title)
-            // Documented API exception: Dialog::width takes Pixels.
-            .width(px(680.0))
+            .width(dialog_width(680.0, window))
             .centered()
             .keyboard(!busy)
             .overlay_closable(!busy)

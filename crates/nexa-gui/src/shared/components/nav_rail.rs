@@ -9,9 +9,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ElementId, FontWeight, InteractiveElement as _, IntoElement, Length,
-    ParentElement as _, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, px, rems,
+    AnyElement, App, ElementId, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
+    Length, ParentElement as _, Pixels, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, rems,
 };
 use nexa_app::ManagedToolSnapshot;
 use nexa_platform::events::Language;
@@ -19,6 +19,11 @@ use nexa_sdk::{ToolCategory, ToolIcon};
 
 use crate::i18n::{TextKey, tr};
 use crate::tools::{NavTarget, ToolNavEntry};
+
+/// Default expanded left sidebar width in `rem` units (shared with `TitlebarTabStrip`).
+pub const NAV_RAIL_WIDTH_REMS: f32 = 13.75;
+/// Collapsed icon-only sidebar width in `rem` units.
+pub const NAV_RAIL_COLLAPSED_WIDTH_REMS: f32 = 3.25;
 
 type NavClickHandler = Rc<dyn Fn(&mut Window, &mut App) + 'static>;
 type NavSelectHandler = Rc<dyn Fn(NavTarget, &mut Window, &mut App) + 'static>;
@@ -175,13 +180,58 @@ impl RenderOnce for NavRail {
         let radius_full = theme.radius_full();
         let collapsed = self.collapsed;
         let rail_width: Length = if collapsed {
-            rems(3.25).into()
+            rems(NAV_RAIL_COLLAPSED_WIDTH_REMS).into()
         } else {
             self.width
                 .map(Length::from)
-                .unwrap_or_else(|| rems(13.75).into())
+                .unwrap_or_else(|| rems(NAV_RAIL_WIDTH_REMS).into())
         };
         let has_header = self.header.is_some();
+
+        let item_focus_handles: Vec<Vec<FocusHandle>> = self
+            .sections
+            .iter()
+            .map(|sec| {
+                sec.items
+                    .iter()
+                    .map(|item| {
+                        window
+                            .use_keyed_state((item.id.clone(), "focus"), cx, |_, cx| {
+                                cx.focus_handle().tab_stop(!item.disabled)
+                            })
+                            .read(cx)
+                            .clone()
+                            .tab_stop(!item.disabled)
+                    })
+                    .collect()
+            })
+            .collect();
+        let enabled_handles: Vec<FocusHandle> = self
+            .sections
+            .iter()
+            .zip(item_focus_handles.iter())
+            .flat_map(|(sec, handles)| {
+                sec.items
+                    .iter()
+                    .zip(handles.iter())
+                    .filter(|(item, _)| !item.disabled)
+                    .map(|(_, h)| h.clone())
+            })
+            .collect();
+        let mut flat_enabled_pos: Vec<Vec<Option<usize>>> = Vec::with_capacity(self.sections.len());
+        let mut cursor = 0usize;
+        for sec in &self.sections {
+            let mut row = Vec::with_capacity(sec.items.len());
+            for item in &sec.items {
+                if item.disabled {
+                    row.push(None);
+                } else {
+                    row.push(Some(cursor));
+                    cursor += 1;
+                }
+            }
+            flat_enabled_pos.push(row);
+        }
 
         v_flex()
             .w(rail_width)
@@ -231,124 +281,159 @@ impl RenderOnce for NavRail {
                                                     .mx_1p5()
                                                     .mb_1()
                                                     // 1px physical hairline divider.
-                                                    .h(px(1.0))
+                                                    .h_px()
                                                     .bg(border.alpha(0.8)),
                                             )
                                         })
-                                        .children(section.items.into_iter().map(|item| {
-                                            let on_click = item.on_click.clone();
-                                            let active = item.active;
-                                            let disabled = item.disabled;
-                                            let tooltip_label = item.label.clone();
-                                            let aria_label = item.label.clone();
-                                            let focus_handle = window
-                                                .use_keyed_state(
-                                                    (item.id.clone(), "focus"),
-                                                    cx,
-                                                    |_, cx| cx.focus_handle().tab_stop(!disabled),
-                                                )
-                                                .read(cx)
-                                                .clone()
-                                                .tab_stop(!disabled);
-                                            let is_focused = focus_handle.is_focused(window)
-                                                && window.is_window_active();
-                                            let item_fg = if disabled {
-                                                sidebar_fg.alpha(0.45)
-                                            } else if active {
-                                                sidebar_accent_fg
-                                            } else {
-                                                sidebar_fg
-                                            };
-
-                                            h_flex()
-                                                .id(item.id)
-                                                .track_focus(&focus_handle)
-                                                .role(Role::TreeItem)
-                                                .aria_label(aria_label)
-                                                .aria_selected(active)
-                                                .w_full()
-                                                .h_7()
-                                                .items_center()
-                                                .when(collapsed, |el| el.justify_center().px_0())
-                                                .when(!collapsed, |el| {
-                                                    el.justify_between().gap_2().px_2p5()
-                                                })
-                                                .rounded(radius_md)
-                                                .bg(if active {
-                                                    sidebar_accent
+                                        .children(section.items.into_iter().enumerate().map(
+                                            |(item_idx, item)| {
+                                                let on_click = item.on_click.clone();
+                                                let active = item.active;
+                                                let disabled = item.disabled;
+                                                let tooltip_label = item.label.clone();
+                                                let aria_label = item.label.clone();
+                                                let focus_handle =
+                                                    item_focus_handles[sec_idx][item_idx].clone();
+                                                let enabled_idx =
+                                                    flat_enabled_pos[sec_idx][item_idx];
+                                                let nav_handles = enabled_handles.clone();
+                                                let is_focused = focus_handle.is_focused(window)
+                                                    && window.is_window_active();
+                                                let item_fg = if disabled {
+                                                    sidebar_fg.alpha(0.45)
+                                                } else if active {
+                                                    sidebar_accent_fg
                                                 } else {
-                                                    gpui_kit::transparent_black()
-                                                })
-                                                .when(is_focused, |el| {
-                                                    el.focus_ring_style(window, cx)
-                                                })
-                                                .when(collapsed, |el| {
-                                                    el.tooltip(move |window, cx| {
-                                                        Tooltip::new(tooltip_label.clone())
-                                                            .build(window, cx)
+                                                    sidebar_fg
+                                                };
+
+                                                h_flex()
+                                                    .id(item.id)
+                                                    .track_focus(&focus_handle)
+                                                    .role(Role::TreeItem)
+                                                    .aria_label(aria_label)
+                                                    .aria_selected(active)
+                                                    .w_full()
+                                                    .h_7()
+                                                    .items_center()
+                                                    .when(collapsed, |el| {
+                                                        el.justify_center().px_0()
                                                     })
-                                                })
-                                                .when(!disabled, |this| {
-                                                    let on_click_key = on_click.clone();
-                                                    this.when(!active, |el| {
-                                                        el.hover(move |s| {
-                                                            s.bg(secondary_hover).text_color(fg)
+                                                    .when(!collapsed, |el| {
+                                                        el.justify_between().gap_2().px_2p5()
+                                                    })
+                                                    .rounded(radius_md)
+                                                    .bg(if active {
+                                                        sidebar_accent
+                                                    } else {
+                                                        gpui_kit::transparent_black()
+                                                    })
+                                                    .when(is_focused, |el| {
+                                                        el.focus_ring_style(window, cx)
+                                                    })
+                                                    .when(collapsed, |el| {
+                                                        el.tooltip(move |window, cx| {
+                                                            Tooltip::new(tooltip_label.clone())
+                                                                .build(window, cx)
                                                         })
                                                     })
-                                                    .on_click(move |_, window, cx| {
-                                                        on_click(window, cx);
+                                                    .when(!disabled, |this| {
+                                                        let on_click_key = on_click.clone();
+                                                        this.when(!active, |el| {
+                                                            el.hover(move |s| {
+                                                                s.bg(secondary_hover).text_color(fg)
+                                                            })
+                                                        })
+                                                        .on_click(move |_, window, cx| {
+                                                            on_click(window, cx);
+                                                        })
+                                                        .on_key_down(move |event, window, cx| {
+                                                            if event.keystroke.modifiers.modified()
+                                                            {
+                                                                return;
+                                                            }
+                                                            let count = nav_handles.len();
+                                                            match event.keystroke.key.as_str() {
+                                                                "enter" | "space" => {
+                                                                    cx.stop_propagation();
+                                                                    on_click_key(window, cx);
+                                                                }
+                                                                "up" if count > 1 => {
+                                                                    if let Some(ix) = enabled_idx {
+                                                                        cx.stop_propagation();
+                                                                        let prev = if ix == 0 {
+                                                                            count - 1
+                                                                        } else {
+                                                                            ix - 1
+                                                                        };
+                                                                        nav_handles[prev]
+                                                                            .focus(window, cx);
+                                                                    }
+                                                                }
+                                                                "down" if count > 1 => {
+                                                                    if let Some(ix) = enabled_idx {
+                                                                        cx.stop_propagation();
+                                                                        let next = (ix + 1) % count;
+                                                                        nav_handles[next]
+                                                                            .focus(window, cx);
+                                                                    }
+                                                                }
+                                                                "home" if count > 1 => {
+                                                                    cx.stop_propagation();
+                                                                    nav_handles[0]
+                                                                        .focus(window, cx);
+                                                                }
+                                                                "end" if count > 1 => {
+                                                                    cx.stop_propagation();
+                                                                    nav_handles[count - 1]
+                                                                        .focus(window, cx);
+                                                                }
+                                                                _ => {}
+                                                            }
+                                                        })
                                                     })
-                                                    .on_key_down(move |event, window, cx| {
-                                                        if !event.keystroke.modifiers.modified()
-                                                            && matches!(
-                                                                event.keystroke.key.as_str(),
-                                                                "enter" | "space"
+                                                    .child(
+                                                        h_flex()
+                                                            .items_center()
+                                                            .when(!collapsed, |el| {
+                                                                el.gap_2().min_w_0()
+                                                            })
+                                                            .child(
+                                                                Icon::new(item.icon)
+                                                                    .with_size(Size::Small)
+                                                                    .text_color(item_fg),
                                                             )
-                                                        {
-                                                            cx.stop_propagation();
-                                                            on_click_key(window, cx);
-                                                        }
-                                                    })
-                                                })
-                                                .child(
-                                                    h_flex()
-                                                        .items_center()
-                                                        .when(!collapsed, |el| el.gap_2().min_w_0())
-                                                        .child(
-                                                            Icon::new(item.icon)
-                                                                .with_size(Size::Small)
-                                                                .text_color(item_fg),
-                                                        )
-                                                        .when(!collapsed, |el| {
+                                                            .when(!collapsed, |el| {
+                                                                el.child(
+                                                                    div()
+                                                                        .truncate()
+                                                                        .text_sm()
+                                                                        .font_weight(if active {
+                                                                            FontWeight::MEDIUM
+                                                                        } else {
+                                                                            FontWeight::NORMAL
+                                                                        })
+                                                                        .text_color(item_fg)
+                                                                        .child(item.label),
+                                                                )
+                                                            }),
+                                                    )
+                                                    .when(!collapsed, |this| {
+                                                        this.when_some(item.badge, |el, badge| {
                                                             el.child(
                                                                 div()
-                                                                    .truncate()
-                                                                    .text_sm()
-                                                                    .font_weight(if active {
-                                                                        FontWeight::MEDIUM
-                                                                    } else {
-                                                                        FontWeight::NORMAL
-                                                                    })
-                                                                    .text_color(item_fg)
-                                                                    .child(item.label),
+                                                                    .px_1p5()
+                                                                    .py(rems(0.0625))
+                                                                    .rounded(radius_full)
+                                                                    .bg(muted)
+                                                                    .text_xs()
+                                                                    .text_color(muted_fg)
+                                                                    .child(badge),
                                                             )
-                                                        }),
-                                                )
-                                                .when(!collapsed, |this| {
-                                                    this.when_some(item.badge, |el, badge| {
-                                                        el.child(
-                                                            div()
-                                                                .px_1p5()
-                                                                .py(rems(0.0625))
-                                                                .rounded(radius_full)
-                                                                .bg(muted)
-                                                                .text_xs()
-                                                                .text_color(muted_fg)
-                                                                .child(badge),
-                                                        )
+                                                        })
                                                     })
-                                                })
-                                        }))
+                                            },
+                                        ))
                                 },
                             )),
                     ),
@@ -846,5 +931,12 @@ mod tests {
         for (tool_icon, expected) in pairs {
             assert_eq!(tool_icon_to_icon_name(tool_icon), expected);
         }
+    }
+
+    #[test]
+    fn nav_rail_width_constants_match_desktop_defaults() {
+        const { assert!(NAV_RAIL_COLLAPSED_WIDTH_REMS > 0.0) };
+        const { assert!(NAV_RAIL_WIDTH_REMS > NAV_RAIL_COLLAPSED_WIDTH_REMS) };
+        assert_eq!(NAV_RAIL_WIDTH_REMS.to_bits(), 13.75_f32.to_bits());
     }
 }

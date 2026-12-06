@@ -10,7 +10,7 @@ use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, IntoElement, ParentElement as _, Render, Styled as _, Window,
-    div, px, relative,
+    div, relative,
 };
 use nexa_platform::config::AppSettings;
 use nexa_platform::events::Language;
@@ -18,6 +18,7 @@ use nexa_platform::support_bundle::build_support_bundle;
 use serde_json::Value;
 
 use crate::i18n::{TextKey, tr};
+use crate::shared::theme::dialog_width;
 
 fn format_utc_compact(secs: u64) -> String {
     let days = (secs / 86_400) as i64;
@@ -191,14 +192,14 @@ pub fn open_support_dialog(
         on_saved: Rc::new(on_saved),
     });
 
-    window.open_dialog(cx, move |dialog, _window, cx| {
+    window.open_dialog(cx, move |dialog, window, cx| {
         let busy = state.read(cx).busy;
         let state_for_save = state.clone();
 
         dialog
             .title(tr(lang, TextKey::DlgSupportTitle))
             // Documented API exception: Dialog::width requires Pixels.
-            .width(px(500.0))
+            .width(dialog_width(500.0, window))
             .centered()
             .keyboard(true)
             .child(state.clone())

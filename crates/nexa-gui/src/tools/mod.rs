@@ -122,15 +122,6 @@ pub trait GuiToolInstance {
     fn activate_target(&mut self, target: &NavTarget, window: &mut Window, cx: &mut App);
     fn render_content(&mut self, window: &mut Window, cx: &mut App) -> AnyElement;
 
-    fn render_sidebar_header(
-        &mut self,
-        _collapsed: bool,
-        _window: &mut Window,
-        _cx: &mut App,
-    ) -> Option<AnyElement> {
-        None
-    }
-
     fn render_banners(&mut self, _window: &mut Window, _cx: &mut App) -> Vec<AnyElement> {
         Vec::new()
     }

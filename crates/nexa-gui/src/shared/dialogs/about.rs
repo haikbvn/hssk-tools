@@ -6,8 +6,8 @@ use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, Size, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    App, ObjectFit, ParentElement as _, Styled as _, StyledImage as _, Window, div, img, px,
-    relative, rems,
+    App, ObjectFit, ParentElement as _, Styled as _, StyledImage as _, Window, div, img, relative,
+    rems,
 };
 use nexa_platform::config::APP_BUNDLE_ID;
 use nexa_platform::events::Language;
@@ -15,17 +15,18 @@ use nexa_platform::updater::RELEASES_PAGE_URL;
 
 use crate::i18n::{TextKey, tr};
 use crate::shared::assets::ASSET_APP_ICON;
+use crate::shared::theme::dialog_width;
 
 pub fn open_about_dialog(lang: Language, window: &mut Window, cx: &mut App) {
     let version = nexa_platform::crate_version();
-    window.open_dialog(cx, move |dialog, _window, cx| {
+    window.open_dialog(cx, move |dialog, window, cx| {
         let theme = cx.theme();
         let radius = theme.radius_tokens();
 
         dialog
             .title(tr(lang, TextKey::AboutTitle))
             // Documented API exception: Dialog::width requires Pixels.
-            .width(px(420.0))
+            .width(dialog_width(420.0, window))
             .centered()
             .keyboard(true)
             .child(

@@ -57,7 +57,7 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::ContinueOfflineCta => "Continue offline (Validate / Template)",
         TextKey::CancelSwitchCta => "Cancel & return to session",
         TextKey::AuthErrTitle => "Sign-in did not complete",
-        TextKey::HsskSignInCta => "Sign in to HSSK",
+        TextKey::HsskSignInCta => "Sign in to HSSK…",
         TextKey::HsskLoginDialogTitle => "Sign in to HSSK Portal",
         TextKey::HsskSwitchAccountDialogTitle => "Switch HSSK account",
 
@@ -93,7 +93,7 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::SessionExpired => "Session Expired",
         TextKey::ProfileUnavailableBadge => "Facility profile unavailable",
         TextKey::RetryProfileCta => "Retry profile",
-        TextKey::SwitchAccountCta => "Switch account",
+        TextKey::SwitchAccountCta => "Switch account…",
         TextKey::SignOutCta => "Sign out",
         TextKey::SignInHeaderCta => "Sign in",
         TextKey::DryRunSafetyPill => "Safe Dry-Run",
@@ -118,7 +118,7 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::MenuSponsor => "Support the Developer…",
         TextKey::MenuAbout => "About Nexa",
         TextKey::MenuQuit => "Quit Nexa",
-        TextKey::FooterSponsor => "Support the developer",
+        TextKey::FooterSponsor => "Support the developer…",
 
         // Data & Run control cards
         TextKey::GroupData => "1 · Excel Data",
@@ -232,8 +232,8 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::CtxCopyCell => "Copy cell",
         TextKey::CtxCopyRow => "Copy row",
         TextKey::CtxCopyAll => "Copy all visible",
-        TextKey::ValStatusInvalid => "INVALID",
-        TextKey::ValStatusWarning => "WARNING",
+        TextKey::ValStatusInvalid => "Invalid",
+        TextKey::ValStatusWarning => "Warning",
         TextKey::MsgNoIssues => "No issues found.",
         TextKey::LblAbortedToken => "Aborted — token expired.",
         TextKey::LblAbortedServer => "Aborted — server error.",
@@ -348,7 +348,7 @@ pub fn tr_en(key: TextKey) -> &'static str {
         }
         TextKey::DlgAutoPurgeEnableTitle => "Enable automatic cleanup?",
         TextKey::LblLanguage => "Language:",
-        TextKey::TipLanguage => "Changes the interface language immediately when you save changes.",
+        TextKey::TipLanguage => "Changes the interface language immediately.",
         TextKey::NoteRecordDefaults => {
             "These values are stamped on every uploaded record when the matching Excel column is blank or absent. Per-row Excel values always take precedence."
         }
@@ -499,7 +499,7 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::BannerOfflineBlocker => {
             "You are in offline mode — sign in to send data to the portal."
         }
-        TextKey::BtnSignInNow => "Sign in now",
+        TextKey::BtnSignInNow => "Sign in…",
         TextKey::BtnSwitchToLive => "Switch to Live mode…",
         TextKey::BtnLoadFailedRowsRetry => "Load failed rows to retry",
         TextKey::HistoryLoadFailedRows => "Load failed rows",
@@ -549,10 +549,10 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::ToolMgrBtnOpen => "Open",
         TextKey::ToolMgrBtnPin => "Pin",
         TextKey::ToolMgrBtnUnpin => "Unpin",
-        TextKey::ToolMgrBtnMoveUp => "Move Up in Sidebar",
-        TextKey::ToolMgrBtnMoveDown => "Move Down in Sidebar",
-        TextKey::ToolMgrBtnOpenGuide => "Open User Guide",
-        TextKey::ToolMgrBtnOpenConfigFolder => "Open Config Folder",
+        TextKey::ToolMgrBtnMoveUp => "Move up in sidebar",
+        TextKey::ToolMgrBtnMoveDown => "Move down in sidebar",
+        TextKey::ToolMgrBtnOpenGuide => "Open user guide",
+        TextKey::ToolMgrBtnOpenConfigFolder => "Open config folder",
         TextKey::ToolMgrOverflowTip => "More actions",
         TextKey::ToolMgrSecCapabilities => "Capabilities & Workflows",
         TextKey::ToolMgrLblCategory => "Category",
@@ -569,16 +569,16 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::ToolMgrLblProvider => "Provider",
         TextKey::ToolMgrLblAuthStatus => "Status",
         TextKey::ToolMgrLblAccount => "Account / Org",
-        TextKey::ToolMgrBtnSignIn => "Sign In…",
-        TextKey::ToolMgrBtnSwitchAccount => "Switch Account…",
-        TextKey::ToolMgrBtnSignOut => "Sign Out",
+        TextKey::ToolMgrBtnSignIn => "Sign in…",
+        TextKey::ToolMgrBtnSwitchAccount => "Switch account…",
+        TextKey::ToolMgrBtnSignOut => "Sign out",
         TextKey::ToolMgrSecMaintenance => "Maintenance & Reset",
         TextKey::ToolMgrLblCachedCatalogs => "Cached catalogs",
         TextKey::ToolMgrLblKvEntries => "Local KV entries",
         TextKey::ToolMgrLblConfigDir => "Config directory",
         TextKey::ToolMgrLblOutputDir => "Output directory",
-        TextKey::ToolMgrBtnClearCache => "Clear Cache",
-        TextKey::ToolMgrBtnResetPrefs => "Reset Preferences…",
+        TextKey::ToolMgrBtnClearCache => "Clear cache",
+        TextKey::ToolMgrBtnResetPrefs => "Reset preferences…",
         TextKey::ToolMgrResetDlgBody => {
             "This clears cached catalogs, tool-specific preferences, and restores default sidebar pinning and ordering."
         }
@@ -590,6 +590,39 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::HistNoticeToolDisabled => {
             "The tool that owns this run is currently disabled. Enable it to load failed rows."
         }
-        TextKey::HistBtnEnableAndLoad => "Enable & Load",
+        TextKey::HistBtnEnableAndLoad => "Enable & load",
+        TextKey::HistoryNoMatchTitle => "No matching runs",
+        TextKey::HistoryNoMatchDesc => {
+            "Try clearing your search query or changing the active filters."
+        }
+        TextKey::HistoryBtnClearSearch => "Clear search",
+        TextKey::HistorySuffixFailed => "failed",
+        TextKey::HistorySuffixSkipped => "skipped",
+        TextKey::HistoryMoreActionsTip => "More actions",
+        TextKey::SettingsThemeDesc => "Follow OS appearance or lock to Light / Dark.",
+        TextKey::SettingsReportsTitle => "Local reports folder",
+        TextKey::SettingsReportsDesc => {
+            "Manage saved results.xlsx and failed_rows.xlsx run reports."
+        }
+        TextKey::SettingsGuideDesc => {
+            "Step-by-step Nexa workflow, dry-run safety, offline validation, and per-tool guides."
+        }
+        TextKey::SettingsBtnOpenGuide => "Open guide",
+        TextKey::SettingsSupportDesc => {
+            "Bundle redacted logs (never tokens or database) and YAML configs for diagnostics."
+        }
+        TextKey::SettingsLegalDesc => {
+            "Terms of Use, Privacy Policy, and OS Keychain credential handling."
+        }
+        TextKey::SettingsBtnViewDocuments => "View documents…",
+        TextKey::SettingsBtnVersionInfo => "Version info…",
+        TextKey::SettingsDefaultsRestored => "Restored default general settings.",
+        TextKey::HsskOpenPortal => "Open hososuckhoe.com.vn",
+        TextKey::CfgMappingReloaded => "Reloaded mapping configuration from disk.",
+        TextKey::ResultsExportCsvTitle => "Export results to CSV",
+        TextKey::ResultsEmptyFilteredTitle => "No matching rows",
+        TextKey::ResultsEmptyFilteredDesc => {
+            "Try clearing the filter text or changing the status filter."
+        }
     }
 }

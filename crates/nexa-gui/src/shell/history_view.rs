@@ -6,11 +6,14 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Size, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, Sizable as _, Size, ThemeStyled as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AppContext as _, Context, ElementId, Entity, EventEmitter, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, Styled as _, Subscription, Window, div, rems,
+    AppContext as _, Context, ElementId, Entity, EventEmitter, FocusHandle, FontWeight,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render,
+    Role, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, rems,
 };
 use nexa_app::{RunHistoryEntry, ToolRegistry};
 use nexa_platform::events::Language;
@@ -70,9 +73,10 @@ pub struct HistoryView {
     lang: Language,
     registry: ToolRegistry,
     controller: Entity<HistoryController>,
-    search_input: Option<Entity<InputState>>,
-    search_placeholder_lang: Language,
+    search_input: Entity<InputState>,
     search_query: String,
+    selected_run_id: Option<String>,
+    list_focus_handle: FocusHandle,
     open_error: Option<String>,
     _subs: Vec<Subscription>,
 }
@@ -84,6 +88,7 @@ impl HistoryView {
         lang: Language,
         registry: ToolRegistry,
         controller: Entity<HistoryController>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let obs = cx.observe(&controller, |_, _, cx| cx.notify());
@@ -98,23 +103,45 @@ impl HistoryView {
             }
         });
 
+        let placeholder = tr(lang, TextKey::HistorySearchPlaceholder);
+        let search_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(placeholder)
+                .clean_on_escape()
+        });
+        let sub_search = cx.subscribe_in(
+            &search_input,
+            window,
+            |this, entity, ev: &InputEvent, _window, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.search_query = entity.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        );
+
         controller.update(cx, |ctrl, cx| ctrl.refresh(cx));
 
         Self {
             lang,
             registry,
             controller,
-            search_input: None,
-            search_placeholder_lang: lang,
+            search_input,
             search_query: String::new(),
+            selected_run_id: None,
+            list_focus_handle: cx.focus_handle().tab_stop(true),
             open_error: None,
-            _subs: vec![obs, sub],
+            _subs: vec![obs, sub, sub_search],
         }
     }
 
-    pub fn set_language(&mut self, lang: Language, cx: &mut Context<Self>) {
+    pub fn set_language(&mut self, lang: Language, window: &mut Window, cx: &mut Context<Self>) {
         if self.lang != lang {
             self.lang = lang;
+            let placeholder = tr(lang, TextKey::HistorySearchPlaceholder);
+            self.search_input.update(cx, |state, cx| {
+                state.set_placeholder(placeholder, window, cx);
+            });
             cx.notify();
         }
     }
@@ -124,42 +151,83 @@ impl HistoryView {
         self.controller.update(cx, |ctrl, cx| ctrl.refresh(cx));
     }
 
-    fn ensure_search_input(
+    fn handle_list_key_down(
         &mut self,
-        window: &mut Window,
+        event: &KeyDownEvent,
+        _window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Entity<InputState> {
-        if let Some(ref input) = self.search_input {
-            if self.search_placeholder_lang != self.lang {
-                let placeholder = tr(self.lang, TextKey::HistorySearchPlaceholder);
-                input.update(cx, |state, cx| {
-                    state.set_placeholder(placeholder, window, cx);
-                });
-                self.search_placeholder_lang = self.lang;
-            }
-            return input.clone();
+    ) {
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        let entries = self.controller.read(cx).entries().to_vec();
+        let visible = filter_history_entries(&entries, &self.search_query);
+        if visible.is_empty() {
+            return;
         }
 
-        let placeholder = tr(self.lang, TextKey::HistorySearchPlaceholder);
-        let input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(placeholder)
-                .clean_on_escape()
-        });
-        let sub = cx.subscribe_in(
-            &input,
-            window,
-            |this, entity, ev: &InputEvent, _window, cx| {
-                if matches!(ev, InputEvent::Change) {
-                    this.search_query = entity.read(cx).value().to_string();
-                    cx.notify();
+        let current_ix = self
+            .selected_run_id
+            .as_deref()
+            .and_then(|id| visible.iter().position(|e| e.record.id == id));
+
+        match event.keystroke.key.as_str() {
+            "up" => {
+                let next_ix = match current_ix {
+                    Some(ix) => ix.saturating_sub(1),
+                    None => visible.len().saturating_sub(1),
+                };
+                self.selected_run_id = Some(visible[next_ix].record.id.clone());
+                cx.stop_propagation();
+                cx.notify();
+            }
+            "down" => {
+                let next_ix = match current_ix {
+                    Some(ix) => (ix + 1).min(visible.len().saturating_sub(1)),
+                    None => 0,
+                };
+                self.selected_run_id = Some(visible[next_ix].record.id.clone());
+                cx.stop_propagation();
+                cx.notify();
+            }
+            "home" => {
+                self.selected_run_id = Some(visible[0].record.id.clone());
+                cx.stop_propagation();
+                cx.notify();
+            }
+            "end" => {
+                self.selected_run_id = Some(visible[visible.len() - 1].record.id.clone());
+                cx.stop_propagation();
+                cx.notify();
+            }
+            "enter" => {
+                if let Some(ix) = current_ix {
+                    let entry = visible[ix];
+                    cx.stop_propagation();
+                    if entry.record.failed_count > 0
+                        && let Some(path) = entry.artifacts.failed_rows_xlsx.clone()
+                    {
+                        cx.emit(HistoryViewEvent::LoadFailedRows(HistoryArtifactRequest {
+                            tool_id: entry.record.tool_id.clone(),
+                            workflow_id: entry.record.workflow_id.clone(),
+                            kind: entry.record.kind.clone(),
+                            path,
+                        }));
+                    } else if let Some(path) = entry.artifacts.results_xlsx.as_ref() {
+                        if let Err(err) = HistoryController::open_artifact(path) {
+                            self.open_error = Some(err);
+                            cx.notify();
+                        }
+                    } else if let Err(err) =
+                        HistoryController::open_artifact(&entry.artifacts.run_dir)
+                    {
+                        self.open_error = Some(err);
+                        cx.notify();
+                    }
                 }
-            },
-        );
-        self._subs.push(sub);
-        self.search_placeholder_lang = self.lang;
-        self.search_input = Some(input.clone());
-        input
+            }
+            _ => {}
+        }
     }
 
     fn tool_display(&self, tool_id: &str) -> String {
@@ -207,7 +275,6 @@ impl HistoryView {
 
 impl Render for HistoryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let search_input = self.ensure_search_input(window, cx);
         let theme = cx.theme();
         let lang = self.lang;
 
@@ -335,23 +402,21 @@ impl Render for HistoryView {
             });
 
         let hover_bg = theme.secondary_hover;
+        let selected_bg = theme.sidebar_accent;
         let row_border = theme.border;
         let mono_font = theme.mono_font_family.clone();
         let recessed = recessed_bg(theme);
+        let is_list_focused = self.list_focus_handle.is_focused(window)
+            && window.is_window_active()
+            && !visible_entries.is_empty();
 
         let body = if visible_entries.is_empty() {
             let has_search = !self.search_query.trim().is_empty();
             let (empty_title, empty_desc) = if has_search && !entries.is_empty() {
-                match lang {
-                    Language::Vi => (
-                        "Không có lượt chạy phù hợp",
-                        "Thử xoá từ khoá tìm kiếm hoặc đổi bộ lọc chế độ.",
-                    ),
-                    Language::En => (
-                        "No matching runs",
-                        "Try clearing your search query or changing the active filters.",
-                    ),
-                }
+                (
+                    tr(lang, TextKey::HistoryNoMatchTitle),
+                    tr(lang, TextKey::HistoryNoMatchDesc),
+                )
             } else {
                 (
                     tr(lang, TextKey::HistoryEmptyTitle),
@@ -359,20 +424,16 @@ impl Render for HistoryView {
                 )
             };
 
-            let search_for_clear = search_input.clone();
             let empty_action = if has_search && !entries.is_empty() {
-                let clear_label = match lang {
-                    Language::Vi => "Xoá tìm kiếm",
-                    Language::En => "Clear search",
-                };
                 Button::new("hist-empty-clear-search")
                     .secondary()
                     .compact()
                     .small()
-                    .label(clear_label)
+                    .label(tr(lang, TextKey::HistoryBtnClearSearch))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.search_query.clear();
-                        search_for_clear.update(cx, |st, cx| st.set_value("", window, cx));
+                        this.search_input
+                            .update(cx, |st, cx| st.set_value("", window, cx));
                         cx.notify();
                     }))
                     .into_any_element()
@@ -403,246 +464,388 @@ impl Render for HistoryView {
                 )
                 .into_any_element()
         } else {
-            let fail_suffix = match lang {
-                Language::Vi => "lỗi",
-                Language::En => "failed",
-            };
-            let skip_suffix = match lang {
-                Language::Vi => "bỏ qua",
-                Language::En => "skipped",
-            };
+            let fail_suffix = tr(lang, TextKey::HistorySuffixFailed);
+            let skip_suffix = tr(lang, TextKey::HistorySuffixSkipped);
+            let selected_id = self.selected_run_id.as_deref();
 
-            div()
-                .id("history-rows-scroll")
+            let column_header = h_flex()
+                .w_full()
+                .h_7()
+                .flex_shrink_0()
+                .px_4()
+                .gap_3()
+                .items_center()
+                .border_b_1()
+                .border_color(row_border)
+                .bg(recessed)
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.muted_foreground)
+                .child(
+                    div()
+                        .w(rems(11.0))
+                        .flex_shrink_0()
+                        .child(tr(lang, TextKey::HistoryColTime)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(rems(12.0))
+                        .child(tr(lang, TextKey::HistoryColTool)),
+                )
+                .child(
+                    h_flex()
+                        .w(rems(11.5))
+                        .flex_shrink_0()
+                        .justify_end()
+                        .child(tr(lang, TextKey::HistoryColCounts)),
+                )
+                .child(
+                    h_flex()
+                        .w(rems(11.5))
+                        .flex_shrink_0()
+                        .justify_end()
+                        .child(tr(lang, TextKey::HistoryColActions)),
+                );
+
+            v_flex()
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scrollbar()
-                .child(v_flex().children(visible_entries.into_iter().map(|entry| {
-                    let rec = entry.record;
-                    let art = entry.artifacts;
-                    let row_id = rec.id.clone();
-                    let tool_id = rec.tool_id.clone();
-                    let workflow_id = rec.workflow_id.clone();
-                    let kind = rec.kind.clone();
-                    let tool_label = self.tool_display(&tool_id);
-                    let workflow_label = self.workflow_display(&tool_id, &workflow_id);
-                    let title_label = match workflow_label {
-                        Some(wf) => format!("{tool_label} · {wf}"),
-                        None => tool_label,
-                    };
-                    let mode_label = self.mode_label(&kind);
-                    let folder_name = run_dir_basename(&rec.run_dir).to_string();
+                .child(column_header)
+                .child(
+                    div()
+                        .id("history-rows-scroll")
+                        .track_focus(&self.list_focus_handle)
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scrollbar()
+                        .on_key_down(cx.listener(Self::handle_list_key_down))
+                        .child(v_flex().children(visible_entries.into_iter().map(|entry| {
+                            let rec = entry.record;
+                            let art = entry.artifacts;
+                            let row_id = rec.id.clone();
+                            let row_id_select = row_id.clone();
+                            let is_selected = selected_id == Some(row_id.as_str());
+                            let tool_id = rec.tool_id.clone();
+                            let workflow_id = rec.workflow_id.clone();
+                            let kind = rec.kind.clone();
+                            let tool_label = self.tool_display(&tool_id);
+                            let workflow_label = self.workflow_display(&tool_id, &workflow_id);
+                            let title_label = match workflow_label {
+                                Some(wf) => format!("{tool_label} · {wf}"),
+                                None => tool_label,
+                            };
+                            let mode_label = self.mode_label(&kind);
+                            let folder_name = run_dir_basename(&rec.run_dir).to_string();
 
-                    let dry_badge = if rec.dry_run {
-                        StatusBadge::new(tr(lang, TextKey::HistoryFilterDryRun), SemanticTone::Info)
-                            .dot()
-                    } else {
-                        StatusBadge::new(tr(lang, TextKey::HistoryFilterLive), SemanticTone::Danger)
-                            .dot()
-                    };
+                            let dry_badge = if rec.dry_run {
+                                StatusBadge::new(
+                                    tr(lang, TextKey::HistoryFilterDryRun),
+                                    SemanticTone::Info,
+                                )
+                                .dot()
+                            } else {
+                                StatusBadge::new(
+                                    tr(lang, TextKey::HistoryFilterLive),
+                                    SemanticTone::Danger,
+                                )
+                                .dot()
+                            };
 
-                    let results_path = art.results_xlsx;
-                    let failed_path = if rec.failed_count > 0 {
-                        art.failed_rows_xlsx
-                    } else {
-                        None
-                    };
-                    let folder_path = art.run_dir;
+                            let results_path = art.results_xlsx;
+                            let failed_path = if rec.failed_count > 0 {
+                                art.failed_rows_xlsx
+                            } else {
+                                None
+                            };
+                            let folder_path = art.run_dir;
 
-                    h_flex()
-                        .id(ElementId::Name(format!("hist-row-{row_id}").into()))
-                        .w_full()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_3()
-                        .px_4()
-                        .py_2p5()
-                        .border_b_1()
-                        .border_color(row_border)
-                        .hover(move |s| s.bg(hover_bg))
-                        // Lane 1: fixed timestamp + run folder lane
-                        .child(
-                            v_flex()
-                                .w(rems(11.0))
-                                .flex_shrink_0()
-                                .gap_0p5()
-                                .child(
+                            let primary_btn = if let Some(ref fpath) = failed_path {
+                                let req = HistoryArtifactRequest {
+                                    tool_id: tool_id.clone(),
+                                    workflow_id: workflow_id.clone(),
+                                    kind: kind.clone(),
+                                    path: fpath.clone(),
+                                };
+                                Button::new(ElementId::Name(
+                                    format!("hist-load-fail-{row_id}").into(),
+                                ))
+                                .secondary()
+                                .compact()
+                                .small()
+                                .icon(IconName::RotateCcw)
+                                .label(tr(lang, TextKey::HistoryLoadFailedRows))
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.emit(HistoryViewEvent::LoadFailedRows(req.clone()));
+                                }))
+                                .into_any_element()
+                            } else if let Some(ref rpath) = results_path {
+                                let path_open = rpath.clone();
+                                Button::new(ElementId::Name(
+                                    format!("hist-open-res-{row_id}").into(),
+                                ))
+                                .secondary()
+                                .compact()
+                                .small()
+                                .icon(IconName::FileSpreadsheet)
+                                .label(tr(lang, TextKey::HistoryOpenResults))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Err(err) = HistoryController::open_artifact(&path_open) {
+                                        this.open_error = Some(err);
+                                        cx.notify();
+                                    }
+                                }))
+                                .into_any_element()
+                            } else {
+                                let path_open = folder_path.clone();
+                                Button::new(ElementId::Name(
+                                    format!("hist-open-dir-{row_id}").into(),
+                                ))
+                                .ghost()
+                                .compact()
+                                .small()
+                                .icon(IconName::FolderOpen)
+                                .label(tr(lang, TextKey::HistoryOpenFolder))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Err(err) = HistoryController::open_artifact(&path_open) {
+                                        this.open_error = Some(err);
+                                        cx.notify();
+                                    }
+                                }))
+                                .into_any_element()
+                            };
+
+                            let has_overflow = failed_path.is_some() || results_path.is_some();
+                            let overflow_btn =
+                                has_overflow.then(|| {
+                                    let view_weak = cx.entity().downgrade();
+                                    let failed_opt = failed_path.clone();
+                                    let results_opt =
+                                        results_path.clone().filter(|_| failed_path.is_some());
+                                    let folder_opt = folder_path.clone();
+                                    let more_tip = tr(lang, TextKey::HistoryMoreActionsTip);
                                     div()
-                                        .font_family(mono_font.clone())
-                                        .text_xs()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(theme.foreground)
-                                        .truncate()
-                                        .child(rec.started_at),
-                                )
-                                .child(
-                                    div()
-                                        .font_family(mono_font.clone())
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .truncate()
-                                        .child(folder_name),
-                                ),
-                        )
-                        // Lane 2: flexible tool + workflow + mode + Live/Dry-run badge
-                        .child(
-                            h_flex()
-                                .flex_1()
-                                .min_w(rems(14.0))
-                                .flex_wrap()
-                                .items_center()
-                                .gap_1p5()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(theme.foreground)
-                                        .child(title_label),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(format!("· {mode_label}")),
-                                )
-                                .child(dry_badge)
-                                .when(rec.aborted, |this| {
-                                    this.child(
-                                        StatusBadge::new(
-                                            tr(lang, TextKey::HistoryBadgeAborted),
-                                            SemanticTone::Warning,
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .on_mouse_up(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .child(
+                                            Button::new(ElementId::Name(
+                                                format!("hist-more-{row_id}").into(),
+                                            ))
+                                            .ghost()
+                                            .compact()
+                                            .small()
+                                            .icon(IconName::Ellipsis)
+                                            .tooltip(more_tip)
+                                            .accessibility_label(more_tip)
+                                            .dropdown_menu(move |mut menu, _, _| {
+                                                if let Some(ref fpath) = failed_opt {
+                                                    let vw = view_weak.clone();
+                                                    let p = fpath.clone();
+                                                    menu = menu.item(
+                                                        PopupMenuItem::new(tr(
+                                                            lang,
+                                                            TextKey::HistoryOpenFailedRows,
+                                                        ))
+                                                        .icon(Icon::new(IconName::TriangleAlert))
+                                                        .on_click(move |_, _, cx| {
+                                                            if let Err(err) =
+                                                                HistoryController::open_artifact(&p)
+                                                            {
+                                                                let _ = vw.update(cx, |v, cx| {
+                                                                    v.open_error = Some(err);
+                                                                    cx.notify();
+                                                                });
+                                                            }
+                                                        }),
+                                                    );
+                                                }
+                                                if let Some(ref rpath) = results_opt {
+                                                    let vw = view_weak.clone();
+                                                    let p = rpath.clone();
+                                                    menu = menu.item(
+                                                        PopupMenuItem::new(tr(
+                                                            lang,
+                                                            TextKey::HistoryOpenResults,
+                                                        ))
+                                                        .icon(Icon::new(IconName::FileSpreadsheet))
+                                                        .on_click(move |_, _, cx| {
+                                                            if let Err(err) =
+                                                                HistoryController::open_artifact(&p)
+                                                            {
+                                                                let _ = vw.update(cx, |v, cx| {
+                                                                    v.open_error = Some(err);
+                                                                    cx.notify();
+                                                                });
+                                                            }
+                                                        }),
+                                                    );
+                                                }
+                                                let vw = view_weak.clone();
+                                                let p = folder_opt.clone();
+                                                menu.item(
+                                                    PopupMenuItem::new(tr(
+                                                        lang,
+                                                        TextKey::HistoryOpenFolder,
+                                                    ))
+                                                    .icon(Icon::new(IconName::FolderOpen))
+                                                    .on_click(move |_, _, cx| {
+                                                        if let Err(err) =
+                                                            HistoryController::open_artifact(&p)
+                                                        {
+                                                            let _ = vw.update(cx, |v, cx| {
+                                                                v.open_error = Some(err);
+                                                                cx.notify();
+                                                            });
+                                                        }
+                                                    }),
+                                                )
+                                            }),
                                         )
-                                        .icon(IconName::TriangleAlert),
-                                    )
-                                }),
-                        )
-                        // Lane 3: tabular mono summary
-                        .child(
+                                });
+
                             h_flex()
+                                .id(ElementId::Name(format!("hist-row-{row_id}").into()))
+                                .role(Role::ListItem)
+                                .aria_label(title_label.clone())
+                                .aria_selected(is_selected)
+                                .w_full()
                                 .items_center()
-                                .gap_2()
-                                .flex_shrink_0()
-                                .font_family(mono_font.clone())
-                                .text_xs()
+                                .gap_3()
+                                .px_4()
+                                .py_2p5()
+                                .border_b_1()
+                                .border_color(row_border)
+                                .bg(if is_selected {
+                                    selected_bg
+                                } else {
+                                    gpui_kit::transparent_black()
+                                })
+                                .when(is_selected && is_list_focused, |el| {
+                                    el.focus_ring_style(window, cx)
+                                })
+                                .when(!is_selected, |el| el.hover(move |s| s.bg(hover_bg)))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.selected_run_id = Some(row_id_select.clone());
+                                    this.list_focus_handle.focus(window, cx);
+                                    cx.notify();
+                                }))
+                                // Lane 1: fixed timestamp + run folder lane
                                 .child(
-                                    div()
-                                        .text_color(theme.foreground)
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .whitespace_nowrap()
-                                        .child(format!("{} OK", rec.ok_count)),
+                                    v_flex()
+                                        .w(rems(11.0))
+                                        .flex_shrink_0()
+                                        .gap_0p5()
+                                        .child(
+                                            div()
+                                                .font_family(mono_font.clone())
+                                                .text_xs()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(theme.foreground)
+                                                .truncate()
+                                                .child(rec.started_at),
+                                        )
+                                        .child(
+                                            div()
+                                                .font_family(mono_font.clone())
+                                                .text_xs()
+                                                .text_color(theme.muted_foreground)
+                                                .truncate()
+                                                .child(folder_name),
+                                        ),
                                 )
-                                .when(rec.skipped_count > 0, |this| {
-                                    this.child(
-                                        div()
-                                            .text_color(theme.muted_foreground)
-                                            .whitespace_nowrap()
-                                            .child(format!("{} {skip_suffix}", rec.skipped_count)),
-                                    )
-                                })
-                                .when(rec.failed_count > 0, |this| {
-                                    this.child(StatusBadge::new(
-                                        format!("{} {fail_suffix}", rec.failed_count),
-                                        SemanticTone::Danger,
-                                    ))
-                                }),
-                        )
-                        // Lane 4: trailing actions lane
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .justify_end()
-                                .gap_1p5()
-                                .flex_shrink_0()
-                                .when_some(failed_path, |this, path| {
-                                    let req = HistoryArtifactRequest {
-                                        tool_id: tool_id.clone(),
-                                        workflow_id: workflow_id.clone(),
-                                        kind: kind.clone(),
-                                        path: path.clone(),
-                                    };
-                                    this.child(
-                                        Button::new(ElementId::Name(
-                                            format!("hist-load-fail-{row_id}").into(),
-                                        ))
-                                        .secondary()
-                                        .compact()
-                                        .small()
-                                        .icon(IconName::RotateCcw)
-                                        .label(tr(lang, TextKey::HistoryLoadFailedRows))
-                                        .on_click(
-                                            cx.listener(move |_, _, _, cx| {
-                                                cx.emit(HistoryViewEvent::LoadFailedRows(
-                                                    req.clone(),
-                                                ));
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        Button::new(ElementId::Name(
-                                            format!("hist-open-fail-{row_id}").into(),
-                                        ))
-                                        .danger()
-                                        .outline()
-                                        .compact()
-                                        .small()
-                                        .icon(IconName::TriangleAlert)
-                                        .label(tr(lang, TextKey::HistoryOpenFailedRows))
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                if let Err(err) =
-                                                    HistoryController::open_artifact(&path)
-                                                {
-                                                    this.open_error = Some(err);
-                                                    cx.notify();
-                                                }
-                                            }),
-                                        ),
-                                    )
-                                })
-                                .when_some(results_path, |this, path| {
-                                    this.child(
-                                        Button::new(ElementId::Name(
-                                            format!("hist-open-res-{row_id}").into(),
-                                        ))
-                                        .secondary()
-                                        .compact()
-                                        .small()
-                                        .icon(IconName::FileSpreadsheet)
-                                        .label(tr(lang, TextKey::HistoryOpenResults))
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                if let Err(err) =
-                                                    HistoryController::open_artifact(&path)
-                                                {
-                                                    this.open_error = Some(err);
-                                                    cx.notify();
-                                                }
-                                            }),
-                                        ),
-                                    )
-                                })
+                                // Lane 2: flexible tool + workflow + mode + Live/Dry-run badge
                                 .child(
-                                    Button::new(ElementId::Name(
-                                        format!("hist-open-dir-{row_id}").into(),
-                                    ))
-                                    .ghost()
-                                    .compact()
-                                    .small()
-                                    .icon(IconName::FolderOpen)
-                                    .label(tr(lang, TextKey::HistoryOpenFolder))
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            if let Err(err) =
-                                                HistoryController::open_artifact(&folder_path)
-                                            {
-                                                this.open_error = Some(err);
-                                                cx.notify();
-                                            }
-                                        },
-                                    )),
-                                ),
-                        )
-                })))
+                                    h_flex()
+                                        .flex_1()
+                                        .min_w(rems(12.0))
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(theme.foreground)
+                                                .child(title_label),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.muted_foreground)
+                                                .child(format!("· {mode_label}")),
+                                        )
+                                        .child(dry_badge)
+                                        .when(rec.aborted, |this| {
+                                            this.child(
+                                                StatusBadge::new(
+                                                    tr(lang, TextKey::HistoryBadgeAborted),
+                                                    SemanticTone::Warning,
+                                                )
+                                                .icon(IconName::TriangleAlert),
+                                            )
+                                        }),
+                                )
+                                // Lane 3: right-aligned tabular mono summary
+                                .child(
+                                    h_flex()
+                                        .w(rems(11.5))
+                                        .items_center()
+                                        .justify_end()
+                                        .gap_2()
+                                        .flex_shrink_0()
+                                        .font_family(mono_font.clone())
+                                        .text_xs()
+                                        .child(
+                                            div()
+                                                .text_color(theme.foreground)
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .whitespace_nowrap()
+                                                .child(format!("{} OK", rec.ok_count)),
+                                        )
+                                        .when(rec.skipped_count > 0, |this| {
+                                            this.child(
+                                                div()
+                                                    .text_color(theme.muted_foreground)
+                                                    .whitespace_nowrap()
+                                                    .child(format!(
+                                                        "{} {skip_suffix}",
+                                                        rec.skipped_count
+                                                    )),
+                                            )
+                                        })
+                                        .when(rec.failed_count > 0, |this| {
+                                            this.child(StatusBadge::new(
+                                                format!("{} {fail_suffix}", rec.failed_count),
+                                                SemanticTone::Danger,
+                                            ))
+                                        }),
+                                )
+                                // Lane 4: crisp trailing actions lane (primary + overflow)
+                                .child(
+                                    h_flex()
+                                        .w(rems(11.5))
+                                        .items_center()
+                                        .justify_end()
+                                        .gap_1p5()
+                                        .flex_shrink_0()
+                                        .child(
+                                            div()
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation();
+                                                })
+                                                .on_mouse_up(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation();
+                                                })
+                                                .child(primary_btn),
+                                        )
+                                        .when_some(overflow_btn, |row, btn| row.child(btn)),
+                                )
+                        }))),
+                )
                 .into_any_element()
         };
 
@@ -713,7 +916,7 @@ impl Render for HistoryView {
                             .gap_2()
                             .child(
                                 div().w_48().child(
-                                    Input::new(&search_input)
+                                    Input::new(&self.search_input)
                                         .with_size(Size::Small)
                                         .cleanable(true)
                                         .bg(recessed)

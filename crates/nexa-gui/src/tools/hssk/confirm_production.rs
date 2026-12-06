@@ -9,7 +9,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, FocusHandle, FontWeight, IntoElement, ParentElement as _, Styled as _, Window, div, px,
+    App, FocusHandle, FontWeight, IntoElement, ParentElement as _, Styled as _, Window, div,
     relative, rems,
 };
 use nexa_platform::events::Language;
@@ -17,7 +17,7 @@ use nexa_tool_hssk::{BatchMode, ExecutionMode, LiveConfirmation};
 
 use crate::i18n::{TextKey, tr};
 use crate::shared::components::{KeyValueItem, StatusBadge};
-use crate::shared::theme::{SemanticTone, recessed_bg, surface_tint, tone_color};
+use crate::shared::theme::{SemanticTone, dialog_width, recessed_bg, surface_tint, tone_color};
 
 /// Resolve the mode-specific danger button label key for [`open_confirm_production_dialog`].
 pub fn confirm_button_key(mode: BatchMode) -> TextKey {
@@ -512,9 +512,9 @@ pub fn open_confirm_production_dialog(
 
         dialog
             .title(title)
-            // Documented API exception: Dialog::width requires Pixels.
-            .width(px(520.0))
+            .width(dialog_width(520.0, window))
             .centered()
+            .close_button(false)
             .overlay_closable(false)
             .keyboard(policy.on_escape() == ConfirmAction::Cancel)
             // Block any stray dialog-level Confirm action (e.g. Enter before focus settles).

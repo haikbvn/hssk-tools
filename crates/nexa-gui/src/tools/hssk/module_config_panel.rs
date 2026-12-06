@@ -4,6 +4,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::switch::Switch;
@@ -12,7 +13,7 @@ use gpui_kit::component::time_field::{
 };
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -334,7 +335,6 @@ struct RecordFieldEntry {
 
 #[derive(Debug, Clone)]
 enum FeedbackBanner {
-    Success(String),
     Error(String),
 }
 
@@ -607,14 +607,12 @@ impl ModuleConfigPanel {
     fn reload_mapping(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.discard_guard.cancel();
         self.load_record_tab_from_disk(true, window, cx);
+        self.feedback = None;
         if self.mapping_error.is_none() {
-            let msg = match self.lang {
-                Language::Vi => "Đã tải lại cấu hình ánh xạ từ đĩa.",
-                Language::En => "Reloaded mapping configuration from disk.",
-            };
-            self.feedback = Some(FeedbackBanner::Success(msg.to_string()));
-        } else {
-            self.feedback = None;
+            window.push_notification(
+                Notification::success(tr(self.lang, TextKey::CfgMappingReloaded)),
+                cx,
+            );
         }
         cx.emit(ModuleConfigEvent::MappingUpdated);
         cx.notify();
@@ -867,7 +865,7 @@ impl ModuleConfigPanel {
         Some(RecordPrefsSnapshot { fields })
     }
 
-    fn save_record_defaults(&mut self, cx: &mut Context<Self>) -> bool {
+    fn save_record_defaults(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let cur_rec = self.current_record_snapshot(cx);
         if !self.tracker.is_dirty(cur_rec.as_ref()) {
             return true;
@@ -917,9 +915,11 @@ impl ModuleConfigPanel {
         }
 
         self.tracker.mark_clean(cur_rec);
-        self.feedback = Some(FeedbackBanner::Success(
-            tr(self.lang, TextKey::MsgPrefsApplied).to_string(),
-        ));
+        self.feedback = None;
+        window.push_notification(
+            Notification::success(tr(self.lang, TextKey::MsgPrefsApplied)),
+            cx,
+        );
         cx.emit(ModuleConfigEvent::MappingUpdated);
         cx.notify();
         true
@@ -1303,20 +1303,19 @@ impl Render for ModuleConfigPanel {
                             .py_5()
                             .gap_4()
                             .when_some(self.feedback.clone(), |this, fb| {
-                                let (kind, msg) = match fb {
-                                    FeedbackBanner::Success(m) => (ErrorBannerKind::Success, m),
-                                    FeedbackBanner::Error(m) => (ErrorBannerKind::Error, m),
-                                };
+                                let FeedbackBanner::Error(msg) = fb;
                                 let view = cx.entity().downgrade();
-                                this.child(ErrorBanner::new(kind, msg).on_dismiss(
-                                    "cfg-feedback-dismiss",
-                                    move |_, cx| {
-                                        let _ = view.update(cx, |v, cx| {
-                                            v.feedback = None;
-                                            cx.notify();
-                                        });
-                                    },
-                                ))
+                                this.child(
+                                    ErrorBanner::new(ErrorBannerKind::Error, msg).on_dismiss(
+                                        "cfg-feedback-dismiss",
+                                        move |_, cx| {
+                                            let _ = view.update(cx, |v, cx| {
+                                                v.feedback = None;
+                                                cx.notify();
+                                            });
+                                        },
+                                    ),
+                                )
                             })
                             .child(self.render_record_defaults_section(cx))
                             .child(self.render_advanced_yaml_section(cx)),
@@ -1393,8 +1392,8 @@ impl Render for ModuleConfigPanel {
                                         .compact()
                                         .small()
                                         .label(tr(lang, TextKey::BtnSaveChanges))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            if this.save_record_defaults(cx)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            if this.save_record_defaults(window, cx)
                                                 && let Some(pending) =
                                                     this.discard_guard.take_pending()
                                             {
@@ -1476,8 +1475,8 @@ impl Render for ModuleConfigPanel {
                                         .small()
                                         .label(tr(lang, TextKey::BtnSaveChanges))
                                         .disabled(!dirty)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            let _ = this.save_record_defaults(cx);
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            let _ = this.save_record_defaults(window, cx);
                                         })),
                                 ),
                         ),

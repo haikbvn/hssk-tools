@@ -7,24 +7,27 @@ use std::time::{Duration, Instant};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _, Toggle, ToggleVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::resizable::{
     ResizablePanelEvent, ResizableState, h_resizable, resizable_panel, v_resizable,
 };
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::separator::Separator;
 use gpui_kit::component::table::{
     Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableState,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Styled as _,
-    Subscription, Window, div, px, relative, rems,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
+    Styled as _, Subscription, Window, div, px, relative, rems,
 };
 use nexa_platform::events::{Language, Msg, RowStatus};
 use nexa_tool_hssk::{FAILED_ROWS_FILENAME, RowOutcome};
@@ -36,7 +39,7 @@ use crate::i18n::{
 use crate::shared::components::{
     EmptyState, KeyValueGrid, KeyValueItem, PillTabBar, PillTabItem, StatusBadge,
 };
-use crate::shared::theme::{SemanticTone, recessed_bg, status_tone, surface_tint};
+use crate::shared::theme::{SemanticTone, recessed_bg, scaled_px, status_tone, surface_tint};
 
 pub const FLUSH_INTERVAL_MS: u64 = 120;
 pub const FILTER_DEBOUNCE_MS: u64 = 200;
@@ -405,6 +408,7 @@ fn scalar_value_string(val: Option<&Value>) -> String {
 pub struct LogBuffer {
     lines: VecDeque<String>,
     cap: usize,
+    cached_joined: Option<SharedString>,
 }
 
 impl Default for LogBuffer {
@@ -418,10 +422,12 @@ impl LogBuffer {
         Self {
             lines: VecDeque::new(),
             cap: cap.max(1),
+            cached_joined: None,
         }
     }
 
     pub fn push(&mut self, text: &str) {
+        self.cached_joined = None;
         for part in text.split('\n') {
             if self.lines.len() >= self.cap {
                 self.lines.pop_front();
@@ -431,6 +437,7 @@ impl LogBuffer {
     }
 
     pub fn clear(&mut self) {
+        self.cached_joined = None;
         self.lines.clear();
     }
 
@@ -445,6 +452,15 @@ impl LogBuffer {
     #[cfg(test)]
     pub fn len(&self) -> usize {
         self.line_count()
+    }
+
+    pub fn joined_shared(&mut self) -> SharedString {
+        if let Some(ref cached) = self.cached_joined {
+            return cached.clone();
+        }
+        let shared: SharedString = self.joined().into();
+        self.cached_joined = Some(shared.clone());
+        shared
     }
 
     pub fn joined(&self) -> String {
@@ -927,7 +943,7 @@ impl TableDelegate for ResultsTableDelegate {
             let label = row.status_label(lang);
             let tone = row.tone;
             return h_flex()
-                .id(("cell", row_ix * 16 + col_ix))
+                .id(("cell", row.row_index * 16 + logical))
                 .size_full()
                 .items_center()
                 .on_mouse_down(
@@ -956,7 +972,7 @@ impl TableDelegate for ResultsTableDelegate {
         };
 
         div()
-            .id(("cell", row_ix * 16 + col_ix))
+            .id(("cell", row.row_index * 16 + logical))
             .size_full()
             .flex()
             .items_center()
@@ -1034,18 +1050,20 @@ impl TableDelegate for ResultsTableDelegate {
     fn render_empty(
         &mut self,
         _window: &mut Window,
-        cx: &mut Context<TableState<Self>>,
+        _cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
-        let theme = cx.theme();
-        let msg = tr(self.model.lang(), TextKey::EmptyResults);
-        h_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .px_4()
-            .text_sm()
-            .text_color(theme.muted_foreground)
-            .child(msg)
+        let lang = self.model.lang();
+        if self.model.total_rows() > 0 {
+            EmptyState::new(
+                IconName::Search,
+                tr(lang, TextKey::ResultsEmptyFilteredTitle),
+            )
+            .description(tr(lang, TextKey::ResultsEmptyFilteredDesc))
+            .into_any_element()
+        } else {
+            EmptyState::new(IconName::FileSpreadsheet, tr(lang, TextKey::EmptyResults))
+                .into_any_element()
+        }
     }
 }
 
@@ -1088,7 +1106,7 @@ impl ResultsPanel {
     pub fn new(
         lang: Language,
         initial_splitter_ratio: f32,
-        _initial_split_view: bool,
+        initial_split_view: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -1192,7 +1210,7 @@ impl ResultsPanel {
             inspector_resizable,
             splitter_ratio: initial_splitter_ratio.clamp(0.15, 0.75),
             last_font_size,
-            chrome: ResultsChromeState::new(false),
+            chrome: ResultsChromeState::new(initial_split_view),
             syncing_table_selection: false,
             logs: LogBuffer::default(),
             counts: HashMap::new(),
@@ -1574,14 +1592,12 @@ impl ResultsPanel {
         ];
     }
 
-    fn export_csv(&mut self, cx: &mut Context<Self>) {
+    fn export_csv(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.flush_now(cx);
         let lang = self.lang;
         let model_snapshot = self.table_state.read(cx).delegate().model.clone();
-        let title = match lang {
-            Language::Vi => "Xuất kết quả ra CSV",
-            Language::En => "Export results to CSV",
-        };
+        let title = tr(lang, TextKey::ResultsExportCsvTitle);
+        let win_handle = window.window_handle();
         let dialog_fut = rfd::AsyncFileDialog::new()
             .set_title(title)
             .set_file_name("results.csv")
@@ -1604,23 +1620,37 @@ impl ResultsPanel {
                 .background_executor()
                 .spawn(async move { model_snapshot.write_visible_csv(&dest).map(|()| dest) })
                 .await;
-            let _ = this.update(cx, |panel, cx| match res {
-                Ok(saved) => {
-                    let msg = match panel.lang {
-                        Language::Vi => format!("Đã xuất CSV: {}", saved.display()),
-                        Language::En => format!("Exported CSV: {}", saved.display()),
+            let notify_msg: Option<(bool, String)> = this
+                .update(cx, |panel, cx| match res {
+                    Ok(saved) => {
+                        let msg = match panel.lang {
+                            Language::Vi => format!("Đã xuất CSV: {}", saved.display()),
+                            Language::En => format!("Exported CSV: {}", saved.display()),
+                        };
+                        panel.append_log(&msg, cx);
+                        (true, msg)
+                    }
+                    Err(err) => {
+                        let msg = match panel.lang {
+                            Language::Vi => format!("Lỗi xuất CSV: {err}"),
+                            Language::En => format!("CSV export failed: {err}"),
+                        };
+                        panel.append_log(&msg, cx);
+                        panel.mark_log_warning(cx);
+                        (false, msg)
+                    }
+                })
+                .ok();
+            if let Some((ok, msg)) = notify_msg {
+                let _ = cx.update_window(win_handle, |_, window, cx| {
+                    let note = if ok {
+                        Notification::success(msg)
+                    } else {
+                        Notification::error(msg)
                     };
-                    panel.append_log(&msg, cx);
-                }
-                Err(err) => {
-                    let msg = match panel.lang {
-                        Language::Vi => format!("Lỗi xuất CSV: {err}"),
-                        Language::En => format!("CSV export failed: {err}"),
-                    };
-                    panel.append_log(&msg, cx);
-                    panel.mark_log_warning(cx);
-                }
-            });
+                    window.push_notification(note, cx);
+                });
+            }
         })
         .detach();
     }
@@ -1635,12 +1665,16 @@ impl ResultsPanel {
         }
     }
 
-    fn render_log_body(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn render_log_body(
+        &self,
+        joined: SharedString,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let lang = self.lang;
         let mono_font = theme.mono_font_family.clone();
 
-        if self.logs.is_empty() {
+        if joined.is_empty() && self.logs.is_empty() {
             div()
                 .font_family(mono_font)
                 .text_xs()
@@ -1654,17 +1688,34 @@ impl ResultsPanel {
                 .line_height(relative(1.5))
                 .text_color(theme.foreground)
                 .whitespace_normal()
-                .child(self.logs.joined())
+                .child(joined)
                 .into_any_element()
         }
     }
 
-    fn render_full_logs_view(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_full_logs_view(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let lang = self.lang;
         let logs_empty = self.logs.is_empty();
         let line_count = self.logs.line_count();
-        let joined = self.logs.joined();
+        let joined = self.logs.joined_shared();
+        let copy_btn = if logs_empty {
+            Button::new("results-copy-log")
+                .secondary()
+                .compact()
+                .xsmall()
+                .icon(IconName::Copy)
+                .label(tr(lang, TextKey::BtnCopyLog))
+                .disabled(true)
+                .into_any_element()
+        } else {
+            Clipboard::new("results-copy-log")
+                .xsmall()
+                .label(tr(lang, TextKey::BtnCopyLog))
+                .accessibility_label(tr(lang, TextKey::BtnCopyLog))
+                .value(joined.clone())
+                .into_any_element()
+        };
 
         v_flex()
             .flex_1()
@@ -1693,39 +1744,20 @@ impl ResultsPanel {
                             )),
                     )
                     .child(
-                        h_flex()
-                            .items_center()
-                            .gap_1p5()
-                            .child(
-                                Button::new("results-copy-log")
-                                    .secondary()
-                                    .compact()
-                                    .xsmall()
-                                    .icon(IconName::Copy)
-                                    .label(tr(lang, TextKey::BtnCopyLog))
-                                    .disabled(logs_empty)
-                                    .on_click(move |_, _, cx| {
-                                        if !joined.is_empty() {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                                joined.clone(),
-                                            ));
-                                        }
-                                    }),
-                            )
-                            .child(
-                                Button::new("results-clear-log")
-                                    .ghost()
-                                    .compact()
-                                    .xsmall()
-                                    .icon(IconName::Trash)
-                                    .label(tr(lang, TextKey::BtnClearLog))
-                                    .disabled(logs_empty)
-                                    .on_click(cx.listener(|this, _, _window, cx| {
-                                        this.logs.clear();
-                                        this.chrome.unread_log_warning = false;
-                                        cx.notify();
-                                    })),
-                            ),
+                        h_flex().items_center().gap_1p5().child(copy_btn).child(
+                            Button::new("results-clear-log")
+                                .ghost()
+                                .compact()
+                                .xsmall()
+                                .icon(IconName::Trash)
+                                .label(tr(lang, TextKey::BtnClearLog))
+                                .disabled(logs_empty)
+                                .on_click(cx.listener(|this, _, _window, cx| {
+                                    this.logs.clear();
+                                    this.chrome.unread_log_warning = false;
+                                    cx.notify();
+                                })),
+                        ),
                     ),
             )
             .child(
@@ -1734,7 +1766,7 @@ impl ResultsPanel {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scrollbar()
-                    .child(div().p_3p5().child(self.render_log_body(cx))),
+                    .child(div().p_3p5().child(self.render_log_body(joined, cx))),
             )
     }
 
@@ -1921,38 +1953,46 @@ impl ResultsPanel {
                                 h_flex()
                                     .items_center()
                                     .gap_1p5()
-                                    .child(
+                                    .child(if msg_copy.is_empty() {
                                         Button::new("results-inspector-copy-msg")
                                             .secondary()
                                             .compact()
                                             .xsmall()
                                             .icon(IconName::Copy)
                                             .label(tr(lang, TextKey::InspectorCopyMessage))
-                                            .disabled(msg_copy.is_empty())
-                                            .on_click(move |_, _, cx| {
-                                                if !msg_copy.is_empty() {
-                                                    cx.write_to_clipboard(
-                                                        ClipboardItem::new_string(msg_copy.clone()),
-                                                    );
-                                                }
-                                            }),
-                                    )
-                                    .child(
+                                            .disabled(true)
+                                            .into_any_element()
+                                    } else {
+                                        Clipboard::new("results-inspector-copy-msg")
+                                            .xsmall()
+                                            .label(tr(lang, TextKey::InspectorCopyMessage))
+                                            .accessibility_label(tr(
+                                                lang,
+                                                TextKey::InspectorCopyMessage,
+                                            ))
+                                            .value(msg_copy)
+                                            .into_any_element()
+                                    })
+                                    .child(if row_copy.is_empty() {
                                         Button::new("results-inspector-copy-row")
                                             .secondary()
                                             .compact()
                                             .xsmall()
                                             .icon(IconName::Copy)
                                             .label(tr(lang, TextKey::InspectorCopyRow))
-                                            .disabled(row_copy.is_empty())
-                                            .on_click(move |_, _, cx| {
-                                                if !row_copy.is_empty() {
-                                                    cx.write_to_clipboard(
-                                                        ClipboardItem::new_string(row_copy.clone()),
-                                                    );
-                                                }
-                                            }),
-                                    ),
+                                            .disabled(true)
+                                            .into_any_element()
+                                    } else {
+                                        Clipboard::new("results-inspector-copy-row")
+                                            .xsmall()
+                                            .label(tr(lang, TextKey::InspectorCopyRow))
+                                            .accessibility_label(tr(
+                                                lang,
+                                                TextKey::InspectorCopyRow,
+                                            ))
+                                            .value(row_copy)
+                                            .into_any_element()
+                                    }),
                             ),
                     ),
             )
@@ -1961,6 +2001,7 @@ impl ResultsPanel {
     fn render_table_with_inspector(
         &self,
         selected_detail: Option<RowDetail>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let table_view = div().size_full().min_w_0().child(
@@ -1983,13 +2024,13 @@ impl ResultsPanel {
                         .with_state(&self.inspector_resizable)
                         .child(
                             resizable_panel()
-                                .size_range(px(360.0)..px(2400.0)) // ResizablePanel::size_range takes Pixels
+                                .size_range(scaled_px(360.0, window)..scaled_px(2400.0, window))
                                 .child(table_view),
                         )
                         .child(
                             resizable_panel()
-                                .size(px(310.0)) // ResizablePanel::size takes Pixels
-                                .size_range(px(240.0)..px(560.0)) // ResizablePanel::size_range takes Pixels
+                                .size(scaled_px(310.0, window))
+                                .size_range(scaled_px(240.0, window)..scaled_px(560.0, window))
                                 .child(self.render_inspector(detail, cx)),
                         ),
                 )
@@ -2007,7 +2048,7 @@ impl ResultsPanel {
 }
 
 impl Render for ResultsPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = self.lang;
         let (popover_bg, recessed, border_color, muted_fg, primary_color, mono_font) = {
             let theme = cx.theme();
@@ -2148,6 +2189,17 @@ impl Render for ResultsPanel {
             .flatten();
         let is_clean_ready = clean_ready_total.is_some();
 
+        let split_toggle_btn = Toggle::new("results-toggle-split-view")
+            .outline()
+            .xsmall()
+            .checked(self.chrome.split_view)
+            .tooltip(tr(lang, TextKey::TooltipSplitView))
+            .icon(Icon::new(IconName::PanelBottom).with_size(Size::XSmall))
+            .on_click(cx.listener(|this, _checked: &bool, _window, cx| {
+                this.chrome.toggle_split_view();
+                cx.notify();
+            }));
+
         let inspector_toggle_btn = Toggle::new("results-toggle-inspector")
             .outline()
             .xsmall()
@@ -2182,7 +2234,7 @@ impl Render for ResultsPanel {
                     .min_w_0()
                     .child(tab_bar)
                     .when(!visible_counters.is_empty(), |this| {
-                        this.child(div().w_px().h_4().bg(border_color)).child(
+                        this.child(Separator::vertical().h_4()).child(
                             h_flex().items_center().gap_1().children(
                                 visible_counters.into_iter().map(|b| {
                                     StatusBadge::new(
@@ -2216,6 +2268,7 @@ impl Render for ResultsPanel {
                                 })),
                         )
                     })
+                    .child(split_toggle_btn)
                     .child(inspector_toggle_btn),
             );
 
@@ -2242,7 +2295,7 @@ impl Render for ResultsPanel {
                             .description(tr(lang, TextKey::ReadyValidationDesc))
                             .action(
                                 Button::new("results-ready-start-dry-run")
-                                    .primary()
+                                    .secondary()
                                     .small()
                                     .icon(IconName::Play)
                                     .label(tr(lang, TextKey::BtnStartDryRun))
@@ -2255,12 +2308,27 @@ impl Render for ResultsPanel {
             }
             ResultsTab::Table if self.chrome.split_view => {
                 let logs_empty = self.logs.is_empty();
-                let joined = self.logs.joined();
+                let joined = self.logs.joined_shared();
+                let split_copy_btn = if logs_empty {
+                    Button::new("results-split-copy-log")
+                        .ghost()
+                        .compact()
+                        .xsmall()
+                        .icon(IconName::Copy)
+                        .label(tr(lang, TextKey::BtnCopyLog))
+                        .disabled(true)
+                        .into_any_element()
+                } else {
+                    Clipboard::new("results-split-copy-log")
+                        .xsmall()
+                        .label(tr(lang, TextKey::BtnCopyLog))
+                        .accessibility_label(tr(lang, TextKey::BtnCopyLog))
+                        .value(joined.clone())
+                        .into_any_element()
+                };
                 let split_log_pane = v_flex()
                     .size_full()
                     .bg(recessed)
-                    .border_b_1()
-                    .border_color(border_color)
                     .child(
                         h_flex()
                             .h(rems(1.625))
@@ -2281,39 +2349,20 @@ impl Render for ResultsPanel {
                                     )),
                             )
                             .child(
-                                h_flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(
-                                        Button::new("results-split-copy-log")
-                                            .ghost()
-                                            .compact()
-                                            .xsmall()
-                                            .icon(IconName::Copy)
-                                            .label(tr(lang, TextKey::BtnCopyLog))
-                                            .disabled(logs_empty)
-                                            .on_click(move |_, _, cx| {
-                                                if !joined.is_empty() {
-                                                    cx.write_to_clipboard(
-                                                        ClipboardItem::new_string(joined.clone()),
-                                                    );
-                                                }
-                                            }),
-                                    )
-                                    .child(
-                                        Button::new("results-split-clear-log")
-                                            .ghost()
-                                            .compact()
-                                            .xsmall()
-                                            .icon(IconName::Trash)
-                                            .label(tr(lang, TextKey::BtnClearLog))
-                                            .disabled(logs_empty)
-                                            .on_click(cx.listener(|this, _, _window, cx| {
-                                                this.logs.clear();
-                                                this.chrome.unread_log_warning = false;
-                                                cx.notify();
-                                            })),
-                                    ),
+                                h_flex().items_center().gap_1().child(split_copy_btn).child(
+                                    Button::new("results-split-clear-log")
+                                        .ghost()
+                                        .compact()
+                                        .xsmall()
+                                        .icon(IconName::Trash)
+                                        .label(tr(lang, TextKey::BtnClearLog))
+                                        .disabled(logs_empty)
+                                        .on_click(cx.listener(|this, _, _window, cx| {
+                                            this.logs.clear();
+                                            this.chrome.unread_log_warning = false;
+                                            cx.notify();
+                                        })),
+                                ),
                             ),
                     )
                     .child(
@@ -2322,11 +2371,12 @@ impl Render for ResultsPanel {
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scrollbar()
-                            .child(div().px_3().py_2().child(self.render_log_body(cx))),
+                            .child(div().px_3().py_2().child(self.render_log_body(joined, cx))),
                     );
 
-                let table_area = self.render_table_with_inspector(selected_detail, cx);
-                let initial_log_height = px((self.splitter_ratio * 340.0).clamp(72.0, 220.0));
+                let table_area = self.render_table_with_inspector(selected_detail, window, cx);
+                let initial_log_height =
+                    scaled_px((self.splitter_ratio * 340.0).clamp(72.0, 220.0), window);
 
                 div()
                     .flex_1()
@@ -2337,20 +2387,20 @@ impl Render for ResultsPanel {
                             .with_state(&self.resizable_state)
                             .child(
                                 resizable_panel()
-                                    .size(initial_log_height) // ResizablePanel::size takes Pixels
-                                    .size_range(px(64.0)..px(320.0)) // ResizablePanel::size_range takes Pixels
+                                    .size(initial_log_height)
+                                    .size_range(scaled_px(64.0, window)..scaled_px(320.0, window))
                                     .child(split_log_pane),
                             )
                             .child(
                                 resizable_panel()
-                                    .size_range(px(140.0)..px(1200.0)) // ResizablePanel::size_range takes Pixels
+                                    .size_range(scaled_px(140.0, window)..scaled_px(1200.0, window))
                                     .child(table_area),
                             ),
                     )
                     .into_any_element()
             }
             ResultsTab::Table => self
-                .render_table_with_inspector(selected_detail, cx)
+                .render_table_with_inspector(selected_detail, window, cx)
                 .into_any_element(),
         };
 
@@ -2415,8 +2465,8 @@ impl Render for ResultsPanel {
                             .icon(IconName::Download)
                             .label(tr(lang, TextKey::BtnExportCsv))
                             .disabled(!has_rows)
-                            .on_click(cx.listener(|this, _, _window, cx| {
-                                this.export_csv(cx);
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.export_csv(window, cx);
                             })),
                     ),
             )
@@ -2654,6 +2704,19 @@ mod tests {
         assert!(!text.contains("line-0\n"));
         assert!(text.contains("line-50\n"));
         assert!(text.ends_with("line-5049"));
+    }
+
+    #[test]
+    fn log_buffer_joined_shared_caches_and_invalidates() {
+        let mut buf = LogBuffer::default();
+        assert_eq!(buf.joined_shared().as_ref(), "");
+        buf.push("alpha");
+        assert_eq!(buf.joined_shared().as_ref(), "alpha");
+        assert_eq!(buf.joined_shared().as_ref(), "alpha");
+        buf.push("beta");
+        assert_eq!(buf.joined_shared().as_ref(), "alpha\nbeta");
+        buf.clear();
+        assert_eq!(buf.joined_shared().as_ref(), "");
     }
 
     #[test]

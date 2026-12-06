@@ -53,7 +53,7 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         TextKey::ContinueOfflineCta => "Tiếp tục ngoại tuyến (Kiểm tra / Tạo file mẫu)",
         TextKey::CancelSwitchCta => "Hủy, quay lại phiên hiện tại",
         TextKey::AuthErrTitle => "Không thể hoàn tất đăng nhập",
-        TextKey::HsskSignInCta => "Đăng nhập HSSK",
+        TextKey::HsskSignInCta => "Đăng nhập HSSK…",
         TextKey::HsskLoginDialogTitle => "Đăng nhập cổng HSSK",
         TextKey::HsskSwitchAccountDialogTitle => "Đổi tài khoản HSSK",
 
@@ -87,7 +87,7 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         TextKey::SessionExpired => "Phiên đã hết hạn",
         TextKey::ProfileUnavailableBadge => "Chưa tải được hồ sơ CSYT",
         TextKey::RetryProfileCta => "Thử tải hồ sơ",
-        TextKey::SwitchAccountCta => "Đổi tài khoản",
+        TextKey::SwitchAccountCta => "Đổi tài khoản…",
         TextKey::SignOutCta => "Đăng xuất",
         TextKey::SignInHeaderCta => "Đăng nhập",
         TextKey::DryRunSafetyPill => "Chạy thử an toàn",
@@ -112,7 +112,7 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         TextKey::MenuSponsor => "Ủng hộ nhà phát triển…",
         TextKey::MenuAbout => "Về Nexa",
         TextKey::MenuQuit => "Thoát Nexa",
-        TextKey::FooterSponsor => "Ủng hộ nhà phát triển",
+        TextKey::FooterSponsor => "Ủng hộ nhà phát triển…",
 
         // Data & Run control cards
         TextKey::GroupData => "1 · Dữ liệu Excel",
@@ -336,7 +336,7 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         }
         TextKey::DlgAutoPurgeEnableTitle => "Bật tự động dọn dẹp?",
         TextKey::LblLanguage => "Ngôn ngữ:",
-        TextKey::TipLanguage => "Đổi ngôn ngữ giao diện ngay khi bạn lưu thay đổi.",
+        TextKey::TipLanguage => "Đổi ngôn ngữ giao diện ngay lập tức.",
         TextKey::NoteRecordDefaults => {
             "Các giá trị này được gán vào mỗi hồ sơ tải lên khi cột Excel tương ứng bị trống hoặc thiếu. Giá trị từng hàng trong Excel luôn được ưu tiên."
         }
@@ -489,7 +489,7 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         TextKey::BannerOfflineBlocker => {
             "Bạn đang ở chế độ ngoại tuyến — đăng nhập để gửi dữ liệu lên hệ thống."
         }
-        TextKey::BtnSignInNow => "Đăng nhập ngay",
+        TextKey::BtnSignInNow => "Đăng nhập…",
         TextKey::BtnSwitchToLive => "Chuyển sang Gửi thật…",
         TextKey::BtnLoadFailedRowsRetry => "Nạp file dòng lỗi để chạy lại",
         TextKey::HistoryLoadFailedRows => "Nạp dòng lỗi",
@@ -579,5 +579,34 @@ pub fn tr_vi(key: TextKey) -> &'static str {
             "Công cụ sở hữu lượt chạy này đang bị tắt. Hãy bật lại để nạp tệp dòng lỗi."
         }
         TextKey::HistBtnEnableAndLoad => "Bật & Nạp",
+        TextKey::HistoryNoMatchTitle => "Không có lượt chạy phù hợp",
+        TextKey::HistoryNoMatchDesc => "Thử xoá từ khoá tìm kiếm hoặc đổi bộ lọc chế độ.",
+        TextKey::HistoryBtnClearSearch => "Xoá tìm kiếm",
+        TextKey::HistorySuffixFailed => "lỗi",
+        TextKey::HistorySuffixSkipped => "bỏ qua",
+        TextKey::HistoryMoreActionsTip => "Thao tác khác",
+        TextKey::SettingsThemeDesc => "Theo hệ thống hoặc cố định giao diện Sáng / Tối.",
+        TextKey::SettingsReportsTitle => "Thư mục báo cáo cục bộ",
+        TextKey::SettingsReportsDesc => {
+            "Quản lý các tệp results.xlsx và failed_rows.xlsx đã lưu trên máy."
+        }
+        TextKey::SettingsGuideDesc => {
+            "Quy trình sử dụng Nexa, chế độ chạy thử, kiểm tra ngoại tuyến và tài liệu từng công cụ."
+        }
+        TextKey::SettingsBtnOpenGuide => "Mở hướng dẫn",
+        TextKey::SettingsSupportDesc => {
+            "Đóng gói nhật ký đã che toàn bộ token/mật khẩu cùng cấu hình YAML để gửi hỗ trợ."
+        }
+        TextKey::SettingsLegalDesc => {
+            "Điều khoản sử dụng, Chính sách bảo mật và lưu trữ Keychain hệ thống."
+        }
+        TextKey::SettingsBtnViewDocuments => "Xem tài liệu…",
+        TextKey::SettingsBtnVersionInfo => "Thông tin phiên bản…",
+        TextKey::SettingsDefaultsRestored => "Đã khôi phục cài đặt chung mặc định.",
+        TextKey::HsskOpenPortal => "Mở hososuckhoe.com.vn",
+        TextKey::CfgMappingReloaded => "Đã tải lại cấu hình ánh xạ từ đĩa.",
+        TextKey::ResultsExportCsvTitle => "Xuất kết quả ra CSV",
+        TextKey::ResultsEmptyFilteredTitle => "Không có dòng phù hợp",
+        TextKey::ResultsEmptyFilteredDesc => "Thử xoá từ khoá lọc hoặc đổi bộ lọc trạng thái.",
     }
 }

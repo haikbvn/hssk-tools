@@ -32,7 +32,7 @@ fn build_terms_screen(
 ) -> (ActiveScreen<TermsView, WorkspaceShellView>, Subscription) {
     let lang = services.current_lang();
     let theme_pref = services.current_theme();
-    let terms = cx.new(|_| TermsView::new(lang, theme_pref));
+    let terms = cx.new(|cx| TermsView::new(lang, theme_pref, cx));
     let sub = cx.subscribe_in(
         &terms,
         window,

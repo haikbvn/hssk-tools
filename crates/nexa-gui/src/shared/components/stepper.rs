@@ -3,7 +3,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Size, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, FontWeight, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _,
-    Window, div, px,
+    Window, div,
 };
 
 /// Single step descriptor rendered by [`SafetyStepper`].
@@ -123,7 +123,7 @@ impl RenderOnce for SafetyStepper {
                     div()
                         .w_3()
                         // 1px physical hairline connector.
-                        .h(px(1.0))
+                        .h_px()
                         .bg(connector),
                 );
             }

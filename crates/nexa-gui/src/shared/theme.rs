@@ -1,7 +1,34 @@
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
-use gpui_kit::{App, Hsla, Window, px, rgb};
+use gpui_kit::{App, Hsla, Pixels, Window, px, rgb};
 use nexa_platform::events::RowStatus;
 use nexa_platform::ui_settings::{ThemePreference, ui_zoom_font_sizes};
+
+/// Scale a 16px-baseline pixel value proportionally to a `rem_size`.
+pub fn scale_px_for_rem(base_px: f32, rem_size: Pixels) -> Pixels {
+    let scale = f32::from(rem_size) / 16.0;
+    px((base_px * scale).round())
+}
+
+/// Scale a 16px-baseline pixel value proportionally to `window.rem_size()`.
+pub fn scaled_px(base_px: f32, window: &Window) -> Pixels {
+    scale_px_for_rem(base_px, window.rem_size())
+}
+
+/// Compute a zoom-scaled dialog width clamped against a viewport width.
+pub fn clamp_dialog_width_for_viewport(
+    base_px: f32,
+    rem_size: Pixels,
+    viewport_width: Pixels,
+) -> Pixels {
+    let scaled = f32::from(scale_px_for_rem(base_px, rem_size));
+    let max_w = (f32::from(viewport_width) - 48.0).max(320.0);
+    px(scaled.min(max_w))
+}
+
+/// Compute a zoom-scaled dialog width clamped against the current window viewport.
+pub fn dialog_width(base_px: f32, window: &Window) -> Pixels {
+    clamp_dialog_width_for_viewport(base_px, window.rem_size(), window.viewport_size().width)
+}
 
 fn apply_zoom_to_theme(theme: &mut Theme, ui_zoom: f32) {
     let (base_px, mono_px) = ui_zoom_font_sizes(ui_zoom);
@@ -466,5 +493,28 @@ mod tests {
         apply_zoom_to_theme(&mut theme, f32::NAN);
         assert_eq!(theme.font_size, px(16.0));
         assert_eq!(theme.mono_font_size, px(13.0));
+    }
+
+    #[test]
+    fn scale_px_and_dialog_width_scale_with_rem_and_clamp_to_viewport() {
+        assert_eq!(scale_px_for_rem(400.0, px(14.0)), px(350.0));
+        assert_eq!(scale_px_for_rem(400.0, px(16.0)), px(400.0));
+        assert_eq!(scale_px_for_rem(400.0, px(22.0)), px(550.0));
+
+        // 680px base at 135% zoom (22px rem) = 935px, clamped to 960 - 48 = 912px.
+        assert_eq!(
+            clamp_dialog_width_for_viewport(680.0, px(22.0), px(960.0)),
+            px(912.0)
+        );
+        // 420px base at 100% zoom fits comfortably inside 960px.
+        assert_eq!(
+            clamp_dialog_width_for_viewport(420.0, px(16.0), px(960.0)),
+            px(420.0)
+        );
+        // Narrow viewports preserve at least 320px floor.
+        assert_eq!(
+            clamp_dialog_width_for_viewport(420.0, px(16.0), px(340.0)),
+            px(320.0)
+        );
     }
 }

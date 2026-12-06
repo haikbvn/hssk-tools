@@ -1,19 +1,19 @@
-use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
-    App, ClipboardItem, ObjectFit, ParentElement as _, Styled as _, StyledImage as _, Window, div,
-    img, px, relative,
+    App, ObjectFit, ParentElement as _, Styled as _, StyledImage as _, Window, div, img, px,
+    relative,
 };
 use nexa_platform::events::Language;
 
 use crate::i18n::{TextKey, tr};
 use crate::shared::assets::ASSET_SPONSOR_MOMO;
-use crate::shared::theme::qr_quiet_zone_bg;
+use crate::shared::theme::{dialog_width, qr_quiet_zone_bg};
 
 pub fn open_sponsor_dialog(lang: Language, window: &mut Window, cx: &mut App) {
-    window.open_dialog(cx, move |dialog, _window, cx| {
+    window.open_dialog(cx, move |dialog, window, cx| {
         let theme = cx.theme();
         let radius_lg = theme.radius_tokens().lg;
         let momo_details = tr(lang, TextKey::SponsorMomoDetails);
@@ -21,7 +21,7 @@ pub fn open_sponsor_dialog(lang: Language, window: &mut Window, cx: &mut App) {
         dialog
             .title(tr(lang, TextKey::SponsorTitle))
             // Documented API exception: Dialog::width requires Pixels.
-            .width(px(400.0))
+            .width(dialog_width(400.0, window))
             .centered()
             .keyboard(true)
             .child(
@@ -81,17 +81,11 @@ pub fn open_sponsor_dialog(lang: Language, window: &mut Window, cx: &mut App) {
                                             .child(momo_details),
                                     )
                                     .child(
-                                        Button::new("sponsor-copy-momo")
-                                            .ghost()
-                                            .compact()
+                                        Clipboard::new("sponsor-copy-momo")
                                             .xsmall()
-                                            .icon(IconName::Copy)
                                             .label(tr(lang, TextKey::BtnCopy))
-                                            .on_click(move |_, _window, cx| {
-                                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                                    momo_details.to_string(),
-                                                ));
-                                            }),
+                                            .accessibility_label(tr(lang, TextKey::BtnCopy))
+                                            .value(momo_details),
                                     ),
                             ),
                     )

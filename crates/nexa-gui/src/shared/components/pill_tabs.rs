@@ -114,22 +114,58 @@ impl RenderOnce for PillTabBar {
             .map(DefiniteLength::from)
             .unwrap_or_else(|| rems(0.25).into());
 
-        h_flex()
-            .items_center()
-            .gap(gap)
-            .children(self.items.into_iter().map(|item| {
-                let active = item.active;
+        let focus_handles: Vec<_> = self
+            .items
+            .iter()
+            .map(|item| {
                 let disabled = item.disabled;
-                let on_click = item.on_click;
-                let on_click_key = on_click.clone();
-                let aria_label = item.label.clone();
-                let focus_handle = window
+                window
                     .use_keyed_state((item.id.clone(), "focus"), cx, |_, cx| {
                         cx.focus_handle().tab_stop(!disabled)
                     })
                     .read(cx)
                     .clone()
-                    .tab_stop(!disabled);
+                    .tab_stop(!disabled)
+            })
+            .collect();
+        let enabled_handles: Vec<_> = self
+            .items
+            .iter()
+            .zip(focus_handles.iter())
+            .filter(|(item, _)| !item.disabled)
+            .map(|(_, h)| h.clone())
+            .collect();
+        let mut enabled_pos = Vec::with_capacity(self.items.len());
+        let mut cursor = 0usize;
+        for item in &self.items {
+            if item.disabled {
+                enabled_pos.push(None);
+            } else {
+                enabled_pos.push(Some(cursor));
+                cursor += 1;
+            }
+        }
+
+        let container_id = self
+            .items
+            .first()
+            .map(|item| (item.id.clone(), "tablist"))
+            .unwrap_or_else(|| (ElementId::Name("pill-tab-bar".into()), "tablist"));
+
+        h_flex()
+            .id(container_id)
+            .role(Role::TabList)
+            .items_center()
+            .gap(gap)
+            .children(self.items.into_iter().enumerate().map(|(ix, item)| {
+                let active = item.active;
+                let disabled = item.disabled;
+                let on_click = item.on_click;
+                let on_click_key = on_click.clone();
+                let aria_label = item.label.clone();
+                let focus_handle = focus_handles[ix].clone();
+                let enabled_ix = enabled_pos[ix];
+                let nav_handles = enabled_handles.clone();
                 let is_focused = focus_handle.is_focused(window) && window.is_window_active();
                 let text_color = if disabled {
                     muted_fg.alpha(0.45)
@@ -173,11 +209,38 @@ impl RenderOnce for PillTabBar {
                             on_click(window, cx);
                         })
                         .on_key_down(move |event, window, cx| {
-                            if !event.keystroke.modifiers.modified()
-                                && matches!(event.keystroke.key.as_str(), "enter" | "space")
-                            {
-                                cx.stop_propagation();
-                                on_click_key(window, cx);
+                            if event.keystroke.modifiers.modified() {
+                                return;
+                            }
+                            let count = nav_handles.len();
+                            match event.keystroke.key.as_str() {
+                                "enter" | "space" => {
+                                    cx.stop_propagation();
+                                    on_click_key(window, cx);
+                                }
+                                "left" if count > 1 => {
+                                    if let Some(pos) = enabled_ix {
+                                        cx.stop_propagation();
+                                        let prev = if pos == 0 { count - 1 } else { pos - 1 };
+                                        nav_handles[prev].focus(window, cx);
+                                    }
+                                }
+                                "right" if count > 1 => {
+                                    if let Some(pos) = enabled_ix {
+                                        cx.stop_propagation();
+                                        let next = (pos + 1) % count;
+                                        nav_handles[next].focus(window, cx);
+                                    }
+                                }
+                                "home" if count > 1 => {
+                                    cx.stop_propagation();
+                                    nav_handles[0].focus(window, cx);
+                                }
+                                "end" if count > 1 => {
+                                    cx.stop_propagation();
+                                    nav_handles[count - 1].focus(window, cx);
+                                }
+                                _ => {}
                             }
                         })
                     })
@@ -298,6 +361,24 @@ impl RenderOnce for SegmentedControl {
             })
             .collect();
 
+        let enabled_handles: Vec<_> = self
+            .options
+            .iter()
+            .zip(focus_handles.iter())
+            .filter(|(opt, _)| !(all_disabled || opt.disabled))
+            .map(|(_, h)| h.clone())
+            .collect();
+        let mut enabled_pos = Vec::with_capacity(self.options.len());
+        let mut cursor = 0usize;
+        for opt in &self.options {
+            if all_disabled || opt.disabled {
+                enabled_pos.push(None);
+            } else {
+                enabled_pos.push(Some(cursor));
+                cursor += 1;
+            }
+        }
+
         let theme = cx.theme();
         let is_dark = theme.is_dark();
         let container_bg = theme.secondary;
@@ -311,7 +392,15 @@ impl RenderOnce for SegmentedControl {
         let radius_lg = theme.radius_tokens().lg;
         let radius_md = theme.radius_tokens().md;
 
+        let container_id = self
+            .options
+            .first()
+            .map(|opt| (opt.id.clone(), "radiogroup"))
+            .unwrap_or_else(|| (ElementId::Name("segmented-control".into()), "radiogroup"));
+
         h_flex()
+            .id(container_id)
+            .role(Role::RadioGroup)
             .items_center()
             .h_7()
             .p_0p5()
@@ -320,93 +409,111 @@ impl RenderOnce for SegmentedControl {
             .border_1()
             .border_color(container_border)
             .bg(container_bg)
-            .children(
-                self.options
-                    .into_iter()
-                    .zip(focus_handles)
-                    .map(|(opt, focus_handle)| {
-                        let active = opt.active;
-                        let disabled = all_disabled || opt.disabled;
-                        let on_click = opt.on_click;
-                        let on_click_key = on_click.clone();
-                        let aria_label = opt.label.clone();
-                        let is_focused =
-                            focus_handle.is_focused(window) && window.is_window_active();
+            .children(self.options.into_iter().zip(focus_handles).enumerate().map(
+                |(ix, (opt, focus_handle))| {
+                    let active = opt.active;
+                    let disabled = all_disabled || opt.disabled;
+                    let on_click = opt.on_click;
+                    let on_click_key = on_click.clone();
+                    let enabled_ix = enabled_pos[ix];
+                    let nav_handles = enabled_handles.clone();
+                    let aria_label = opt.label.clone();
+                    let is_focused = focus_handle.is_focused(window) && window.is_window_active();
 
-                        let (bg, border, text_fg) = if active {
-                            if let Some(tone) = opt.tone {
-                                let c = tone_color(theme, tone);
-                                let alpha = if tone == SemanticTone::Danger {
-                                    0.45
-                                } else {
-                                    0.40
-                                };
-                                (surface_tint(c, is_dark), c.alpha(alpha), c)
-                            } else if opt.primary_accent {
-                                (active_neutral_bg, primary.alpha(0.42), primary)
+                    let (bg, border, text_fg) = if active {
+                        if let Some(tone) = opt.tone {
+                            let c = tone_color(theme, tone);
+                            let alpha = if tone == SemanticTone::Danger {
+                                0.45
                             } else {
-                                (active_neutral_bg, active_neutral_border, fg)
-                            }
+                                0.40
+                            };
+                            (surface_tint(c, is_dark), c.alpha(alpha), c)
+                        } else if opt.primary_accent {
+                            (active_neutral_bg, primary.alpha(0.42), primary)
                         } else {
-                            (
-                                gpui_kit::transparent_black(),
-                                gpui_kit::transparent_black(),
-                                muted_fg,
-                            )
-                        };
+                            (active_neutral_bg, active_neutral_border, fg)
+                        }
+                    } else {
+                        (
+                            gpui_kit::transparent_black(),
+                            gpui_kit::transparent_black(),
+                            muted_fg,
+                        )
+                    };
 
-                        let final_fg = if disabled {
-                            text_fg.alpha(0.45)
-                        } else {
-                            text_fg
-                        };
+                    let final_fg = if disabled {
+                        text_fg.alpha(0.45)
+                    } else {
+                        text_fg
+                    };
 
-                        h_flex()
-                            .id(opt.id)
-                            .track_focus(&focus_handle)
-                            .role(Role::RadioButton)
-                            .aria_label(aria_label)
-                            .aria_selected(active)
-                            .items_center()
-                            .gap_1()
-                            .h_6()
-                            .px_2()
-                            .rounded(radius_md)
-                            .border_1()
-                            .border_color(border)
-                            .bg(bg)
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(final_fg)
-                            .when(is_focused, |el| el.focus_ring_style(window, cx))
-                            .when(!disabled, |el| {
-                                el.when(!active, |el| {
-                                    el.hover(move |s| s.bg(hover_bg).text_color(fg))
-                                })
-                                .on_click(move |_, window, cx| {
-                                    on_click(window, cx);
-                                })
-                                .on_key_down(
-                                    move |event, window, cx| {
-                                        if !event.keystroke.modifiers.modified()
-                                            && matches!(
-                                                event.keystroke.key.as_str(),
-                                                "enter" | "space"
-                                            )
-                                        {
+                    h_flex()
+                        .id(opt.id)
+                        .track_focus(&focus_handle)
+                        .role(Role::RadioButton)
+                        .aria_label(aria_label)
+                        .aria_selected(active)
+                        .items_center()
+                        .gap_1()
+                        .h_full()
+                        .px_2()
+                        .rounded(radius_md)
+                        .border_1()
+                        .border_color(border)
+                        .bg(bg)
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(final_fg)
+                        .when(is_focused, |el| el.focus_ring_style(window, cx))
+                        .when(!disabled, |el| {
+                            el.when(!active, |el| {
+                                el.hover(move |s| s.bg(hover_bg).text_color(fg))
+                            })
+                            .on_click(move |_, window, cx| {
+                                on_click(window, cx);
+                            })
+                            .on_key_down(move |event, window, cx| {
+                                if event.keystroke.modifiers.modified() {
+                                    return;
+                                }
+                                let count = nav_handles.len();
+                                match event.keystroke.key.as_str() {
+                                    "enter" | "space" => {
+                                        cx.stop_propagation();
+                                        on_click_key(window, cx);
+                                    }
+                                    "left" if count > 1 => {
+                                        if let Some(pos) = enabled_ix {
                                             cx.stop_propagation();
-                                            on_click_key(window, cx);
+                                            let prev = if pos == 0 { count - 1 } else { pos - 1 };
+                                            nav_handles[prev].focus(window, cx);
                                         }
-                                    },
-                                )
+                                    }
+                                    "right" if count > 1 => {
+                                        if let Some(pos) = enabled_ix {
+                                            cx.stop_propagation();
+                                            let next = (pos + 1) % count;
+                                            nav_handles[next].focus(window, cx);
+                                        }
+                                    }
+                                    "home" if count > 1 => {
+                                        cx.stop_propagation();
+                                        nav_handles[0].focus(window, cx);
+                                    }
+                                    "end" if count > 1 => {
+                                        cx.stop_propagation();
+                                        nav_handles[count - 1].focus(window, cx);
+                                    }
+                                    _ => {}
+                                }
                             })
-                            .when_some(opt.icon, |el, icon| {
-                                el.child(
-                                    Icon::new(icon).with_size(Size::XSmall).text_color(final_fg),
-                                )
-                            })
-                            .child(div().whitespace_nowrap().child(opt.label))
-                    }),
-            )
+                        })
+                        .when_some(opt.icon, |el, icon| {
+                            el.child(Icon::new(icon).with_size(Size::XSmall).text_color(final_fg))
+                        })
+                        .child(div().whitespace_nowrap().child(opt.label))
+                },
+            ))
     }
 }
