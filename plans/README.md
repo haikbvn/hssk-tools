@@ -55,7 +55,7 @@ Baseline verified at `3443084`: `.venv/bin/pytest -q` → 488 passed;
 | 017a | [Phase 1: foundation crates (`nexa-platform`, `nexa-sdk`, `nexa-tabular`, `nexa-batch`)](017a-foundation-crates.md) | P1 | L | 016 | DONE |
 | 017b | [Phase 2: `nexa-tool-hssk` extraction & cross-tool `nexa-app` runtime](017b-hssk-tool-and-app-runtime.md) | P1 | L | 017a | DONE |
 | 017c | [Phase 3: unified `nexa` CLI & workspace-first multi-tool `nexa-gui` shell](017c-cli-and-gui-shell.md) | P1 | L | 017b | DONE |
-| 017d | [Phase 4: cross-surface Tool Management (`nexa tools` CLI & `ToolManagerView` GUI)](017d-tool-management-cli-and-gui.md) | P1 | M | 017c | TODO |
+| 017d | [Phase 4: cross-surface Tool Management (`nexa tools` CLI & `ToolManagerView` GUI)](017d-tool-management-cli-and-gui.md) | P1 | M | 017c | DONE |
 | 017e | [Phase 5: legacy `hssk-*` removal, `.gitignore`, CI, packaging & docs cutover](017e-cutover-packaging-ci-and-docs.md) | P1 | M | 017d | TODO |
 
 Status values: TODO | IN PROGRESS | DONE | BLOCKED (with one-line reason) | REJECTED (with one-line rationale — finding fixed independently or approach abandoned)
