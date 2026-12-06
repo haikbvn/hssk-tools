@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use calamine::{Data, Reader, open_workbook_auto};
+use calamine::{Data, Range, Reader, open_workbook_auto};
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use indexmap::IndexMap;
 use serde_json::Value;
@@ -939,6 +939,76 @@ fn check_columns(
     Ok(())
 }
 
+/// Read all non-empty data rows from an already-loaded worksheet `range` according to `mapping`.
+///
+/// `path_label` is used only for diagnostic messages (missing/duplicate columns or missing header
+/// row). If `on_warning` is provided, non-fatal header diagnostics (unmapped Excel columns) are
+/// emitted through it at most once.
+pub fn read_rows_from_range<F>(
+    path_label: &Path,
+    range: &Range<Data>,
+    mapping: &MappingConfig,
+    mut on_warning: Option<F>,
+) -> Result<Vec<RawRow>, NexaError>
+where
+    F: FnMut(Msg),
+{
+    let effective_header_row = resolve_header_row(range, mapping);
+    let start_row = range.start().map(|(r, _)| r as usize).unwrap_or(0);
+    let mut headers: Vec<String> = Vec::new();
+    let mut ordered_headers: Vec<String> = Vec::new();
+    let mut found_header = false;
+    let mut rows: Vec<RawRow> = Vec::new();
+
+    for (offset, row_cells) in range.rows().enumerate() {
+        let r_idx = start_row + offset + 1; // 1-based Excel row index
+        if r_idx < effective_header_row {
+            continue;
+        }
+        if r_idx == effective_header_row {
+            headers = resolve_headers_at_row(range, effective_header_row, mapping);
+            ordered_headers = headers.iter().filter(|h| !h.is_empty()).cloned().collect();
+            found_header = true;
+            continue;
+        }
+        if effective_header_row >= 2
+            && r_idx == effective_header_row + 1
+            && is_template_hint_row(row_cells, &headers, mapping)
+        {
+            continue;
+        }
+        let values: Vec<CellValue> = row_cells.iter().map(data_to_cell_value).collect();
+        if values.iter().all(CellValue::is_blank) {
+            continue;
+        }
+        let mut raw: IndexMap<String, CellValue> = IndexMap::with_capacity(ordered_headers.len());
+        for (h, v) in headers.iter().zip(values) {
+            if !h.is_empty() {
+                raw.insert(h.clone(), v);
+            }
+        }
+        rows.push(RawRow::new(r_idx, ordered_headers.clone(), raw));
+    }
+
+    if !found_header || headers.is_empty() {
+        return Err(NexaError::Config(format!(
+            "No header row found at row {} in {}",
+            effective_header_row,
+            path_label.display()
+        )));
+    }
+
+    check_columns(&headers, mapping, path_label)?;
+
+    if let Some(cb) = on_warning.as_mut() {
+        for warning in check_headers(&headers, mapping) {
+            cb(warning);
+        }
+    }
+
+    Ok(rows)
+}
+
 /// Read all non-empty data rows from `path` according to `mapping`.
 ///
 /// If `on_warning` is provided, non-fatal header diagnostics (unmapped Excel columns) are
@@ -946,7 +1016,7 @@ fn check_columns(
 pub fn read_rows<F>(
     path: &Path,
     mapping: &MappingConfig,
-    mut on_warning: Option<F>,
+    on_warning: Option<F>,
 ) -> Result<Vec<RawRow>, NexaError>
 where
     F: FnMut(Msg),
@@ -989,60 +1059,7 @@ where
         ))
     })?;
 
-    let effective_header_row = resolve_header_row(&range, mapping);
-    let start_row = range.start().map(|(r, _)| r as usize).unwrap_or(0);
-    let mut headers: Vec<String> = Vec::new();
-    let mut found_header = false;
-    let mut rows: Vec<RawRow> = Vec::new();
-
-    for (offset, row_cells) in range.rows().enumerate() {
-        let r_idx = start_row + offset + 1; // 1-based Excel row index
-        if r_idx < effective_header_row {
-            continue;
-        }
-        if r_idx == effective_header_row {
-            headers = resolve_headers_at_row(&range, effective_header_row, mapping);
-            found_header = true;
-            continue;
-        }
-        if effective_header_row >= 2
-            && r_idx == effective_header_row + 1
-            && is_template_hint_row(row_cells, &headers, mapping)
-        {
-            continue;
-        }
-        let values: Vec<CellValue> = row_cells.iter().map(data_to_cell_value).collect();
-        if values.iter().all(CellValue::is_blank) {
-            continue;
-        }
-        let mut raw: IndexMap<String, CellValue> = IndexMap::new();
-        for (h, v) in headers.iter().zip(values) {
-            if !h.is_empty() {
-                raw.insert(h.clone(), v);
-            }
-        }
-        let ordered_headers: Vec<String> =
-            headers.iter().filter(|h| !h.is_empty()).cloned().collect();
-        rows.push(RawRow::new(r_idx, ordered_headers, raw));
-    }
-
-    if !found_header || headers.is_empty() {
-        return Err(NexaError::Config(format!(
-            "No header row found at row {} in {}",
-            effective_header_row,
-            path.display()
-        )));
-    }
-
-    check_columns(&headers, mapping, path)?;
-
-    if let Some(cb) = on_warning.as_mut() {
-        for warning in check_headers(&headers, mapping) {
-            cb(warning);
-        }
-    }
-
-    Ok(rows)
+    read_rows_from_range(path, &range, mapping, on_warning)
 }
 
 #[cfg(test)]
@@ -1216,5 +1233,86 @@ mod tests {
             Data::String("Số nguyên\n30–220".to_string()),
         ];
         assert!(is_template_hint_row(&hint_row, &headers, &mapping));
+    }
+
+    #[test]
+    fn read_rows_from_range_matches_read_rows_and_omits_blank_headers() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("range_parity.xlsx");
+        let mut wb = Workbook::new();
+        let ws = wb.add_worksheet();
+        // Header row with an intentionally blank column in the middle and an extra unmapped column
+        ws.write_string(0, 0, "Mã định danh").unwrap();
+        ws.write_string(0, 1, "Ngày khám").unwrap();
+        // col 2 intentionally blank
+        ws.write_string(0, 3, "Mạch").unwrap();
+        ws.write_string(0, 4, "Cột lạ").unwrap();
+        // Two data rows
+        ws.write_string(1, 0, "001090000001").unwrap();
+        ws.write_string(1, 1, "17/06/2026").unwrap();
+        ws.write_string(1, 2, "ignored").unwrap();
+        ws.write_number(1, 3, 72.0).unwrap();
+        ws.write_string(1, 4, "extra1").unwrap();
+
+        ws.write_string(2, 0, "001090000002").unwrap();
+        ws.write_string(2, 1, "18/06/2026").unwrap();
+        ws.write_number(2, 3, 78.0).unwrap();
+        wb.save(&path).unwrap();
+
+        let mapping = sample_mapping();
+        let mut direct_warnings = Vec::new();
+        let direct_rows = read_rows(&path, &mapping, Some(|m| direct_warnings.push(m))).unwrap();
+
+        let mut loaded = open_workbook_auto(&path).unwrap();
+        let first_sheet = loaded.sheet_names()[0].clone();
+        let range = loaded.worksheet_range(&first_sheet).unwrap();
+        let mut range_warnings = Vec::new();
+        let range_rows =
+            read_rows_from_range(&path, &range, &mapping, Some(|m| range_warnings.push(m)))
+                .unwrap();
+
+        assert_eq!(range_rows, direct_rows);
+        assert_eq!(range_warnings, direct_warnings);
+        assert_eq!(range_warnings.len(), 1);
+        assert_eq!(range_warnings[0].code, MessageCode::LogUnmappedColumns);
+        assert_eq!(range_rows.len(), 2);
+        let expected_headers = vec![
+            "Mã định danh".to_string(),
+            "Ngày khám".to_string(),
+            "Mạch".to_string(),
+            "Cột lạ".to_string(),
+        ];
+        assert_eq!(range_rows[0].headers, expected_headers);
+        assert_eq!(range_rows[1].headers, expected_headers);
+
+        // Missing column diagnostic uses path_label file name
+        let mut strict_mapping = mapping;
+        strict_mapping.columns.insert(
+            "Thiếu cột".to_string(),
+            ColumnSpec {
+                target: "temperature".to_string(),
+                col_type: ColumnType::Float,
+                required: false,
+                out_format: "%d/%m/%Y %H:%M:%S".to_string(),
+                default_time: None,
+                options: Vec::new(),
+                strict: None,
+            },
+        );
+        let err = read_rows_from_range::<fn(Msg)>(
+            Path::new("/virtual/labeled.xlsx"),
+            &range,
+            &strict_mapping,
+            None,
+        )
+        .unwrap_err();
+        let msg = err
+            .msg()
+            .expect("expected structured FileMissingColumns error");
+        assert_eq!(msg.code, MessageCode::FileMissingColumns);
+        assert_eq!(
+            msg.params.get("name"),
+            Some(&Value::String("labeled.xlsx".to_string()))
+        );
     }
 }

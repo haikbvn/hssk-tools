@@ -634,8 +634,9 @@ impl ResultTableModel {
         self.all_rows.append(&mut self.pending_rows);
 
         if self.is_default_sort() {
+            let needle = self.filter_text.trim().to_lowercase();
             for idx in first_idx..self.all_rows.len() {
-                if self.row_matches(&self.all_rows[idx]) {
+                if self.row_matches(&self.all_rows[idx], &needle) {
                     self.visible_indices.push(idx);
                 }
             }
@@ -789,14 +790,13 @@ impl ResultTableModel {
         Ok(())
     }
 
-    fn row_matches(&self, row: &ResultRow) -> bool {
+    fn row_matches(&self, row: &ResultRow, needle: &str) -> bool {
         if self.problems_only && !row.is_problem {
             return false;
         }
         if self.status_filter != StatusFilterKey::All && row.status_key != self.status_filter {
             return false;
         }
-        let needle = self.filter_text.trim().to_lowercase();
         if needle.is_empty() {
             return true;
         }
@@ -804,7 +804,7 @@ impl ResultTableModel {
             if row
                 .logical_cell(logical, self.lang)
                 .to_lowercase()
-                .contains(&needle)
+                .contains(needle)
             {
                 return true;
             }
@@ -813,8 +813,9 @@ impl ResultTableModel {
     }
 
     fn rebuild_visible(&mut self) {
+        let needle = self.filter_text.trim().to_lowercase();
         self.visible_indices = (0..self.all_rows.len())
-            .filter(|&i| self.row_matches(&self.all_rows[i]))
+            .filter(|&i| self.row_matches(&self.all_rows[i], &needle))
             .collect();
         self.sort_visible();
     }
@@ -825,18 +826,35 @@ impl ResultTableModel {
         let lang = self.lang;
         let rows = &self.all_rows;
 
-        self.visible_indices.sort_by(|&a, &b| {
-            let ra = &rows[a];
-            let rb = &rows[b];
-            let ord = if logical_col == 0 {
-                ra.row_index.cmp(&rb.row_index)
-            } else {
-                let ca = ra.logical_cell(logical_col, lang).to_lowercase();
-                let cb = rb.logical_cell(logical_col, lang).to_lowercase();
-                ca.cmp(&cb).then_with(|| ra.row_index.cmp(&rb.row_index))
-            };
+        if logical_col == 0 {
+            self.visible_indices.sort_by(|&a, &b| {
+                let ord = rows[a].row_index.cmp(&rows[b].row_index);
+                if desc { ord.reverse() } else { ord }
+            });
+            return;
+        }
+
+        let mut keyed: Vec<(usize, String)> = self
+            .visible_indices
+            .iter()
+            .map(|&idx| {
+                (
+                    idx,
+                    rows[idx].logical_cell(logical_col, lang).to_lowercase(),
+                )
+            })
+            .collect();
+
+        keyed.sort_by(|(a_idx, a_key), (b_idx, b_key)| {
+            let ord = a_key
+                .cmp(b_key)
+                .then_with(|| rows[*a_idx].row_index.cmp(&rows[*b_idx].row_index));
             if desc { ord.reverse() } else { ord }
         });
+
+        self.visible_indices.clear();
+        self.visible_indices
+            .extend(keyed.into_iter().map(|(idx, _)| idx));
     }
 }
 
@@ -1046,8 +1064,7 @@ impl TableDelegate for ResultsTableDelegate {
         let col_ix = self.last_clicked_col;
         let cell_val = self.model.cell_text_visible(row_ix, col_ix);
         let row_val = self.model.row_tsv(row_ix);
-        let all_val = self.model.all_visible_tsv();
-        let _ = cx;
+        let weak_table = cx.entity().downgrade();
 
         menu.item(
             PopupMenuItem::new(tr(lang, TextKey::CtxCopyCell))
@@ -1070,7 +1087,10 @@ impl TableDelegate for ResultsTableDelegate {
             PopupMenuItem::new(tr(lang, TextKey::CtxCopyAll))
                 .icon(Icon::new(IconName::Copy))
                 .on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(all_val.clone()));
+                    if let Some(table) = weak_table.upgrade() {
+                        let all_val = table.read(cx).delegate().model.all_visible_tsv();
+                        cx.write_to_clipboard(ClipboardItem::new_string(all_val));
+                    }
                 }),
         )
     }
@@ -2522,7 +2542,7 @@ impl Render for ResultsPanel {
                                 .icon(IconName::FileSpreadsheet)
                                 .label(tr(lang, TextKey::BtnOpenResults))
                                 .on_click(move |_, _, _| {
-                                    let _ = open::that(&results_path);
+                                    let _ = open::that_detached(&results_path);
                                 }),
                         )
                     })
@@ -2548,7 +2568,7 @@ impl Render for ResultsPanel {
                                             ))
                                             .icon(Icon::new(IconName::TriangleAlert))
                                             .on_click(move |_, _, _| {
-                                                let _ = open::that(&path);
+                                                let _ = open::that_detached(&path);
                                             }),
                                         );
                                 }
@@ -2558,7 +2578,7 @@ impl Render for ResultsPanel {
                                         PopupMenuItem::new(tr(lang, TextKey::BtnOpenReport))
                                             .icon(Icon::new(IconName::FolderOpen))
                                             .on_click(move |_, _, _| {
-                                                let _ = open::that(&dir);
+                                                let _ = open::that_detached(&dir);
                                             }),
                                     );
                                 }
@@ -3127,5 +3147,208 @@ mod tests {
         assert!(model.is_default_sort());
         assert_eq!(model.row_index_at_visible(0), Some(1));
         assert_eq!(model.row_index_at_visible(1), Some(5));
+    }
+
+    fn reference_visible_row_indices(
+        rows: &[ResultRow],
+        visible_cols: &[usize],
+        lang: Language,
+        filter: (&str, StatusFilterKey, bool),
+        sort: (usize, ColumnSort),
+    ) -> Vec<usize> {
+        let (filter_text, status_filter, problems_only) = filter;
+        let (sort_logical_col, sort_order) = sort;
+        let needle = filter_text.trim().to_lowercase();
+        let mut indices: Vec<usize> = (0..rows.len())
+            .filter(|&i| {
+                let row = &rows[i];
+                if problems_only && !row.is_problem {
+                    return false;
+                }
+                if status_filter != StatusFilterKey::All && row.status_key != status_filter {
+                    return false;
+                }
+                if needle.is_empty() {
+                    return true;
+                }
+                visible_cols.iter().any(|&logical| {
+                    row.logical_cell(logical, lang)
+                        .to_lowercase()
+                        .contains(&needle)
+                })
+            })
+            .collect();
+
+        let desc = sort_order == ColumnSort::Descending;
+        indices.sort_by(|&a, &b| {
+            let ra = &rows[a];
+            let rb = &rows[b];
+            let ord = if sort_logical_col == 0 {
+                ra.row_index.cmp(&rb.row_index)
+            } else {
+                let ca = ra.logical_cell(sort_logical_col, lang).to_lowercase();
+                let cb = rb.logical_cell(sort_logical_col, lang).to_lowercase();
+                ca.cmp(&cb).then_with(|| ra.row_index.cmp(&rb.row_index))
+            };
+            if desc { ord.reverse() } else { ord }
+        });
+
+        indices.into_iter().map(|i| rows[i].row_index).collect()
+    }
+
+    #[test]
+    fn sort_visible_and_rebuild_visible_match_reference_across_vi_and_en() {
+        let sample_rows = || -> Vec<ResultRow> {
+            let mut o1 = make_outcome(12, "Alpha", RowStatus::Failed, "Lỗi Đỗ Văn A");
+            o1.patient_id = Some(json!("PT-200"));
+            o1.record_id = Some(json!("REC-10"));
+
+            let mut o2 = make_outcome(3, "alpha", RowStatus::Failed, "lỗi đỗ văn a");
+            o2.patient_id = Some(json!("pt-200"));
+            o2.record_id = Some(json!("REC-02"));
+
+            let mut o3 = make_outcome(25, "Bình", RowStatus::Created, "Hoàn thành");
+            o3.patient_id = Some(json!("PT-050"));
+            o3.record_id = Some(json!("REC-02"));
+
+            let mut o4 = make_outcome(7, "bình", RowStatus::PendingVerify, "Chờ xác minh");
+            o4.patient_id = Some(json!("PT-300"));
+            o4.record_id = None;
+
+            let mut o5 = make_outcome(19, "Đỗ-01", RowStatus::NoPatient, "Missing Patient");
+            o5.patient_id = None;
+            o5.record_id = None;
+
+            let mut o6 = make_outcome(1, "Zebra", RowStatus::SkippedAlready, "duplicate");
+            o6.patient_id = Some(json!("PT-100"));
+            o6.record_id = Some(json!("REC-99"));
+
+            [o1, o2, o3, o4, o5, o6]
+                .iter()
+                .map(ResultRow::from_outcome)
+                .collect()
+        };
+
+        for lang in [Language::Vi, Language::En] {
+            let rows = sample_rows();
+            let mut model = ResultTableModel::new(lang);
+            for row in rows.clone() {
+                model.enqueue(row);
+            }
+            model.flush_pending();
+
+            // Multi-column sort across every visible column in Ascending, Descending, and Default.
+            let col_ids = model.visible_column_ids();
+            for (visible_col_ix, &logical_col) in col_ids.iter().enumerate() {
+                for order in [
+                    ColumnSort::Ascending,
+                    ColumnSort::Descending,
+                    ColumnSort::Default,
+                ] {
+                    model.set_sort(visible_col_ix, order);
+                    let (expected_logical, expected_order) = if order == ColumnSort::Default {
+                        (0, ColumnSort::Ascending)
+                    } else {
+                        (logical_col, order)
+                    };
+                    let actual: Vec<usize> = (0..model.visible_count())
+                        .filter_map(|i| model.row_index_at_visible(i))
+                        .collect();
+                    let expected = reference_visible_row_indices(
+                        &rows,
+                        col_ids,
+                        lang,
+                        ("", StatusFilterKey::All, false),
+                        (expected_logical, expected_order),
+                    );
+                    assert_eq!(
+                        actual, expected,
+                        "sort mismatch for lang={lang:?} col={logical_col} order={order:?}"
+                    );
+                }
+            }
+
+            // Explicit tie-breaking checks on identifier column (col 1):
+            // "alpha" (row 3) and "Alpha" (row 12) tie on lowercase key;
+            // "bình" (row 7) and "Bình" (row 25) tie on lowercase key.
+            model.set_sort(1, ColumnSort::Ascending);
+            let asc_rows: Vec<usize> = (0..model.visible_count())
+                .filter_map(|i| model.row_index_at_visible(i))
+                .collect();
+            assert_eq!(asc_rows, vec![3, 12, 7, 25, 1, 19]);
+
+            model.set_sort(1, ColumnSort::Descending);
+            let desc_rows: Vec<usize> = (0..model.visible_count())
+                .filter_map(|i| model.row_index_at_visible(i))
+                .collect();
+            assert_eq!(desc_rows, vec![19, 1, 25, 7, 12, 3]);
+
+            // Case-insensitive + whitespace-trimmed filtering across both languages,
+            // combined with problems_only, status_filter, and non-default sorting.
+            let localized_failed = rows[0].status_label(lang).to_uppercase();
+            let filter_cases = [
+                "",
+                "   ",
+                "  ALPHA ",
+                "  đỗ văn a  ",
+                "pt-200",
+                localized_failed.as_str(),
+            ];
+            for problems_only in [false, true] {
+                for status_filter in [
+                    StatusFilterKey::All,
+                    StatusFilterKey::Run(RowStatus::Failed),
+                    StatusFilterKey::Run(RowStatus::PendingVerify),
+                ] {
+                    model.set_problems_only(problems_only);
+                    model.set_status_filter(status_filter);
+                    for query in filter_cases {
+                        model.set_filter_text(query);
+                        for order in [ColumnSort::Ascending, ColumnSort::Descending] {
+                            model.set_sort(2, order);
+                            let actual: Vec<usize> = (0..model.visible_count())
+                                .filter_map(|i| model.row_index_at_visible(i))
+                                .collect();
+                            let expected = reference_visible_row_indices(
+                                &rows,
+                                col_ids,
+                                lang,
+                                (query, status_filter, problems_only),
+                                (2, order),
+                            );
+                            assert_eq!(
+                                actual, expected,
+                                "filter/sort mismatch for lang={lang:?} problems_only={problems_only} status={status_filter:?} query={query:?} order={order:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // Switching language triggers rebuild_visible + re-sort on localized status labels.
+        let mut model = ResultTableModel::new(Language::Vi);
+        for row in sample_rows() {
+            model.enqueue(row);
+        }
+        model.flush_pending();
+        let en_failed_label = model.visible_row(0).unwrap().status_label(Language::En);
+        model.set_filter_text(format!("  {}  ", en_failed_label.to_uppercase()));
+        assert_eq!(model.visible_count(), 0);
+        model.set_language(Language::En);
+        let en_rows: Vec<usize> = (0..model.visible_count())
+            .filter_map(|i| model.row_index_at_visible(i))
+            .collect();
+        assert_eq!(en_rows, vec![3, 12]);
+
+        // Incremental flush_pending on default sort honors active case-insensitive filter_text.
+        let mut stream = ResultTableModel::new(Language::Vi);
+        stream.set_filter_text("  ĐỖ-01  ");
+        for row in sample_rows() {
+            stream.enqueue(row);
+        }
+        assert_eq!(stream.flush_pending(), 6);
+        assert_eq!(stream.visible_count(), 1);
+        assert_eq!(stream.row_index_at_visible(0), Some(19));
     }
 }

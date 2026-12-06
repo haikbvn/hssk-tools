@@ -2273,3 +2273,133 @@ fn create_op_live_mode_rejects_column_dc_when_account_profile_missing() {
     assert_eq!(early.status, RowStatus::Invalid);
     assert!(transport.calls.is_empty());
 }
+
+#[test]
+fn catalog_cache_pre_normalized_repeated_lookups_and_ambiguity_checks() {
+    let mut t = MockTransport::with_json(vec![
+        // 1. exam types (g3 takes precedence over non-g3 with same code/name)
+        json!({ "data": [
+            { "id": 10, "groupType": 1, "code": "KSK", "nameVi": "Khám sức khỏe" },
+            { "id": 100, "groupType": 3, "code": "KSK", "nameVi": "Khám sức khỏe" },
+            { "id": 15, "groupType": 3, "code": "KSKDK", "nameVi": "Khám sức khỏe định kỳ" }
+        ] }),
+        // 2. exam objects (with and without "KSK:" prefix)
+        json!({ "data": [
+            { "objectId": 98, "codeVi": "98", "nameVi": "KSK: Khám sức khỏe học sinh, sinh viên" },
+            { "objectId": 104, "codeVi": "104", "nameVi": "Khám sức khỏe theo yêu cầu" }
+        ] }),
+        // 3. provinces (includes ambiguous stripped suffix "An Giang" vs "Tỉnh An Giang" and unique "Thành phố Hà Nội")
+        json!({ "data": [
+            { "provinceId": "01", "code": "01", "nameVi": "Thành phố Hà Nội" },
+            { "provinceId": "89A", "code": "89A", "nameVi": "Tỉnh An Giang" },
+            { "provinceId": "89B", "code": "89B", "nameVi": "Thành phố An Giang" }
+        ] }),
+        // 4. wards for province "01" (includes stripped prefixes + ambiguous pair)
+        json!({ "data": [
+            { "wardId": "00001", "code": "00001", "nameVi": "Phường Hoàn Kiếm" },
+            { "wardId": "00002", "code": "00002", "nameVi": "Đặc khu Bạch Long Vĩ" },
+            { "wardId": "00010", "code": "00010", "nameVi": "Xã Tân Lập" },
+            { "wardId": "00011", "code": "00011", "nameVi": "Phường Tân Lập" }
+        ] }),
+        // 5. jobs (composite label + ambiguous split name)
+        json!({ "data": [
+            { "jobId": 40, "code": "04", "nameVi": "04 - Công nhân" },
+            { "jobId": 50, "code": "05", "nameVi": "05 - Nông dân" },
+            { "jobId": 51, "code": "51", "nameVi": "51 - Nông dân" }
+        ] }),
+    ]);
+
+    let mut cache = CatalogCache::new();
+
+    // Repeated exam type lookups hit network only once
+    assert_eq!(
+        block_on_ready(cache.resolve_exam_type(&mut t, &json!("ksk"))).unwrap(),
+        100
+    );
+    assert_eq!(
+        block_on_ready(cache.resolve_exam_type(
+            &mut t,
+            &json!("Kha\u{0301}m su\u{031B}\u{0301}c kho\u{0309}e đi\u{0323}nh ky\u{0300}")
+        ))
+        .unwrap(),
+        15
+    );
+    assert_eq!(t.calls.len(), 1);
+
+    // Repeated exam object lookups (with/without KSK prefix, code, objectId) hit network only once
+    assert_eq!(
+        block_on_ready(
+            cache.resolve_exam_object(&mut t, &json!("Khám sức khỏe học sinh, sinh viên"))
+        )
+        .unwrap(),
+        json!(98)
+    );
+    assert_eq!(
+        block_on_ready(
+            cache.resolve_exam_object(&mut t, &json!("KSK: Khám sức khỏe theo yêu cầu"))
+        )
+        .unwrap(),
+        json!(104)
+    );
+    assert_eq!(
+        block_on_ready(cache.resolve_exam_object(&mut t, &json!("98"))).unwrap(),
+        json!(98)
+    );
+    assert_eq!(t.calls.len(), 2);
+
+    // Province lookups: exact, stripped ("Hà Nội", "TP Hà Nội"), and ambiguous stripped match
+    assert_eq!(
+        block_on_ready(cache.resolve_province(&mut t, "Hà Nội", "province")).unwrap(),
+        json!("01")
+    );
+    assert_eq!(
+        block_on_ready(cache.resolve_province(&mut t, "TP. Hà Nội", "province")).unwrap(),
+        json!("01")
+    );
+    assert_eq!(
+        block_on_ready(cache.resolve_province(&mut t, "Tỉnh An Giang", "province")).unwrap(),
+        json!("89A")
+    );
+    let ambig_prov =
+        block_on_ready(cache.resolve_province(&mut t, "An Giang", "province")).unwrap_err();
+    assert!(matches!(ambig_prov, NexaError::PayloadInvalid { .. }));
+    assert!(ambig_prov.to_string().contains("ambiguous catalog match"));
+    assert_eq!(t.calls.len(), 3);
+
+    // Ward lookups: stripped prefixes ("Hoàn Kiếm", "Bạch Long Vĩ"), exact ("Xã Tân Lập"), ambiguous ("Tân Lập")
+    assert_eq!(
+        block_on_ready(cache.resolve_ward(&mut t, &json!("01"), "Hoàn Kiếm", "ward")).unwrap(),
+        json!("00001")
+    );
+    assert_eq!(
+        block_on_ready(cache.resolve_ward(&mut t, &json!("01"), "Bạch Long Vĩ", "ward")).unwrap(),
+        json!("00002")
+    );
+    assert_eq!(
+        block_on_ready(cache.resolve_ward(&mut t, &json!("01"), "Xã Tân Lập", "ward")).unwrap(),
+        json!("00010")
+    );
+    let ambig_ward =
+        block_on_ready(cache.resolve_ward(&mut t, &json!("01"), "Tân Lập", "ward")).unwrap_err();
+    assert!(matches!(ambig_ward, NexaError::PayloadInvalid { .. }));
+    assert!(ambig_ward.to_string().contains("ambiguous catalog match"));
+    assert_eq!(t.calls.len(), 4);
+
+    // Job lookups: exact composite, bare name against composite catalog entry, code match, ambiguous split name
+    assert_eq!(
+        block_on_ready(cache.resolve_job(&mut t, "04 - Công nhân")).unwrap(),
+        json!(40)
+    );
+    assert_eq!(
+        block_on_ready(cache.resolve_job(&mut t, "Công nhân")).unwrap(),
+        json!(40)
+    );
+    assert_eq!(
+        block_on_ready(cache.resolve_job(&mut t, "05")).unwrap(),
+        json!(50)
+    );
+    let ambig_job = block_on_ready(cache.resolve_job(&mut t, "Nông dân")).unwrap_err();
+    assert!(matches!(ambig_job, NexaError::PayloadInvalid { .. }));
+    assert!(ambig_job.to_string().contains("ambiguous catalog match"));
+    assert_eq!(t.calls.len(), 5);
+}

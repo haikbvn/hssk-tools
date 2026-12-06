@@ -106,6 +106,8 @@ pub struct WorkspaceShellView {
 
     mounted_tools: BTreeMap<&'static str, Box<dyn GuiToolInstance>>,
     tool_snapshots: Vec<ManagedToolSnapshot>,
+    snapshot_gen: u64,
+    purge_in_flight: bool,
     updater: Entity<UpdaterController>,
     history_ctrl: Entity<HistoryController>,
     tool_manager_view: Entity<ToolManagerView>,
@@ -145,6 +147,20 @@ impl WorkspaceShellView {
             .map(|u| u.clone())
             .unwrap_or_default();
 
+        let (tool_snapshots, enabled_ids) = match services.tool_manager().list_snapshots(lang) {
+            Ok(snaps) => {
+                let enabled = snaps.iter().filter(|s| s.enabled).map(|s| s.id()).collect();
+                (snaps, enabled)
+            }
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    "failed to load tool preferences; falling back to all GUI tools"
+                );
+                (Vec::new(), services.gui_tools.tool_ids())
+            }
+        };
+
         let updater = cx
             .new(|_| UpdaterController::new(services.settings.clone(), services.tokio_rt.clone()));
         let history_ctrl = cx.new(|_| {
@@ -154,7 +170,7 @@ impl WorkspaceShellView {
             )
         });
         let tool_manager_view =
-            cx.new(|cx| ToolManagerView::new(lang, services.clone(), window, cx));
+            cx.new(|cx| ToolManagerView::new(lang, tool_snapshots.clone(), window, cx));
         let history_view = cx.new(|cx| {
             HistoryView::new(
                 lang,
@@ -167,19 +183,6 @@ impl WorkspaceShellView {
         let settings_view = cx.new(|cx| SettingsView::new(services.clone(), window, cx));
         let guide_view = cx.new(|cx| GuideView::new(lang, services.registry().clone(), cx));
 
-        let tool_snapshots = services
-            .tool_manager()
-            .list_snapshots(lang)
-            .unwrap_or_default();
-        let enabled_ids: Vec<&'static str> = if tool_snapshots.is_empty() {
-            Self::resolve_enabled_tool_ids(&services, lang)
-        } else {
-            tool_snapshots
-                .iter()
-                .filter(|s| s.enabled)
-                .map(|s| s.id())
-                .collect()
-        };
         let initial_target = Self::resolve_initial_target(
             &services,
             &enabled_ids,
@@ -297,6 +300,8 @@ impl WorkspaceShellView {
             sidebar_collapsed: initial_ui.sidebar_collapsed,
             mounted_tools: BTreeMap::new(),
             tool_snapshots,
+            snapshot_gen: 0,
+            purge_in_flight: false,
             updater,
             history_ctrl,
             tool_manager_view,
@@ -338,20 +343,6 @@ impl WorkspaceShellView {
             });
         }
         view
-    }
-
-    fn resolve_enabled_tool_ids(services: &AppServices, lang: Language) -> Vec<&'static str> {
-        match services.tool_manager().list_snapshots(lang) {
-            Ok(snaps) => snaps
-                .into_iter()
-                .filter(|s| s.enabled)
-                .map(|s| s.id())
-                .collect(),
-            Err(err) => {
-                tracing::warn!(error = %err, "failed to load tool preferences; falling back to all GUI tools");
-                services.gui_tools.tool_ids()
-            }
-        }
     }
 
     fn resolve_initial_target(
@@ -402,11 +393,36 @@ impl WorkspaceShellView {
             .nav_entries_for_tools(&enabled_ids, self.lang)
     }
 
-    fn refresh_tool_snapshots(&mut self, cx: &mut Context<Self>) {
-        if let Ok(snaps) = self.services.tool_manager().list_snapshots(self.lang) {
-            self.tool_snapshots = snaps;
-        }
+    fn refresh_tool_snapshots_async(&mut self, cx: &mut Context<Self>) {
         self.sync_busy_tools(cx);
+        self.snapshot_gen = self.snapshot_gen.wrapping_add(1);
+        let req_gen = self.snapshot_gen;
+        let tool_manager = self.services.tool_manager().clone();
+        let lang = self.lang;
+
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { tool_manager.list_snapshots(lang) })
+                .await;
+            match result {
+                Ok(snaps) => {
+                    let _ = this.update(cx, |view, cx| {
+                        if view.snapshot_gen != req_gen {
+                            return;
+                        }
+                        view.tool_snapshots = snaps.clone();
+                        view.tool_manager_view
+                            .update(cx, |v, cx| v.apply_snapshots(snaps, cx));
+                        cx.notify();
+                    });
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "failed to refresh tool snapshots in background");
+                }
+            }
+        })
+        .detach();
     }
 
     fn is_tool_busy(&self, tool_id: &str, cx: &App) -> bool {
@@ -459,8 +475,7 @@ impl WorkspaceShellView {
             }
             inst.on_tool_reset(&updated_ui, window, cx);
         }
-        self.refresh_tool_snapshots(cx);
-        self.tool_manager_view.update(cx, |v, cx| v.refresh(cx));
+        self.refresh_tool_snapshots_async(cx);
         cx.notify();
     }
 
@@ -492,8 +507,7 @@ impl WorkspaceShellView {
                 }
                 if let Err(err) = self.services.tool_manager().set_enabled(&tool_id, enabled) {
                     self.shell_notice = Some((ErrorBannerKind::Error, err.to_string(), None));
-                    self.refresh_tool_snapshots(cx);
-                    self.tool_manager_view.update(cx, |v, cx| v.refresh(cx));
+                    self.refresh_tool_snapshots_async(cx);
                     cx.notify();
                     return;
                 }
@@ -511,24 +525,21 @@ impl WorkspaceShellView {
                         self.activate_target(next, window, cx);
                     }
                 }
-                self.refresh_tool_snapshots(cx);
-                self.tool_manager_view.update(cx, |v, cx| v.refresh(cx));
+                self.refresh_tool_snapshots_async(cx);
                 cx.notify();
             }
             ToolManagerEvent::TogglePinned { tool_id, pinned } => {
                 if let Err(err) = self.services.tool_manager().set_pinned(&tool_id, pinned) {
                     self.shell_notice = Some((ErrorBannerKind::Error, err.to_string(), None));
                 }
-                self.refresh_tool_snapshots(cx);
-                self.tool_manager_view.update(cx, |v, cx| v.refresh(cx));
+                self.refresh_tool_snapshots_async(cx);
                 cx.notify();
             }
             ToolManagerEvent::MoveInSidebar { tool_id, dir } => {
                 if let Err(err) = self.services.tool_manager().move_in_sidebar(&tool_id, dir) {
                     self.shell_notice = Some((ErrorBannerKind::Error, err.to_string(), None));
                 }
-                self.refresh_tool_snapshots(cx);
-                self.tool_manager_view.update(cx, |v, cx| v.refresh(cx));
+                self.refresh_tool_snapshots_async(cx);
                 cx.notify();
             }
             ToolManagerEvent::OpenAuthDialog(tool_id) => {
@@ -549,8 +560,7 @@ impl WorkspaceShellView {
                 {
                     let _ = inst.open_auth_dialog(window, cx);
                 }
-                self.refresh_tool_snapshots(cx);
-                self.tool_manager_view.update(cx, |v, cx| v.refresh(cx));
+                self.refresh_tool_snapshots_async(cx);
                 cx.notify();
             }
             ToolManagerEvent::SignOutTool(tool_id) => {
@@ -571,8 +581,7 @@ impl WorkspaceShellView {
                 if let Some(inst) = self.mounted_tools.get_mut(tool_id.as_str()) {
                     inst.on_session_cleared(window, cx);
                 }
-                self.refresh_tool_snapshots(cx);
-                self.tool_manager_view.update(cx, |v, cx| v.refresh(cx));
+                self.refresh_tool_snapshots_async(cx);
                 cx.notify();
             }
             ToolManagerEvent::ClearCache(tool_id) => {
@@ -588,8 +597,7 @@ impl WorkspaceShellView {
                 if let Err(err) = self.services.tool_manager().reset_tool(&tool_id, scope) {
                     self.shell_notice = Some((ErrorBannerKind::Error, err.to_string(), None));
                 }
-                self.refresh_tool_snapshots(cx);
-                self.tool_manager_view.update(cx, |v, cx| v.refresh(cx));
+                self.refresh_tool_snapshots_async(cx);
                 cx.notify();
             }
             ToolManagerEvent::ResetPreferences {
@@ -610,7 +618,7 @@ impl WorkspaceShellView {
             }
             ToolManagerEvent::OpenFolder(path) => {
                 let _ = std::fs::create_dir_all(&path);
-                if let Err(err) = open::that(&path) {
+                if let Err(err) = open::that_detached(&path) {
                     self.shell_notice = Some((ErrorBannerKind::Error, err.to_string(), None));
                     cx.notify();
                 }
@@ -630,8 +638,7 @@ impl WorkspaceShellView {
             cx.notify();
             return;
         }
-        self.refresh_tool_snapshots(cx);
-        self.tool_manager_view.update(cx, |v, cx| v.refresh(cx));
+        self.refresh_tool_snapshots_async(cx);
         self.handle_history_artifact_request(req, window, cx);
     }
 
@@ -675,8 +682,7 @@ impl WorkspaceShellView {
         match ev {
             ToolShellEvent::RunCompleted => {
                 self.history_ctrl.update(cx, |h, cx| h.refresh(cx));
-                self.refresh_tool_snapshots(cx);
-                self.tool_manager_view.update(cx, |v, cx| v.refresh(cx));
+                self.refresh_tool_snapshots_async(cx);
             }
             ToolShellEvent::OpenGuide {
                 tool_id,
@@ -698,9 +704,12 @@ impl WorkspaceShellView {
                 self.shell_notice = Some((kind, message, None));
                 cx.notify();
             }
-            ToolShellEvent::StateChanged => {
-                self.refresh_tool_snapshots(cx);
-                self.tool_manager_view.update(cx, |v, cx| v.refresh(cx));
+            ToolShellEvent::ChromeChanged => {
+                self.sync_busy_tools(cx);
+                cx.notify();
+            }
+            ToolShellEvent::MetadataChanged => {
+                self.refresh_tool_snapshots_async(cx);
                 cx.notify();
             }
         }
@@ -851,7 +860,7 @@ impl WorkspaceShellView {
                 .update(cx, |s, cx| s.set_language(new_lang, cx));
             self.guide_view
                 .update(cx, |g, cx| g.set_language(new_lang, cx));
-            self.refresh_tool_snapshots(cx);
+            self.refresh_tool_snapshots_async(cx);
             cx.emit(WorkspaceEvent::LanguageChanged(new_lang));
             cx.notify();
         }
@@ -874,19 +883,31 @@ impl WorkspaceShellView {
         let Ok(base) = self.services.settings.output_dir() else {
             return;
         };
-        let old = find_old_runs(&base, self.services.settings.output_retention_days, None);
-        if old.is_empty() {
-            return;
-        }
-        let removed = purge_runs(&old);
-        if removed > 0 {
-            self.history_ctrl.update(cx, |h, cx| h.refresh(cx));
-            let msg = match self.lang {
-                Language::Vi => format!("Đã xoá {removed} thư mục báo cáo cũ khi khởi động."),
-                Language::En => format!("Removed {removed} old report folder(s) on launch."),
-            };
-            window.push_notification(Notification::info(msg), cx);
-        }
+        let days = self.services.settings.output_retention_days;
+        cx.spawn_in(window, async move |this, cx| {
+            let removed = cx
+                .background_executor()
+                .spawn(async move {
+                    let old = find_old_runs(&base, days, None);
+                    if old.is_empty() { 0 } else { purge_runs(&old) }
+                })
+                .await;
+            if removed > 0 {
+                let _ = this.update_in(cx, |view, window, cx| {
+                    view.history_ctrl.update(cx, |h, cx| h.refresh(cx));
+                    let msg = match view.lang {
+                        Language::Vi => {
+                            format!("Đã xoá {removed} thư mục báo cáo cũ khi khởi động.")
+                        }
+                        Language::En => {
+                            format!("Removed {removed} old report folder(s) on launch.")
+                        }
+                    };
+                    window.push_notification(Notification::info(msg), cx);
+                });
+            }
+        })
+        .detach();
     }
 
     fn handle_downloaded_update(
@@ -995,7 +1016,7 @@ impl WorkspaceShellView {
                     )
             });
         } else if cfg!(target_os = "macos") {
-            let _ = open::that(&path);
+            let _ = open::that_detached(&path);
             window.push_notification(
                 Notification::success(tr(self.lang, TextKey::UpdateInstallMacHint)),
                 cx,
@@ -1016,7 +1037,7 @@ impl WorkspaceShellView {
         match self.services.settings.output_dir() {
             Ok(dir) => {
                 let _ = std::fs::create_dir_all(&dir);
-                let _ = open::that(&dir);
+                let _ = open::that_detached(&dir);
             }
             Err(err) => {
                 self.shell_notice = Some((ErrorBannerKind::Error, err.to_string(), None));
@@ -1026,23 +1047,48 @@ impl WorkspaceShellView {
     }
 
     fn purge_old_reports_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if window.has_active_dialog(cx) {
+        if window.has_active_dialog(cx) || self.purge_in_flight {
             return;
         }
         let Ok(base) = self.services.settings.output_dir() else {
             return;
         };
         let days = self.services.settings.output_retention_days;
-        let old = find_old_runs(&base, days, None);
-        if old.is_empty() {
-            let msg = match self.lang {
-                Language::Vi => format!("Không có thư mục báo cáo nào cũ hơn {days} ngày."),
-                Language::En => format!("No report folders are older than {days} days."),
-            };
-            window.push_notification(Notification::info(msg), cx);
-            return;
-        }
+        self.purge_in_flight = true;
 
+        cx.spawn_in(window, async move |this, cx| {
+            let old = cx
+                .background_executor()
+                .spawn(async move { find_old_runs(&base, days, None) })
+                .await;
+            let _ = this.update_in(cx, |view, window, cx| {
+                view.purge_in_flight = false;
+                if old.is_empty() {
+                    let msg = match view.lang {
+                        Language::Vi => {
+                            format!("Không có thư mục báo cáo nào cũ hơn {days} ngày.")
+                        }
+                        Language::En => format!("No report folders are older than {days} days."),
+                    };
+                    window.push_notification(Notification::info(msg), cx);
+                    return;
+                }
+                if window.has_active_dialog(cx) {
+                    return;
+                }
+                view.open_purge_confirm_dialog(old, days, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn open_purge_confirm_dialog(
+        &mut self,
+        old: Vec<std::path::PathBuf>,
+        days: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let count = old.len();
         let lang = self.lang;
         let prompt = match lang {
@@ -1093,24 +1139,47 @@ impl WorkspaceShellView {
                                 .danger()
                                 .label(tr(lang, TextKey::BtnPurgeConfirm))
                                 .on_click(move |_, window, cx| {
-                                    let removed = purge_runs(&old_paths);
-                                    if removed > 0
-                                        && let Some(shell) = shell.upgrade()
-                                    {
-                                        shell.update(cx, |this, cx| {
-                                            this.history_ctrl.update(cx, |h, cx| h.refresh(cx));
-                                        });
-                                    }
-                                    let msg = match lang {
-                                        Language::Vi => {
-                                            format!("Đã xoá {removed} thư mục báo cáo cũ.")
-                                        }
-                                        Language::En => {
-                                            format!("Deleted {removed} old report folder(s).")
-                                        }
-                                    };
                                     window.close_dialog(cx);
-                                    window.push_notification(Notification::info(msg), cx);
+                                    let Some(shell) = shell.upgrade() else {
+                                        return;
+                                    };
+                                    let paths = old_paths.clone();
+                                    shell.update(cx, |view, cx| {
+                                        if view.purge_in_flight {
+                                            return;
+                                        }
+                                        view.purge_in_flight = true;
+                                        cx.spawn_in(window, async move |this, cx| {
+                                            let removed = cx
+                                                .background_executor()
+                                                .spawn(async move { purge_runs(&paths) })
+                                                .await;
+                                            let _ = this.update_in(cx, |view, window, cx| {
+                                                view.purge_in_flight = false;
+                                                if removed > 0 {
+                                                    view.history_ctrl
+                                                        .update(cx, |h, cx| h.refresh(cx));
+                                                }
+                                                let msg = match view.lang {
+                                                    Language::Vi => {
+                                                        format!(
+                                                            "Đã xoá {removed} thư mục báo cáo cũ."
+                                                        )
+                                                    }
+                                                    Language::En => {
+                                                        format!(
+                                                            "Deleted {removed} old report folder(s)."
+                                                        )
+                                                    }
+                                                };
+                                                window.push_notification(
+                                                    Notification::info(msg),
+                                                    cx,
+                                                );
+                                            });
+                                        })
+                                        .detach();
+                                    });
                                 }),
                         ),
                 )
@@ -1233,8 +1302,7 @@ impl WorkspaceShellView {
                 self.services.save_ui_settings();
             }
             NavTarget::ToolManager => {
-                self.refresh_tool_snapshots(cx);
-                self.tool_manager_view.update(cx, |v, cx| v.refresh(cx));
+                self.refresh_tool_snapshots_async(cx);
             }
             NavTarget::History => {
                 self.history_view.update(cx, |h, cx| h.refresh(cx));
@@ -1689,7 +1757,7 @@ impl WorkspaceShellView {
                             label: tr(lang, TextKey::UpdateLink).into(),
                             icon: Some(IconName::ExternalLink),
                             on_click: Rc::new(move |_, _| {
-                                let _ = open::that(&url);
+                                let _ = open::that_detached(&url);
                             }),
                         })
                         .on_dismiss("upd-dismiss-link", move |_, cx| {
@@ -1801,7 +1869,7 @@ impl WorkspaceShellView {
                             label: tr(lang, TextKey::UpdateOpenInBrowser).into(),
                             icon: Some(IconName::ExternalLink),
                             on_click: Rc::new(move |_, _| {
-                                let _ = open::that(&url);
+                                let _ = open::that_detached(&url);
                             }),
                         })
                         .on_dismiss("upd-dismiss-failed", move |_, cx| {
@@ -1863,7 +1931,7 @@ impl Render for WorkspaceShellView {
                             label: tr(lang, TextKey::UpdateOpenInBrowser).into(),
                             icon: Some(IconName::ExternalLink),
                             on_click: Rc::new(move |_, _| {
-                                let _ = open::that(&url);
+                                let _ = open::that_detached(&url);
                             }),
                         });
                     }

@@ -1019,7 +1019,7 @@ impl BatchWorkspaceView {
 
             let _ = this.update(cx, |view, cx| match res {
                 Ok(gen_res) => {
-                    let _ = open::that(&gen_res.path);
+                    let _ = open::that_detached(&gen_res.path);
                     let msg = format_template_saved_notice(view.lang, &gen_res);
                     view.set_notice(ErrorBannerKind::Success, msg, cx);
                 }
@@ -1965,7 +1965,7 @@ impl BatchWorkspaceView {
                                 .label(tr(lang, TextKey::BtnOpenExcelFile))
                                 .disabled(busy)
                                 .on_click(move |_, _, _| {
-                                    let _ = open::that(&path_to_open);
+                                    let _ = open::that_detached(&path_to_open);
                                 }),
                         )
                     })
@@ -2075,7 +2075,7 @@ impl BatchWorkspaceView {
                                     .label(tr(lang, TextKey::BtnOpenAutofilled))
                                     .disabled(busy)
                                     .on_click(move |_, _, _| {
-                                        let _ = open::that(&open_path);
+                                        let _ = open::that_detached(&open_path);
                                     }),
                             )
                             .child(

@@ -52,7 +52,7 @@ pub fn open_hssk_login_dialog(
                 }
                 services_finish.save_ui_settings();
                 window.close_dialog(cx);
-                emit_finish(ToolShellEvent::StateChanged, window, cx);
+                emit_finish(ToolShellEvent::MetadataChanged, window, cx);
             }
             HsskLoginEvent::Cancelled => {
                 window.close_dialog(cx);

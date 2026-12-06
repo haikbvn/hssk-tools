@@ -188,7 +188,7 @@ pub fn render_hssk_account_switcher(
                     PopupMenuItem::new(open_portal_label(lang))
                         .icon(Icon::new(IconName::ExternalLink))
                         .on_click(move |_, _, _| {
-                            let _ = open::that(&portal_url);
+                            let _ = open::that_detached(&portal_url);
                         }),
                 )
                 .item(
@@ -225,7 +225,7 @@ pub fn render_hssk_account_switcher(
                         PopupMenuItem::new(open_portal_label(lang))
                             .icon(Icon::new(IconName::ExternalLink))
                             .on_click(move |_, _, _| {
-                                let _ = open::that(&portal_url);
+                                let _ = open::that_detached(&portal_url);
                             }),
                     )
             }

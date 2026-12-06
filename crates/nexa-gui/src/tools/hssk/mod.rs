@@ -130,6 +130,7 @@ struct HsskToolCoordinator {
     session_error: Option<String>,
     token_low_warned: bool,
     token_expired_logged: bool,
+    token_expired_notified: bool,
     _subs: Vec<Subscription>,
     _ttl_task: Task<()>,
 }
@@ -153,17 +154,18 @@ impl HsskToolCoordinator {
                     this.session_error = None;
                     this.token_low_warned = false;
                     this.token_expired_logged = false;
-                    (this.emit)(ToolShellEvent::StateChanged, window, cx);
+                    this.token_expired_notified = false;
+                    (this.emit)(ToolShellEvent::MetadataChanged, window, cx);
                     cx.notify();
                 }
                 SessionEvent::ProfileRefreshed(ProfileOutcome::Loaded(_)) => {
                     this.profile_error = None;
-                    (this.emit)(ToolShellEvent::StateChanged, window, cx);
+                    (this.emit)(ToolShellEvent::MetadataChanged, window, cx);
                     cx.notify();
                 }
                 SessionEvent::ProfileRefreshed(ProfileOutcome::Unavailable { reason }) => {
                     this.profile_error = Some(reason.clone());
-                    (this.emit)(ToolShellEvent::StateChanged, window, cx);
+                    (this.emit)(ToolShellEvent::MetadataChanged, window, cx);
                     cx.notify();
                 }
                 SessionEvent::SignedOut => {
@@ -171,7 +173,8 @@ impl HsskToolCoordinator {
                     this.session_error = None;
                     this.token_low_warned = false;
                     this.token_expired_logged = false;
-                    (this.emit)(ToolShellEvent::StateChanged, window, cx);
+                    this.token_expired_notified = false;
+                    (this.emit)(ToolShellEvent::MetadataChanged, window, cx);
                     cx.notify();
                 }
                 SessionEvent::AuthFailed(err) => {
@@ -189,14 +192,14 @@ impl HsskToolCoordinator {
                             }
                         };
                         this.session_error = Some(msg);
-                        (this.emit)(ToolShellEvent::StateChanged, window, cx);
+                        (this.emit)(ToolShellEvent::MetadataChanged, window, cx);
                         cx.notify();
                     } else if matches!(
                         this.session.read(cx).state(),
                         SessionState::Authenticated { profile: None, .. }
                     ) {
                         this.profile_error = Some(err.to_string());
-                        (this.emit)(ToolShellEvent::StateChanged, window, cx);
+                        (this.emit)(ToolShellEvent::ChromeChanged, window, cx);
                         cx.notify();
                     }
                 }
@@ -241,11 +244,11 @@ impl HsskToolCoordinator {
         );
 
         let obs_batch = cx.observe_in(&batch_view, window, |this, _, window, cx| {
-            (this.emit)(ToolShellEvent::StateChanged, window, cx);
+            (this.emit)(ToolShellEvent::ChromeChanged, window, cx);
         });
 
         let obs_session = cx.observe_in(&session, window, |this, _, window, cx| {
-            (this.emit)(ToolShellEvent::StateChanged, window, cx);
+            (this.emit)(ToolShellEvent::MetadataChanged, window, cx);
         });
 
         // If a saved token was restored without a cached facility profile, try hydrating it
@@ -277,6 +280,12 @@ impl HsskToolCoordinator {
             }
         });
 
+        let skew = services.runtime.hssk().config().token_exp_skew;
+        let token_expired_notified = matches!(
+            session.read(cx).state(),
+            SessionState::Authenticated { token, .. } if !token.is_valid(skew)
+        );
+
         Self {
             lang,
             services,
@@ -286,6 +295,7 @@ impl HsskToolCoordinator {
             session_error: None,
             token_low_warned: false,
             token_expired_logged: false,
+            token_expired_notified,
             _subs: vec![sub_session, sub_batch, obs_batch, obs_session],
             _ttl_task: ttl_task,
         }
@@ -307,12 +317,13 @@ impl HsskToolCoordinator {
         self.session_error = None;
         self.token_low_warned = false;
         self.token_expired_logged = false;
+        self.token_expired_notified = false;
         cx.notify();
     }
 
     fn dismiss_session_error(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.session_error.take().is_some() {
-            (self.emit)(ToolShellEvent::StateChanged, window, cx);
+            (self.emit)(ToolShellEvent::ChromeChanged, window, cx);
             cx.notify();
         }
     }
@@ -322,11 +333,18 @@ impl HsskToolCoordinator {
             return;
         };
         let rem = token.seconds_remaining();
+        let skew = self.services.runtime.hssk().config().token_exp_skew;
         let lang = self.lang;
+        let mut auth_state_transitioned = false;
+        if !token.is_valid(skew) && !self.token_expired_notified {
+            self.token_expired_notified = true;
+            auth_state_transitioned = true;
+        }
         match rem {
             Some(s) if s <= 0 => {
                 if !self.token_expired_logged {
                     self.token_expired_logged = true;
+                    auth_state_transitioned = true;
                     let msg = match lang {
                         Language::Vi => {
                             "Phiên đăng nhập HSSK đã hết hạn — hãy đăng nhập lại trước khi chạy."
@@ -367,7 +385,12 @@ impl HsskToolCoordinator {
             }
             _ => {}
         }
-        (self.emit)(ToolShellEvent::StateChanged, window, cx);
+        let ev = if auth_state_transitioned {
+            ToolShellEvent::MetadataChanged
+        } else {
+            ToolShellEvent::ChromeChanged
+        };
+        (self.emit)(ev, window, cx);
     }
 }
 
@@ -733,14 +756,14 @@ impl GuiToolInstance for HsskGuiToolInstance {
         self.session.update(cx, |s, cx| s.mark_signed_out(cx));
         self.coordinator
             .update(cx, |coord, cx| coord.clear_session_flags(cx));
-        (self.emit)(ToolShellEvent::StateChanged, window, cx);
+        (self.emit)(ToolShellEvent::MetadataChanged, window, cx);
     }
 
     fn on_tool_reset(&mut self, ui: &UiSettings, window: &mut Window, cx: &mut App) {
         self.batch_view.update(cx, |view, cx| {
             view.reload_from_reset(ui, window, cx);
         });
-        (self.emit)(ToolShellEvent::StateChanged, window, cx);
+        (self.emit)(ToolShellEvent::MetadataChanged, window, cx);
     }
 }
 

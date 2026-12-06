@@ -641,6 +641,291 @@ fn sqlite_lookup_unique_record_id_by_prefix_handles_uniqueness_escapes_and_isola
 }
 
 #[test]
+fn sqlite_prefix_lookup_uses_primary_key_index_range_seek() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("prefix_seek.db");
+    let store = SqliteStore::open(&db_path).unwrap();
+    let ns = "hssk:health-checkup";
+
+    // Seed rows so the planner has realistic table state
+    for i in 0..50 {
+        store
+            .mark_done(
+                ns,
+                &format!("079090{i:06}|17/06/2026"),
+                Some(&format!("P-{i}")),
+                Some(&format!("REC-{i}")),
+                100.0 + i as f64,
+            )
+            .unwrap();
+    }
+
+    // Verify EXPLAIN QUERY PLAN uses PRIMARY KEY index range seek (not SCAN)
+    let conn = Connection::open(&db_path).unwrap();
+    let explain = |sql: &str, params: &[&dyn rusqlite::ToSql]| -> Vec<String> {
+        let mut stmt = conn.prepare(sql).unwrap();
+        let rows = stmt
+            .query_map(params, |row| row.get::<_, String>(3))
+            .unwrap();
+        rows.map(|r| r.unwrap()).collect()
+    };
+
+    let bounded_plan = explain(
+        "EXPLAIN QUERY PLAN
+         SELECT record_id FROM ledger_entries
+         WHERE namespace = ?1
+           AND dedup_key >= ?2
+           AND dedup_key < ?3
+           AND state = 'done'
+           AND record_id IS NOT NULL AND record_id != ''
+         LIMIT 2",
+        &[&ns, &"079090000010|", &"079090000010}"],
+    );
+    let bounded_joined = bounded_plan.join(" | ");
+    assert!(
+        bounded_joined.contains("SEARCH ledger_entries USING PRIMARY KEY"),
+        "expected PRIMARY KEY index seek in bounded plan, got: {bounded_joined}"
+    );
+    assert!(
+        bounded_joined.contains("dedup_key>?") && bounded_joined.contains("dedup_key<?"),
+        "expected bounded dedup_key range predicates in PRIMARY KEY seek, got: {bounded_joined}"
+    );
+    assert!(
+        !bounded_joined.contains("SCAN"),
+        "bounded prefix lookup must not perform table SCAN, got: {bounded_joined}"
+    );
+
+    let unbounded_plan = explain(
+        "EXPLAIN QUERY PLAN
+         SELECT record_id FROM ledger_entries
+         WHERE namespace = ?1
+           AND dedup_key >= ?2
+           AND state = 'done'
+           AND record_id IS NOT NULL AND record_id != ''
+         LIMIT 2",
+        &[&ns, &"\u{10FFFF}"],
+    );
+    let unbounded_joined = unbounded_plan.join(" | ");
+    assert!(
+        unbounded_joined.contains("SEARCH ledger_entries USING PRIMARY KEY"),
+        "expected PRIMARY KEY index seek in unbounded plan, got: {unbounded_joined}"
+    );
+    assert!(
+        unbounded_joined.contains("dedup_key>?"),
+        "expected lower-bound dedup_key range predicate in PRIMARY KEY seek, got: {unbounded_joined}"
+    );
+    assert!(
+        !unbounded_joined.contains("SCAN"),
+        "unbounded prefix lookup must not perform table SCAN, got: {unbounded_joined}"
+    );
+
+    // Multibyte Vietnamese UTF-8 prefixes (including adjacent Unicode scalar values Ệ U+1EC6 / ệ U+1EC7)
+    let ns_utf8 = "utf8:test";
+    store
+        .mark_done(
+            ns_utf8,
+            "Nguyễn Văn Á|17/06/2026",
+            Some("PV1"),
+            Some("REC-VN-1"),
+            200.0,
+        )
+        .unwrap();
+    store
+        .mark_done(
+            ns_utf8,
+            "Nguyễn Văn À|17/06/2026",
+            Some("PV2"),
+            Some("REC-VN-2"),
+            201.0,
+        )
+        .unwrap();
+    store
+        .mark_done(
+            ns_utf8,
+            "Phạm Thị Ệ|17/06/2026",
+            Some("PV3"),
+            Some("REC-VN-UPPER-E"),
+            202.0,
+        )
+        .unwrap();
+    store
+        .mark_done(
+            ns_utf8,
+            "Phạm Thị ệ|17/06/2026",
+            Some("PV4"),
+            Some("REC-VN-LOWER-E"),
+            203.0,
+        )
+        .unwrap();
+
+    assert_eq!(
+        store
+            .lookup_unique_record_id_by_prefix(ns_utf8, "Nguyễn Văn Á|")
+            .unwrap()
+            .as_deref(),
+        Some("REC-VN-1")
+    );
+    assert_eq!(
+        store
+            .lookup_unique_record_id_by_prefix(ns_utf8, "Nguyễn Văn ")
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .lookup_unique_record_id_by_prefix(ns_utf8, "Phạm Thị Ệ")
+            .unwrap()
+            .as_deref(),
+        Some("REC-VN-UPPER-E")
+    );
+    assert_eq!(
+        store
+            .lookup_unique_record_id_by_prefix(ns_utf8, "Phạm Thị ệ")
+            .unwrap()
+            .as_deref(),
+        Some("REC-VN-LOWER-E")
+    );
+
+    // Surrogate boundary (U+D7FF -> U+E000), UTF-8 width transitions, and high codepoints
+    let ns_bound = "boundary:test";
+    for (key, rec) in [
+        ("k\u{007F}|1", "REC-1B"),
+        ("k\u{0080}|1", "REC-2B"),
+        ("k\u{07FF}|1", "REC-2B-MAX"),
+        ("k\u{0800}|1", "REC-3B-MIN"),
+        ("k\u{FFFF}|1", "REC-3B-MAX"),
+        ("k\u{10000}|1", "REC-4B-MIN"),
+        ("s\u{D7FF}|1", "REC-SUR-LO"),
+        ("s\u{E000}|1", "REC-SUR-HI"),
+        ("h\u{10FFFE}|1", "REC-HI-PENULT"),
+        ("h\u{10FFFF}|1", "REC-HI-MAX"),
+        ("i|1", "REC-NEXT-CHAR"),
+    ] {
+        store
+            .mark_done(ns_bound, key, None, Some(rec), 300.0)
+            .unwrap();
+    }
+
+    assert_eq!(
+        store
+            .lookup_unique_record_id_by_prefix(ns_bound, "k\u{007F}")
+            .unwrap()
+            .as_deref(),
+        Some("REC-1B")
+    );
+    assert_eq!(
+        store
+            .lookup_unique_record_id_by_prefix(ns_bound, "k\u{07FF}")
+            .unwrap()
+            .as_deref(),
+        Some("REC-2B-MAX")
+    );
+    assert_eq!(
+        store
+            .lookup_unique_record_id_by_prefix(ns_bound, "k\u{FFFF}")
+            .unwrap()
+            .as_deref(),
+        Some("REC-3B-MAX")
+    );
+    assert_eq!(
+        store
+            .lookup_unique_record_id_by_prefix(ns_bound, "s\u{D7FF}")
+            .unwrap()
+            .as_deref(),
+        Some("REC-SUR-LO")
+    );
+    assert_eq!(
+        store
+            .lookup_unique_record_id_by_prefix(ns_bound, "s\u{E000}")
+            .unwrap()
+            .as_deref(),
+        Some("REC-SUR-HI")
+    );
+    assert_eq!(
+        store
+            .lookup_unique_record_id_by_prefix(ns_bound, "h\u{10FFFE}")
+            .unwrap()
+            .as_deref(),
+        Some("REC-HI-PENULT")
+    );
+    assert_eq!(
+        store
+            .lookup_unique_record_id_by_prefix(ns_bound, "h\u{10FFFF}")
+            .unwrap()
+            .as_deref(),
+        Some("REC-HI-MAX")
+    );
+
+    // All-char::MAX (\u{10FFFF}) prefix (unbounded upper = None)
+    let ns_max = "charmax:test";
+    store
+        .mark_done(ns_max, "\u{10FFFE}|1", None, Some("REC-BELOW-MAX"), 400.0)
+        .unwrap();
+    store
+        .mark_done(ns_max, "\u{10FFFF}|1", None, Some("REC-MAX-1"), 401.0)
+        .unwrap();
+    store
+        .mark_done(
+            ns_max,
+            "\u{10FFFF}\u{10FFFF}|1",
+            None,
+            Some("REC-MAX-2"),
+            402.0,
+        )
+        .unwrap();
+
+    assert_eq!(
+        store
+            .lookup_unique_record_id_by_prefix(ns_max, "\u{10FFFF}\u{10FFFF}")
+            .unwrap()
+            .as_deref(),
+        Some("REC-MAX-2")
+    );
+    assert_eq!(
+        store
+            .lookup_unique_record_id_by_prefix(ns_max, "\u{10FFFF}|")
+            .unwrap()
+            .as_deref(),
+        Some("REC-MAX-1")
+    );
+    assert_eq!(
+        store
+            .lookup_unique_record_id_by_prefix(ns_max, "\u{10FFFF}")
+            .unwrap(),
+        None
+    );
+
+    // Empty prefix matches existing LIKE '%' semantics (unique done row -> Some, 0 or >=2 -> None)
+    let ns_empty = "empty-prefix:test";
+    assert_eq!(
+        store
+            .lookup_unique_record_id_by_prefix(ns_empty, "")
+            .unwrap(),
+        None
+    );
+    store.mark_pending(ns_empty, "A|1", 500.0).unwrap();
+    store
+        .mark_done(ns_empty, "B|1", None, Some("REC-ONLY"), 501.0)
+        .unwrap();
+    assert_eq!(
+        store
+            .lookup_unique_record_id_by_prefix(ns_empty, "")
+            .unwrap()
+            .as_deref(),
+        Some("REC-ONLY")
+    );
+    store
+        .mark_done(ns_empty, "C|1", None, Some("REC-SECOND"), 502.0)
+        .unwrap();
+    assert_eq!(
+        store
+            .lookup_unique_record_id_by_prefix(ns_empty, "")
+            .unwrap(),
+        None
+    );
+}
+
+#[test]
 fn sqlite_tool_kv_crud_count_and_clear() {
     let store = SqliteStore::open_in_memory().unwrap();
 

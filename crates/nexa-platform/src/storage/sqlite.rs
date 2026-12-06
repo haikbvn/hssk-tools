@@ -175,6 +175,46 @@ fn tool_catalog_like_pattern(tool_id: &str) -> String {
     format!("{}:%", escape_like_literal(tool_id))
 }
 
+/// Compute the tightest valid UTF-8 upper bound `upper` such that, under UTF-8
+/// byte ordering (SQLite `BINARY` collation), `s.starts_with(prefix)` holds if
+/// and only if `s >= prefix && s < upper`.
+///
+/// Returns `None` when `prefix` is empty or consists solely of `char::MAX`
+/// (`\u{10FFFF}`), in which case `s >= prefix` alone is exact and no upper
+/// bound is needed.
+///
+/// Note: relies on `ledger_entries.dedup_key` using SQLite's default `BINARY`
+/// (UTF-8 byte) collation — do NOT add `COLLATE NOCASE` to `dedup_key`.
+fn next_utf8_prefix(prefix: &str) -> Option<String> {
+    let trimmed = prefix.trim_end_matches(char::MAX);
+    let last = trimmed.chars().next_back()?;
+    let next_u32 = match last as u32 {
+        0xD7FF => 0xE000,
+        code => code + 1,
+    };
+    let next_char = char::from_u32(next_u32)?;
+    let stem_len = trimmed.len() - last.len_utf8();
+    let mut upper = String::with_capacity(stem_len + next_char.len_utf8());
+    upper.push_str(&trimmed[..stem_len]);
+    upper.push(next_char);
+    Some(upper)
+}
+
+const LOOKUP_PREFIX_BOUNDED_SQL: &str = "SELECT record_id FROM ledger_entries
+ WHERE namespace = ?1
+   AND dedup_key >= ?2
+   AND dedup_key < ?3
+   AND state = 'done'
+   AND record_id IS NOT NULL AND record_id != ''
+ LIMIT 2";
+
+const LOOKUP_PREFIX_UNBOUNDED_SQL: &str = "SELECT record_id FROM ledger_entries
+ WHERE namespace = ?1
+   AND dedup_key >= ?2
+   AND state = 'done'
+   AND record_id IS NOT NULL AND record_id != ''
+ LIMIT 2";
+
 impl StateStore for SqliteStore {
     fn get_state(
         &self,
@@ -272,21 +312,27 @@ impl StateStore for SqliteStore {
         namespace: &str,
         dedup_key_prefix: &str,
     ) -> Result<Option<String>, StorageError> {
-        let pattern = format!("{}%", escape_like_literal(dedup_key_prefix));
+        let upper = next_utf8_prefix(dedup_key_prefix);
 
         let conn = self.lock_conn()?;
-        let mut stmt = conn.prepare(
-            "SELECT record_id FROM ledger_entries
-             WHERE namespace = ?1
-               AND state = 'done'
-               AND record_id IS NOT NULL AND record_id != ''
-               AND dedup_key LIKE ?2 ESCAPE '\\'
-             LIMIT 2",
-        )?;
-        let rows = stmt.query_map(params![namespace, pattern], |row| row.get::<_, String>(0))?;
         let mut matches = Vec::with_capacity(2);
-        for item in rows {
-            matches.push(item?);
+        if let Some(upper_bound) = upper {
+            let mut stmt = conn.prepare(LOOKUP_PREFIX_BOUNDED_SQL)?;
+            let rows = stmt
+                .query_map(params![namespace, dedup_key_prefix, upper_bound], |row| {
+                    row.get::<_, String>(0)
+                })?;
+            for item in rows {
+                matches.push(item?);
+            }
+        } else {
+            let mut stmt = conn.prepare(LOOKUP_PREFIX_UNBOUNDED_SQL)?;
+            let rows = stmt.query_map(params![namespace, dedup_key_prefix], |row| {
+                row.get::<_, String>(0)
+            })?;
+            for item in rows {
+                matches.push(item?);
+            }
         }
         if matches.len() == 1 {
             Ok(matches.into_iter().next())
@@ -777,5 +823,120 @@ impl StateStore for SqliteStore {
             params![tool_id],
         )?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::next_utf8_prefix;
+
+    #[test]
+    fn next_utf8_prefix_handles_ascii_multibyte_surrogate_and_max_boundaries() {
+        assert_eq!(next_utf8_prefix(""), None);
+        assert_eq!(next_utf8_prefix("\u{10FFFF}"), None);
+        assert_eq!(next_utf8_prefix("\u{10FFFF}\u{10FFFF}"), None);
+
+        assert_eq!(next_utf8_prefix("abc").as_deref(), Some("abd"));
+        assert_eq!(
+            next_utf8_prefix("079090001234|").as_deref(),
+            Some("079090001234}")
+        );
+
+        // UTF-8 byte-length transitions
+        assert_eq!(next_utf8_prefix("\u{007F}").as_deref(), Some("\u{0080}"));
+        assert_eq!(next_utf8_prefix("a\u{07FF}").as_deref(), Some("a\u{0800}"));
+        assert_eq!(next_utf8_prefix("a\u{FFFF}").as_deref(), Some("a\u{10000}"));
+
+        // Surrogate range 0xD800..=0xDFFF must be skipped
+        assert_eq!(next_utf8_prefix("\u{D7FF}").as_deref(), Some("\u{E000}"));
+        assert_eq!(
+            next_utf8_prefix("x\u{D7FF}\u{10FFFF}").as_deref(),
+            Some("x\u{E000}")
+        );
+
+        // Multibyte Vietnamese UTF-8 (Ệ = U+1EC6, ệ = U+1EC7)
+        assert_eq!(
+            next_utf8_prefix("Phạm Thị Ệ").as_deref(),
+            Some("Phạm Thị ệ")
+        );
+
+        // Trailing char::MAX carry-over
+        assert_eq!(next_utf8_prefix("a\u{10FFFF}").as_deref(), Some("b"));
+        assert_eq!(
+            next_utf8_prefix("a\u{10FFFF}\u{10FFFF}").as_deref(),
+            Some("b")
+        );
+        assert_eq!(
+            next_utf8_prefix("h\u{10FFFE}").as_deref(),
+            Some("h\u{10FFFF}")
+        );
+    }
+
+    #[test]
+    fn next_utf8_prefix_range_matches_starts_with_exactly() {
+        let prefixes = [
+            "",
+            "a",
+            "a\u{10FFFF}",
+            "a\u{10FFFF}\u{10FFFF}",
+            "s\u{D7FF}",
+            "s\u{D7FF}\u{10FFFF}",
+            "k\u{007F}",
+            "k\u{07FF}",
+            "k\u{FFFF}",
+            "Phạm Thị Ệ",
+            "\u{10FFFF}",
+            "\u{10FFFF}\u{10FFFF}",
+        ];
+        let candidates = [
+            "",
+            "a",
+            "a\u{0000}",
+            "a\u{10FFFE}",
+            "a\u{10FFFF}",
+            "a\u{10FFFF}x",
+            "a\u{10FFFF}\u{10FFFF}",
+            "a\u{10FFFF}\u{10FFFF}x",
+            "b",
+            "k\u{007F}",
+            "k\u{007F}z",
+            "k\u{0080}",
+            "k\u{07FF}z",
+            "k\u{0800}",
+            "k\u{FFFF}z",
+            "k\u{10000}",
+            "s\u{D7FE}",
+            "s\u{D7FF}",
+            "s\u{D7FF}x",
+            "s\u{D7FF}\u{10FFFF}",
+            "s\u{D7FF}\u{10FFFF}x",
+            "s\u{E000}",
+            "Phạm Thị Ệ",
+            "Phạm Thị Ệ|1",
+            "Phạm Thị ệ",
+            "\u{10FFFE}",
+            "\u{10FFFF}",
+            "\u{10FFFF}a",
+            "\u{10FFFF}\u{10FFFF}",
+            "\u{10FFFF}\u{10FFFF}a",
+        ];
+
+        for prefix in prefixes {
+            let upper = next_utf8_prefix(prefix);
+            for candidate in candidates {
+                let in_range = match upper.as_deref() {
+                    Some(hi) => {
+                        candidate.as_bytes() >= prefix.as_bytes()
+                            && candidate.as_bytes() < hi.as_bytes()
+                    }
+                    None => candidate.as_bytes() >= prefix.as_bytes(),
+                };
+                assert_eq!(
+                    in_range,
+                    candidate.starts_with(prefix),
+                    "mismatch for prefix={prefix:?}, upper={upper:?}, candidate={candidate:?}"
+                );
+            }
+        }
     }
 }

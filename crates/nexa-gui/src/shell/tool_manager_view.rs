@@ -32,7 +32,6 @@ use crate::shared::components::{
     EmptyState, PageHeader, StatusBadge, tool_category_title_key, tool_icon_to_icon_name,
 };
 use crate::shared::theme::{SemanticTone, dialog_width, recessed_bg, scaled_px};
-use crate::shell::root::AppServices;
 
 /// Filter tab inside [`ToolManagerView`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -57,6 +56,49 @@ pub fn elide_path_middle(text: &str, max_chars: usize) -> String {
     let prefix: String = chars[..head].iter().collect();
     let suffix: String = chars[chars.len() - tail..].iter().collect();
     format!("{prefix}…{suffix}")
+}
+
+/// Compute `(can_move_up, can_move_down)` for every tool snapshot in memory, matching
+/// `ToolManagementService::can_move_in_sidebar` semantics without querying SQLite:
+/// disabled tools return `(false, false)`, pinned enabled tools share a single `Pinned` group,
+/// and unpinned enabled tools are grouped by `ToolCategory`, each ordered by
+/// `(sort_order.unwrap_or(i64::MAX), registration_index)`.
+pub(crate) fn compute_move_caps(snaps: &[ManagedToolSnapshot]) -> HashMap<String, (bool, bool)> {
+    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+    enum SidebarGroup {
+        Pinned,
+        Category(ToolCategory),
+    }
+
+    let mut caps = HashMap::with_capacity(snaps.len());
+    let mut groups: HashMap<SidebarGroup, Vec<(&str, i64, usize)>> = HashMap::new();
+
+    for snap in snaps {
+        if !snap.enabled {
+            caps.insert(snap.id().to_string(), (false, false));
+            continue;
+        }
+        let key = if snap.pinned {
+            SidebarGroup::Pinned
+        } else {
+            SidebarGroup::Category(snap.category())
+        };
+        groups.entry(key).or_default().push((
+            snap.id(),
+            snap.sort_order.unwrap_or(i64::MAX),
+            snap.registration_index,
+        ));
+    }
+
+    for mut peers in groups.into_values() {
+        peers.sort_by_key(|&(_, sort_order, reg_idx)| (sort_order, reg_idx));
+        let len = peers.len();
+        for (pos, (id, _, _)) in peers.into_iter().enumerate() {
+            caps.insert(id.to_string(), (pos > 0, pos + 1 < len));
+        }
+    }
+
+    caps
 }
 
 /// Filter [`ManagedToolSnapshot`]s by active [`ToolFilterTab`], optional [`ToolCategory`], and
@@ -174,7 +216,6 @@ impl Render for ResetConfirmState {
 /// Master–detail tool curation, capability inspection, auth overview, and safe maintenance view.
 pub struct ToolManagerView {
     lang: Language,
-    services: AppServices,
     snapshots: Vec<ManagedToolSnapshot>,
     move_caps: HashMap<String, (bool, bool)>,
     busy_tools: HashSet<String>,
@@ -193,7 +234,7 @@ impl EventEmitter<ToolManagerEvent> for ToolManagerView {}
 impl ToolManagerView {
     pub fn new(
         lang: Language,
-        services: AppServices,
+        initial_snapshots: Vec<ManagedToolSnapshot>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -217,7 +258,6 @@ impl ToolManagerView {
 
         let mut view = Self {
             lang,
-            services,
             snapshots: Vec::new(),
             move_caps: HashMap::new(),
             busy_tools: HashSet::new(),
@@ -230,7 +270,7 @@ impl ToolManagerView {
             list_focus_handle: cx.focus_handle().tab_stop(true),
             _subs: vec![sub_search],
         };
-        view.reload_snapshots();
+        view.apply_snapshots_inner(initial_snapshots);
         view
     }
 
@@ -241,7 +281,6 @@ impl ToolManagerView {
             self.search_input.update(cx, |state, cx| {
                 state.set_placeholder(placeholder, window, cx);
             });
-            self.reload_snapshots();
             cx.notify();
         }
     }
@@ -253,23 +292,16 @@ impl ToolManagerView {
         }
     }
 
-    pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.reload_snapshots();
+    /// Apply preloaded snapshots pushed from `WorkspaceShellView`, computing sidebar move
+    /// capabilities in memory with zero SQLite queries.
+    pub fn apply_snapshots(&mut self, snaps: Vec<ManagedToolSnapshot>, cx: &mut Context<Self>) {
+        self.apply_snapshots_inner(snaps);
         cx.notify();
     }
 
-    fn reload_snapshots(&mut self) {
-        let Ok(snaps) = self.services.tool_manager().list_snapshots(self.lang) else {
-            return;
-        };
-        let mut caps = HashMap::with_capacity(snaps.len());
-        for snap in &snaps {
-            if let Ok(pair) = self.services.tool_manager().can_move_in_sidebar(snap.id()) {
-                caps.insert(snap.id().to_string(), pair);
-            }
-        }
+    fn apply_snapshots_inner(&mut self, snaps: Vec<ManagedToolSnapshot>) {
+        self.move_caps = compute_move_caps(&snaps);
         self.snapshots = snaps;
-        self.move_caps = caps;
 
         let selection_valid = self
             .selected_tool_id
@@ -1748,5 +1780,133 @@ mod tests {
         assert!(vi_elided.contains('…'));
         assert!(vi_elided.starts_with("/Users/hải-nguyễn/"));
         assert!(vi_elided.ends_with("/thư-mục-xuất/hssk"));
+    }
+
+    #[test]
+    fn compute_move_caps_matches_sidebar_grouping_and_disabled_rules() {
+        let mut pin_portal = mock_snapshot(
+            "pin-portal",
+            "pin-portal",
+            "Pinned Portal",
+            "",
+            ToolCategory::PortalIntegrations,
+            true,
+            true,
+            vec![],
+        );
+        pin_portal.sort_order = Some(1);
+        pin_portal.registration_index = 0;
+
+        let mut pin_local = mock_snapshot(
+            "pin-local",
+            "pin-local",
+            "Pinned Local",
+            "",
+            ToolCategory::LocalUtilities,
+            true,
+            true,
+            vec![],
+        );
+        pin_local.sort_order = Some(0);
+        pin_local.registration_index = 1;
+
+        let mut pin_disabled = mock_snapshot(
+            "pin-disabled",
+            "pin-disabled",
+            "Pinned Disabled",
+            "",
+            ToolCategory::DataAndReports,
+            false,
+            true,
+            vec![],
+        );
+        pin_disabled.sort_order = Some(2);
+        pin_disabled.registration_index = 2;
+
+        let mut portal_a = mock_snapshot(
+            "portal-a",
+            "portal-a",
+            "Portal A",
+            "",
+            ToolCategory::PortalIntegrations,
+            true,
+            false,
+            vec![],
+        );
+        portal_a.registration_index = 3;
+
+        let mut portal_disabled = mock_snapshot(
+            "portal-disabled",
+            "portal-disabled",
+            "Portal Disabled",
+            "",
+            ToolCategory::PortalIntegrations,
+            false,
+            false,
+            vec![],
+        );
+        portal_disabled.registration_index = 4;
+
+        let mut portal_b = mock_snapshot(
+            "portal-b",
+            "portal-b",
+            "Portal B",
+            "",
+            ToolCategory::PortalIntegrations,
+            true,
+            false,
+            vec![],
+        );
+        portal_b.registration_index = 5;
+
+        let mut portal_c = mock_snapshot(
+            "portal-c",
+            "portal-c",
+            "Portal C",
+            "",
+            ToolCategory::PortalIntegrations,
+            true,
+            false,
+            vec![],
+        );
+        portal_c.sort_order = Some(0);
+        portal_c.registration_index = 6;
+
+        let mut solo_local = mock_snapshot(
+            "solo-local",
+            "solo-local",
+            "Solo Local",
+            "",
+            ToolCategory::LocalUtilities,
+            true,
+            false,
+            vec![],
+        );
+        solo_local.registration_index = 7;
+
+        let caps = compute_move_caps(&[
+            pin_portal,
+            pin_local,
+            pin_disabled,
+            portal_a,
+            portal_disabled,
+            portal_b,
+            portal_c,
+            solo_local,
+        ]);
+
+        // Pinned group ignores category and orders by (sort_order, reg_idx): pin-local (0), pin-portal (1).
+        assert_eq!(caps.get("pin-local"), Some(&(false, true)));
+        assert_eq!(caps.get("pin-portal"), Some(&(true, false)));
+        assert_eq!(caps.get("pin-disabled"), Some(&(false, false)));
+
+        // Unpinned PortalIntegrations enabled peers: portal-c (Some(0)), portal-a (None, 3), portal-b (None, 5).
+        assert_eq!(caps.get("portal-c"), Some(&(false, true)));
+        assert_eq!(caps.get("portal-a"), Some(&(true, true)));
+        assert_eq!(caps.get("portal-b"), Some(&(true, false)));
+        assert_eq!(caps.get("portal-disabled"), Some(&(false, false)));
+
+        // Solo enabled tool in LocalUtilities cannot move either way.
+        assert_eq!(caps.get("solo-local"), Some(&(false, false)));
     }
 }

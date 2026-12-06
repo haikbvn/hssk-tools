@@ -105,7 +105,10 @@ pub enum ToolShellEvent {
         kind: ErrorBannerKind,
         message: String,
     },
-    StateChanged,
+    /// Lightweight status-bar / header / busy-indicator repaint; triggers zero Keychain or SQLite calls.
+    ChromeChanged,
+    /// Auth status, profile, catalog/KV count, or tool reset changed; triggers background snapshot reload.
+    MetadataChanged,
 }
 
 /// Callback sink allowing an object-safe [`GuiToolInstance`] to notify the workspace shell.

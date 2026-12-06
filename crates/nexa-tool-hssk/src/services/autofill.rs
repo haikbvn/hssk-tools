@@ -9,10 +9,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use calamine::{Data, Range, Reader, open_workbook_auto};
+use calamine::{Data, Range, Reader, Sheets, open_workbook_auto};
 use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, NaiveTime, Timelike};
 use indexmap::IndexMap;
 use rust_xlsxwriter::{ExcelDateTime, Format, FormatAlign, Workbook, Worksheet};
@@ -73,6 +74,8 @@ pub fn default_autofilled_output_path(input_path: &Path) -> PathBuf {
 }
 
 struct OfflinePassState {
+    in_wb: Sheets<BufReader<fs::File>>,
+    target_range: Range<Data>,
     resolved_out: PathBuf,
     target_sheet: String,
     header_info: SheetHeaderInfo,
@@ -151,10 +154,11 @@ impl HsskAutofillService {
         output_path: Option<&Path>,
         mapping: &MappingConfig,
     ) -> Result<AutofillSummary, NexaError> {
-        let state = self.run_offline_pass(module, input_path, output_path, mapping)?;
+        let mut state = self.run_offline_pass(module, input_path, output_path, mapping)?;
 
         write_enriched_copy(
-            input_path,
+            &mut state.in_wb,
+            &state.target_range,
             &state.resolved_out,
             &state.target_sheet,
             &state.header_info,
@@ -310,7 +314,8 @@ impl HsskAutofillService {
         }
 
         write_enriched_copy(
-            input_path,
+            &mut state.in_wb,
+            &state.target_range,
             &state.resolved_out,
             &state.target_sheet,
             &state.header_info,
@@ -359,8 +364,39 @@ impl HsskAutofillService {
             .unwrap_or_else(|| default_autofilled_output_path(input_path));
         ensure_distinct_output_path(input_path, &resolved_out)?;
 
-        let (target_sheet, header_info) =
-            inspect_target_sheet(input_path, &validated_mapping, &record_id_col)?;
+        let mut wb = open_workbook_auto(input_path).map_err(|err| {
+            NexaError::Config(format!(
+                "Failed to open Excel file {}: {err}",
+                input_path.display()
+            ))
+        })?;
+        let sheet_names = wb.sheet_names().to_vec();
+        let target_sheet = match &validated_mapping.sheet {
+            Some(req) => {
+                if !sheet_names.iter().any(|s| s == req) {
+                    return Err(NexaError::Config(format!(
+                        "Sheet '{req}' not found. Available: {sheet_names:?}"
+                    )));
+                }
+                req.clone()
+            }
+            None => sheet_names.first().cloned().ok_or_else(|| {
+                NexaError::Config(format!("Workbook has no sheets: {}", input_path.display()))
+            })?,
+        };
+        let target_range = wb.worksheet_range(&target_sheet).map_err(|err| {
+            NexaError::Config(format!(
+                "Failed to read sheet '{target_sheet}' in {}: {err}",
+                input_path.display()
+            ))
+        })?;
+
+        let header_info = inspect_target_sheet(
+            input_path,
+            &target_range,
+            &validated_mapping,
+            &record_id_col,
+        )?;
 
         let slim_mapping = build_autofill_read_mapping(
             &validated_mapping,
@@ -368,8 +404,9 @@ impl HsskAutofillService {
             &header_info.raw_headers,
             header_info.effective_header_row,
         );
-        let mut raw_rows = reader::read_rows(
+        let mut raw_rows = reader::read_rows_from_range(
             input_path,
+            &target_range,
             &slim_mapping,
             None::<fn(nexa_platform::events::Msg)>,
         )?;
@@ -478,6 +515,8 @@ impl HsskAutofillService {
         }
 
         Ok(OfflinePassState {
+            in_wb: wb,
+            target_range,
             resolved_out,
             target_sheet,
             header_info,
@@ -792,39 +831,11 @@ fn is_calamine_blank(cell: &Data) -> bool {
 
 fn inspect_target_sheet(
     input_path: &Path,
+    range: &Range<Data>,
     mapping: &MappingConfig,
     record_id_col: &str,
-) -> Result<(String, SheetHeaderInfo), NexaError> {
-    let mut wb = open_workbook_auto(input_path).map_err(|err| {
-        NexaError::Config(format!(
-            "Failed to open Excel file {}: {err}",
-            input_path.display()
-        ))
-    })?;
-
-    let sheet_names = wb.sheet_names().to_vec();
-    let sheet_name = match &mapping.sheet {
-        Some(req) => {
-            if !sheet_names.iter().any(|s| s == req) {
-                return Err(NexaError::Config(format!(
-                    "Sheet '{req}' not found. Available: {sheet_names:?}"
-                )));
-            }
-            req.clone()
-        }
-        None => sheet_names.first().cloned().ok_or_else(|| {
-            NexaError::Config(format!("Workbook has no sheets: {}", input_path.display()))
-        })?,
-    };
-
-    let range = wb.worksheet_range(&sheet_name).map_err(|err| {
-        NexaError::Config(format!(
-            "Failed to read sheet '{sheet_name}' in {}: {err}",
-            input_path.display()
-        ))
-    })?;
-
-    let effective_header_row = resolve_header_row(&range, mapping);
+) -> Result<SheetHeaderInfo, NexaError> {
+    let effective_header_row = resolve_header_row(range, mapping);
     let (start_row, start_col) = range.start().unwrap_or((0, 0));
     let min_row_1based = start_row as usize + 1;
     let header_cells = if effective_header_row >= min_row_1based {
@@ -887,17 +898,14 @@ fn inspect_target_sheet(
         })
         .collect();
 
-    Ok((
-        sheet_name,
-        SheetHeaderInfo {
-            effective_header_row,
-            has_hint_row,
-            raw_headers,
-            required_cols,
-            abs_record_id_col: abs_col,
-            start_col: start_col_u16,
-        },
-    ))
+    Ok(SheetHeaderInfo {
+        effective_header_row,
+        has_hint_row,
+        raw_headers,
+        required_cols,
+        abs_record_id_col: abs_col,
+        start_col: start_col_u16,
+    })
 }
 
 fn build_autofill_read_mapping(
@@ -1043,7 +1051,8 @@ fn write_banner_row(
 }
 
 fn write_enriched_copy(
-    input_path: &Path,
+    in_wb: &mut Sheets<BufReader<fs::File>>,
+    target_range: &Range<Data>,
     output_path: &Path,
     target_sheet: &str,
     header_info: &SheetHeaderInfo,
@@ -1056,12 +1065,6 @@ fn write_enriched_copy(
         fs::create_dir_all(parent)?;
     }
 
-    let mut in_wb = open_workbook_auto(input_path).map_err(|err| {
-        NexaError::Excel(format!(
-            "Failed to open input workbook {}: {err}",
-            input_path.display()
-        ))
-    })?;
     let sheet_names = in_wb.sheet_names().to_vec();
 
     let mut out_wb = Workbook::new();
@@ -1075,9 +1078,6 @@ fn write_enriched_copy(
     let extra_formats = CellFormats::new(false);
 
     for sheet_name in sheet_names {
-        let range = in_wb.worksheet_range(&sheet_name).map_err(|err| {
-            NexaError::Excel(format!("Failed to read sheet '{sheet_name}': {err}"))
-        })?;
         let ws = out_wb.add_worksheet();
         ws.set_name(&sheet_name)
             .map_err(|e| NexaError::Excel(format!("Failed to name sheet '{sheet_name}': {e}")))?;
@@ -1085,13 +1085,16 @@ fn write_enriched_copy(
         if sheet_name == target_sheet {
             write_styled_target_sheet(
                 ws,
-                &range,
+                target_range,
                 header_info,
                 fills_by_row,
                 unmatched_rows,
                 &data_formats,
             )?;
         } else {
+            let range = in_wb.worksheet_range(&sheet_name).map_err(|err| {
+                NexaError::Excel(format!("Failed to read sheet '{sheet_name}': {err}"))
+            })?;
             write_preserved_extra_sheet(ws, &range, &extra_formats)?;
         }
     }
@@ -1476,4 +1479,190 @@ fn write_record_id_value(
             .map(|_| ())
     };
     res.map_err(|e| NexaError::Excel(format!("Failed to write autofilled recordId: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::VecDeque;
+    use std::future::Future;
+
+    use async_trait::async_trait;
+    use nexa_platform::api::transport::ApiTransport;
+    use nexa_platform::config::AppSettings;
+    use nexa_platform::storage::SqliteStore;
+    use tempfile::tempdir;
+
+    use crate::health_checkup::HealthCheckupModule;
+
+    fn assert_send_future<F: Future + Send>(_: &F) {}
+
+    struct StubTransport {
+        responses: VecDeque<Value>,
+        calls: Vec<String>,
+    }
+
+    #[async_trait]
+    impl ApiTransport for StubTransport {
+        async fn get_json(
+            &mut self,
+            path: &str,
+            _query: &[(&str, String)],
+        ) -> Result<Value, NexaError> {
+            self.calls.push(path.to_string());
+            Ok(self.responses.pop_front().unwrap_or(Value::Null))
+        }
+
+        async fn post_json(&mut self, path: &str, _body: &Value) -> Result<Value, NexaError> {
+            self.calls.push(path.to_string());
+            Ok(self.responses.pop_front().unwrap_or(Value::Null))
+        }
+
+        async fn put_json(&mut self, path: &str, _body: &Value) -> Result<Value, NexaError> {
+            self.calls.push(path.to_string());
+            Ok(self.responses.pop_front().unwrap_or(Value::Null))
+        }
+
+        async fn delete_json(&mut self, path: &str) -> Result<Value, NexaError> {
+            self.calls.push(path.to_string());
+            Ok(self.responses.pop_front().unwrap_or(Value::Null))
+        }
+
+        async fn post_multipart_text(
+            &mut self,
+            path: &str,
+            _fields: &[(&str, String)],
+        ) -> Result<Value, NexaError> {
+            self.calls.push(path.to_string());
+            Ok(self.responses.pop_front().unwrap_or(Value::Null))
+        }
+
+        fn is_cancelled(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn autofill_workbook_online_future_is_send() {
+        fn check_send(svc: &HsskAutofillService, module: &dyn ClinicalModule, path: &Path) {
+            let fut = svc.autofill_workbook_online(
+                module,
+                path,
+                None,
+                None,
+                None,
+                None,
+                None,
+                CancellationToken::new(),
+            );
+            assert_send_future(&fut);
+        }
+        let _ = check_send;
+    }
+
+    #[tokio::test]
+    async fn autofill_single_open_online_preserves_extra_sheets_and_fills_offline_and_online() {
+        let dir = tempdir().unwrap();
+        let settings = AppSettings::with_dirs(dir.path().join("data"), dir.path().join("config"));
+        let store = Arc::new(SqliteStore::open(&dir.path().join("nexa.db")).unwrap());
+        let mapping_svc = HsskMappingService::new(settings);
+        let svc =
+            HsskAutofillService::new(store.clone(), mapping_svc.clone(), HsskConfig::default());
+        let module = HealthCheckupModule;
+        let mapping = mapping_svc
+            .load_for_mode(&module, BatchMode::Update, None)
+            .unwrap();
+
+        // Seed row 1 in SQLite ledger for offline match
+        let ns = ledger_namespace(HSSK_PROVIDER_ID, module.id());
+        store
+            .mark_pending(&ns, "001090000001|17/06/2026", 1_700_000_000.0)
+            .unwrap();
+        store
+            .mark_done(
+                &ns,
+                "001090000001|17/06/2026",
+                Some("1001"),
+                Some("77001"),
+                1_700_000_001.0,
+            )
+            .unwrap();
+
+        // Build a 2-sheet workbook: Data sheet + extra reference sheet
+        let input_path = dir.path().join("multi_sheet.xlsx");
+        let mut wb = Workbook::new();
+        {
+            let ws = wb.add_worksheet();
+            ws.set_name("DuLieu").unwrap();
+            ws.write_string(0, 0, "Số CCCD/Mã định danh công dân*")
+                .unwrap();
+            ws.write_string(0, 1, "Ngày khám*").unwrap();
+            ws.write_string(0, 2, "Mã hồ sơ").unwrap();
+            // Row 2: offline match
+            ws.write_string(1, 0, "001090000001").unwrap();
+            ws.write_string(1, 1, "17/06/2026").unwrap();
+            // Row 3: online match
+            ws.write_string(2, 0, "001090000002").unwrap();
+            ws.write_string(2, 1, "18/06/2026").unwrap();
+        }
+        {
+            let extra = wb.add_worksheet();
+            extra.set_name("DM Ghi chu").unwrap();
+            extra.write_string(0, 0, "Ghi chu goc").unwrap();
+            extra.write_string(1, 0, "Du lieu phu").unwrap();
+        }
+        wb.save(&input_path).unwrap();
+
+        let mut transport = StubTransport {
+            responses: VecDeque::from([
+                // resolve_patient search response for row 3
+                json!({
+                    "data": [{
+                        "patientId": 2002,
+                        "identification": "001090000002",
+                        "fullname": "Nguyen Van B"
+                    }]
+                }),
+                // MEDICAL_RECORDS_GET_ALL_PATH response for patient 2002
+                json!({
+                    "data": {
+                        "content": [{
+                            "medicalRecordId": 88002,
+                            "examinationDate": "2026-06-18T07:00:00+07:00"
+                        }],
+                        "totalElements": 1,
+                        "totalPages": 1,
+                        "last": true
+                    }
+                }),
+            ]),
+            calls: Vec::new(),
+        };
+
+        let summary = svc
+            .autofill_with_mapping_online(&module, &input_path, None, &mapping, &mut transport)
+            .await
+            .unwrap();
+
+        assert_eq!(summary.total_rows, 2);
+        assert_eq!(summary.matched_offline, 1);
+        assert_eq!(summary.matched_online, 1);
+        assert_eq!(summary.matched, 2);
+        assert_eq!(summary.unmatched, 0);
+        assert_eq!(transport.calls.len(), 2);
+
+        // Verify output workbook contains both sheets with exact enriched + preserved cells
+        let mut out_wb = open_workbook_auto(&summary.output_path).unwrap();
+        assert_eq!(out_wb.sheet_names(), &["DuLieu", "DM Ghi chu"]);
+
+        let data_range = out_wb.worksheet_range("DuLieu").unwrap();
+        let data_rows: Vec<&[Data]> = data_range.rows().collect();
+        assert_eq!(data_rows[1][2].to_string(), "77001");
+        assert_eq!(data_rows[2][2].to_string(), "88002");
+
+        let extra_range = out_wb.worksheet_range("DM Ghi chu").unwrap();
+        let extra_rows: Vec<&[Data]> = extra_range.rows().collect();
+        assert_eq!(extra_rows[0][0].to_string(), "Ghi chu goc");
+        assert_eq!(extra_rows[1][0].to_string(), "Du lieu phu");
+    }
 }

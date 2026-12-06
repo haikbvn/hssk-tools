@@ -1,6 +1,7 @@
 //! HSSK `health-checkup` API endpoints, lazy run-scoped `CatalogCache`, and multipart submit.
 
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use serde_json::{Map, Value};
 
@@ -115,6 +116,64 @@ pub struct AdminUnitItem {
     pub name: String,
 }
 
+#[derive(Debug, Clone)]
+struct CachedExamType {
+    item: ExamTypeItem,
+    name_norm: String,
+}
+
+#[derive(Debug, Clone)]
+struct CachedExamObject {
+    item: ExamObjectItem,
+    id_str: String,
+    name_norm: String,
+    stripped_norm: String,
+}
+
+#[derive(Debug, Clone)]
+struct CachedAdminUnit {
+    item: AdminUnitItem,
+    id_str: String,
+    name_norm: String,
+    stripped_norm: String,
+    split_name_norm: Option<String>,
+}
+
+impl CachedAdminUnit {
+    fn new(item: AdminUnitItem, prefixes: &[&str]) -> Self {
+        let id_str = value_as_id_str(&item.id);
+        let name_norm = normalize_vi(&item.name);
+        let stripped_norm = if prefixes.is_empty() {
+            String::new()
+        } else {
+            strip_admin_prefix(&name_norm, prefixes).to_string()
+        };
+        Self {
+            item,
+            id_str,
+            name_norm,
+            stripped_norm,
+            split_name_norm: None,
+        }
+    }
+
+    fn new_job(item: AdminUnitItem) -> Self {
+        let id_str = value_as_id_str(&item.id);
+        let name_norm = normalize_vi(&item.name);
+        let split_name_norm = match crate::catalogs::split_job_code_and_name(&item.name) {
+            (Some(_), split_name) => Some(normalize_vi(split_name)),
+            (None, _) => None,
+        };
+        Self {
+            item,
+            id_str,
+            name_norm,
+            stripped_norm: String::new(),
+            split_name_norm,
+        }
+    }
+}
+
 fn value_as_i64(v: &Value) -> Option<i64> {
     match v {
         Value::Number(n) => n.as_i64().or_else(|| n.as_u64().map(|u| u as i64)),
@@ -204,53 +263,54 @@ fn strip_admin_prefix<'a>(norm: &'a str, prefixes: &[&str]) -> &'a str {
 const PROVINCE_PREFIXES: &[&str] = &["thanh pho ", "tinh ", "tp "];
 const WARD_PREFIXES: &[&str] = &["phuong ", "xa ", "thi tran ", "dac khu "];
 
+fn find_unique<'a, T>(
+    mut iter: impl Iterator<Item = &'a T>,
+    field_label: &str,
+) -> Result<Option<&'a T>, NexaError> {
+    let first = iter.next();
+    if first.is_some() && iter.next().is_some() {
+        return Err(payload_invalid_error(format!(
+            "patientInfo.{field_label}: ambiguous catalog match"
+        )));
+    }
+    Ok(first)
+}
+
 fn match_admin_unit(
-    items: &[AdminUnitItem],
+    items: &[CachedAdminUnit],
     query: &str,
     prefixes: &[&str],
     field_label: &str,
 ) -> Result<Value, NexaError> {
     let q_trim = query.trim();
     if let Some(found) = items.iter().find(|item| {
-        value_as_id_str(&item.id).eq_ignore_ascii_case(q_trim)
+        item.id_str.eq_ignore_ascii_case(q_trim)
             || item
+                .item
                 .code
                 .as_deref()
                 .is_some_and(|c| c.eq_ignore_ascii_case(q_trim))
     }) {
-        return Ok(found.id.clone());
+        return Ok(found.item.id.clone());
     }
 
     let q_norm = normalize_vi(q_trim);
-    let exact_norm: Vec<&AdminUnitItem> = items
-        .iter()
-        .filter(|item| normalize_vi(&item.name) == q_norm)
-        .collect();
-    if exact_norm.len() == 1 {
-        return Ok(exact_norm[0].id.clone());
-    }
-    if exact_norm.len() > 1 {
-        return Err(payload_invalid_error(format!(
-            "patientInfo.{field_label}: ambiguous catalog match"
-        )));
+    if let Some(found) = find_unique(
+        items.iter().filter(|item| item.name_norm == q_norm),
+        field_label,
+    )? {
+        return Ok(found.item.id.clone());
     }
 
-    let q_stripped = strip_admin_prefix(&q_norm, prefixes);
-    if !q_stripped.is_empty() {
-        let stripped_matches: Vec<&AdminUnitItem> = items
-            .iter()
-            .filter(|item| {
-                let item_norm = normalize_vi(&item.name);
-                strip_admin_prefix(&item_norm, prefixes) == q_stripped
-            })
-            .collect();
-        if stripped_matches.len() == 1 {
-            return Ok(stripped_matches[0].id.clone());
-        }
-        if stripped_matches.len() > 1 {
-            return Err(payload_invalid_error(format!(
-                "patientInfo.{field_label}: ambiguous catalog match"
-            )));
+    if !prefixes.is_empty() {
+        let q_stripped = strip_admin_prefix(&q_norm, prefixes);
+        if !q_stripped.is_empty()
+            && let Some(found) = find_unique(
+                items.iter().filter(|item| item.stripped_norm == q_stripped),
+                field_label,
+            )?
+        {
+            return Ok(found.item.id.clone());
         }
     }
 
@@ -443,13 +503,13 @@ pub async fn delete_checkup_record(
 /// Run-scoped lazy catalog cache fetching each needed HSSK catalog at most once per run.
 #[derive(Debug, Default)]
 pub struct CatalogCache {
-    exam_types: Option<Vec<ExamTypeItem>>,
-    exam_objects: Option<Vec<ExamObjectItem>>,
+    exam_types: Option<Vec<CachedExamType>>,
+    exam_objects: Option<Vec<CachedExamObject>>,
     healthcheck_details: Option<Vec<HealthcheckDetailItem>>,
     icd10: HashMap<String, Option<Icd10Item>>,
-    provinces: Option<Vec<AdminUnitItem>>,
-    wards: HashMap<String, Vec<AdminUnitItem>>,
-    jobs: Option<Vec<AdminUnitItem>>,
+    provinces: Option<Vec<CachedAdminUnit>>,
+    wards: HashMap<String, Vec<CachedAdminUnit>>,
+    jobs: Option<Vec<CachedAdminUnit>>,
 }
 
 impl CatalogCache {
@@ -460,7 +520,7 @@ impl CatalogCache {
     async fn get_exam_types(
         &mut self,
         transport: DynTransport<'_>,
-    ) -> Result<&[ExamTypeItem], NexaError> {
+    ) -> Result<&[CachedExamType], NexaError> {
         if self.exam_types.is_none() {
             let resp = transport.get_json(TYPE_EXAM_PATH, &[]).await?;
             check_code_10000(&resp, "HSSK exam types API returned error code 10000")?;
@@ -473,11 +533,15 @@ impl CatalogCache {
                     let group_type = m.get("groupType").and_then(value_as_i64);
                     let code = first_str(&m, &["code", "codeVi"]);
                     let name = first_str(&m, &["nameVi", "name", "typeName"]).unwrap_or_default();
-                    Some(ExamTypeItem {
-                        id,
-                        group_type,
-                        code,
-                        name,
+                    let name_norm = normalize_vi(&name);
+                    Some(CachedExamType {
+                        item: ExamTypeItem {
+                            id,
+                            group_type,
+                            code,
+                            name,
+                        },
+                        name_norm,
                     })
                 })
                 .collect();
@@ -493,21 +557,18 @@ impl CatalogCache {
         raw: &Value,
     ) -> Result<i64, NexaError> {
         let types = self.get_exam_types(transport).await?;
-        let preferred: Vec<&ExamTypeItem> = {
-            let g3: Vec<&ExamTypeItem> = types.iter().filter(|t| t.group_type == Some(3)).collect();
-            if g3.is_empty() {
-                types.iter().collect()
-            } else {
-                g3
-            }
-        };
+        let has_g3 = types.iter().any(|t| t.item.group_type == Some(3));
 
         if let Some(num) = value_as_i64(raw) {
-            if let Some(found) = preferred.iter().find(|t| t.id == num) {
-                return Ok(found.id);
+            if has_g3
+                && let Some(found) = types
+                    .iter()
+                    .find(|t| t.item.group_type == Some(3) && t.item.id == num)
+            {
+                return Ok(found.item.id);
             }
-            if let Some(found) = types.iter().find(|t| t.id == num) {
-                return Ok(found.id);
+            if let Some(found) = types.iter().find(|t| t.item.id == num) {
+                return Ok(found.item.id);
             }
             if FALLBACK_EXAM_TYPE_IDS.contains(&num) {
                 return Ok(num);
@@ -528,30 +589,35 @@ impl CatalogCache {
             ));
         };
         let norm = normalize_vi(&text);
-        if let Some(found) = preferred.iter().find(|t| {
-            t.code
+        let matches_text = |t: &&CachedExamType| {
+            t.item
+                .code
                 .as_deref()
                 .is_some_and(|c| c.eq_ignore_ascii_case(&text))
-                || normalize_vi(&t.name) == norm
-        }) {
-            return Ok(found.id);
+                || t.name_norm == norm
+        };
+        if has_g3
+            && let Some(found) = types
+                .iter()
+                .filter(|t| t.item.group_type == Some(3))
+                .find(matches_text)
+        {
+            return Ok(found.item.id);
         }
-        if let Some(found) = types.iter().find(|t| {
-            t.code
-                .as_deref()
-                .is_some_and(|c| c.eq_ignore_ascii_case(&text))
-                || normalize_vi(&t.name) == norm
-        }) {
-            return Ok(found.id);
+        if let Some(found) = types.iter().find(matches_text) {
+            return Ok(found.item.id);
         }
-        if let Some(&(id, _, _)) =
+        static BUILTIN_EXAM_TYPES_NORM: OnceLock<Vec<(i64, String, String)>> = OnceLock::new();
+        let builtins = BUILTIN_EXAM_TYPES_NORM.get_or_init(|| {
             crate::catalogs::BUILTIN_EXAM_TYPES
                 .iter()
-                .find(|&&(id, _, name)| {
-                    id.to_string() == text || (!norm.is_empty() && normalize_vi(name) == norm)
-                })
-        {
-            return Ok(id);
+                .map(|&(id, _, name)| (id, id.to_string(), normalize_vi(name)))
+                .collect()
+        });
+        if let Some((id, _, _)) = builtins.iter().find(|(_, id_str, name_norm)| {
+            id_str == &text || (!norm.is_empty() && name_norm == &norm)
+        }) {
+            return Ok(*id);
         }
 
         Err(payload_invalid_error(
@@ -562,7 +628,7 @@ impl CatalogCache {
     async fn get_exam_objects(
         &mut self,
         transport: DynTransport<'_>,
-    ) -> Result<&[ExamObjectItem], NexaError> {
+    ) -> Result<&[CachedExamObject], NexaError> {
         if self.exam_objects.is_none() {
             let resp = transport.get_json(EXAM_OBJECT_PATH, &[]).await?;
             check_code_10000(&resp, "HSSK exam objects API returned error code 10000")?;
@@ -574,10 +640,22 @@ impl CatalogCache {
                     let code_vi = first_str(&m, &["codeVi", "code"]);
                     let name_vi =
                         first_str(&m, &["nameVi", "name", "objectName"]).unwrap_or_default();
-                    Some(ExamObjectItem {
-                        object_id,
-                        code_vi,
-                        name_vi,
+                    let id_str = value_as_id_str(&object_id);
+                    let name_norm = normalize_vi(&name_vi);
+                    let stripped_norm = name_norm
+                        .strip_prefix("ksk ")
+                        .unwrap_or(&name_norm)
+                        .trim()
+                        .to_string();
+                    Some(CachedExamObject {
+                        item: ExamObjectItem {
+                            object_id,
+                            code_vi,
+                            name_vi,
+                        },
+                        id_str,
+                        name_norm,
+                        stripped_norm,
                     })
                 })
                 .collect();
@@ -601,26 +679,26 @@ impl CatalogCache {
         let norm_stripped = norm.strip_prefix("ksk ").unwrap_or(&norm).trim();
 
         if let Some(found) = objects.iter().find(|o| {
-            let item_norm = normalize_vi(&o.name_vi);
-            let item_stripped = item_norm.strip_prefix("ksk ").unwrap_or(&item_norm).trim();
-            value_as_id_str(&o.object_id).eq_ignore_ascii_case(&text)
-                || o.code_vi
+            o.id_str.eq_ignore_ascii_case(&text)
+                || o.item
+                    .code_vi
                     .as_deref()
                     .is_some_and(|c| c.eq_ignore_ascii_case(&text))
-                || (!norm.is_empty() && item_norm == norm)
-                || (!norm_stripped.is_empty() && item_stripped == norm_stripped)
+                || (!norm.is_empty() && o.name_norm == norm)
+                || (!norm_stripped.is_empty() && o.stripped_norm == norm_stripped)
         }) {
-            return Ok(found.object_id.clone());
+            return Ok(found.item.object_id.clone());
         }
 
         if let Some(builtin_code) = crate::catalogs::lookup_builtin_exam_object_code(&text) {
             if let Some(found) = objects.iter().find(|o| {
-                value_as_id_str(&o.object_id).eq_ignore_ascii_case(builtin_code)
-                    || o.code_vi
+                o.id_str.eq_ignore_ascii_case(builtin_code)
+                    || o.item
+                        .code_vi
                         .as_deref()
                         .is_some_and(|c| c.eq_ignore_ascii_case(builtin_code))
             }) {
-                return Ok(found.object_id.clone());
+                return Ok(found.item.object_id.clone());
             }
             if let Ok(num) = builtin_code.parse::<i64>() {
                 return Ok(Value::Number(num.into()));
@@ -744,7 +822,7 @@ impl CatalogCache {
     async fn get_provinces(
         &mut self,
         transport: DynTransport<'_>,
-    ) -> Result<&[AdminUnitItem], NexaError> {
+    ) -> Result<&[CachedAdminUnit], NexaError> {
         if self.provinces.is_none() {
             let query = [("page", "1".to_string()), ("size", "500".to_string())];
             let resp = transport.get_json(PROVINCES_NEW_PATH, &query).await?;
@@ -757,7 +835,10 @@ impl CatalogCache {
                     let code = first_str(&m, &["code", "provinceCode", "codeVi"]);
                     let name =
                         first_str(&m, &["nameVi", "name", "provinceName"]).unwrap_or_default();
-                    Some(AdminUnitItem { id, code, name })
+                    Some(CachedAdminUnit::new(
+                        AdminUnitItem { id, code, name },
+                        PROVINCE_PREFIXES,
+                    ))
                 })
                 .collect();
             self.provinces = Some(items);
@@ -780,7 +861,7 @@ impl CatalogCache {
         &mut self,
         transport: DynTransport<'_>,
         province_id: &Value,
-    ) -> Result<&[AdminUnitItem], NexaError> {
+    ) -> Result<&[CachedAdminUnit], NexaError> {
         let pid_str = value_as_id_str(province_id);
         if !self.wards.contains_key(&pid_str) {
             let query = [
@@ -797,7 +878,10 @@ impl CatalogCache {
                     let id = first_val(&m, &["wardId", "id", "newWardId"])?;
                     let code = first_str(&m, &["code", "wardCode", "codeVi"]);
                     let name = first_str(&m, &["nameVi", "name", "wardName"]).unwrap_or_default();
-                    Some(AdminUnitItem { id, code, name })
+                    Some(CachedAdminUnit::new(
+                        AdminUnitItem { id, code, name },
+                        WARD_PREFIXES,
+                    ))
                 })
                 .collect();
             self.wards.insert(pid_str.clone(), items);
@@ -820,7 +904,7 @@ impl CatalogCache {
     async fn get_jobs(
         &mut self,
         transport: DynTransport<'_>,
-    ) -> Result<&[AdminUnitItem], NexaError> {
+    ) -> Result<&[CachedAdminUnit], NexaError> {
         if self.jobs.is_none() {
             let query = [("page", "1".to_string()), ("size", "500".to_string())];
             let resp = transport.get_json(JOBS_PATH, &query).await?;
@@ -832,7 +916,7 @@ impl CatalogCache {
                     let id = first_val(&m, &["jobId", "id"])?;
                     let code = first_str(&m, &["code", "jobCode", "codeVi"]);
                     let name = first_str(&m, &["nameVi", "name", "jobName"]).unwrap_or_default();
-                    Some(AdminUnitItem { id, code, name })
+                    Some(CachedAdminUnit::new_job(AdminUnitItem { id, code, name }))
                 })
                 .collect();
             self.jobs = Some(items);
@@ -853,43 +937,35 @@ impl CatalogCache {
             return Ok(matched);
         }
 
-        if let Some(code) = code_opt {
-            let code_matches: Vec<&AdminUnitItem> = items
-                .iter()
-                .filter(|item| {
-                    item.code
+        if let Some(code) = code_opt
+            && let Some(found) = find_unique(
+                items.iter().filter(|item| {
+                    item.item
+                        .code
                         .as_deref()
                         .is_some_and(|c| c.eq_ignore_ascii_case(code))
-                        || value_as_id_str(&item.id).eq_ignore_ascii_case(code)
-                })
-                .collect();
-            if code_matches.len() == 1 {
-                return Ok(code_matches[0].id.clone());
-            }
-            if code_matches.len() > 1 {
-                return Err(payload_invalid_error(
-                    "patientInfo.jobId: ambiguous catalog match",
-                ));
-            }
+                        || item.id_str.eq_ignore_ascii_case(code)
+                }),
+                "jobId",
+            )?
+        {
+            return Ok(found.item.id.clone());
         }
 
         let name_norm = normalize_vi(name_part);
-        if !name_norm.is_empty() {
-            let name_matches: Vec<&AdminUnitItem> = items
-                .iter()
-                .filter(|item| {
-                    let (_, item_name) = crate::catalogs::split_job_code_and_name(&item.name);
-                    normalize_vi(&item.name) == name_norm || normalize_vi(item_name) == name_norm
-                })
-                .collect();
-            if name_matches.len() == 1 {
-                return Ok(name_matches[0].id.clone());
-            }
-            if name_matches.len() > 1 {
-                return Err(payload_invalid_error(
-                    "patientInfo.jobId: ambiguous catalog match",
-                ));
-            }
+        if !name_norm.is_empty()
+            && let Some(found) = find_unique(
+                items.iter().filter(|item| {
+                    item.name_norm == name_norm
+                        || item
+                            .split_name_norm
+                            .as_deref()
+                            .is_some_and(|s| s == name_norm)
+                }),
+                "jobId",
+            )?
+        {
+            return Ok(found.item.id.clone());
         }
 
         Err(payload_invalid_error(

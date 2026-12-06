@@ -570,7 +570,7 @@ impl ModuleConfigPanel {
             .ensure_active_mapping_file(self.module.as_ref())
         {
             Ok(path) => {
-                let _ = open::that(&path);
+                let _ = open::that_detached(&path);
             }
             Err(err) => {
                 self.feedback = Some(FeedbackBanner::Error(format!(
@@ -592,7 +592,7 @@ impl ModuleConfigPanel {
             .ensure_active_update_overlay_file(self.module.as_ref())
         {
             Ok(path) => {
-                let _ = open::that(&path);
+                let _ = open::that_detached(&path);
             }
             Err(err) => {
                 self.feedback = Some(FeedbackBanner::Error(format!(
