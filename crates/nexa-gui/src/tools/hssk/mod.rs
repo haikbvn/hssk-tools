@@ -194,16 +194,6 @@ impl HsskToolCoordinator {
                 BatchWorkspaceEvent::RunCompleted => {
                     (this.emit)(ToolShellEvent::RunCompleted, window, cx);
                 }
-                BatchWorkspaceEvent::OpenModuleGuide(module_id) => {
-                    (this.emit)(
-                        ToolShellEvent::OpenGuide {
-                            tool_id: HSSK_TOOL_ID.to_string(),
-                            workflow_id: Some(module_id.clone()),
-                        },
-                        window,
-                        cx,
-                    );
-                }
                 BatchWorkspaceEvent::DiscardConfigAndNavigate(target) => {
                     (this.emit)(
                         ToolShellEvent::DiscardAndNavigate(target.clone()),

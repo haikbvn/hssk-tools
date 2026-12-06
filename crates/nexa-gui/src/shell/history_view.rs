@@ -19,7 +19,9 @@ use nexa_app::{RunHistoryEntry, ToolRegistry};
 use nexa_platform::events::Language;
 
 use crate::i18n::{TextKey, tr};
-use crate::shared::components::{EmptyState, ErrorBanner, ErrorBannerKind, StatusBadge};
+use crate::shared::components::{
+    EmptyState, ErrorBanner, ErrorBannerKind, PageHeader, StatusBadge,
+};
 use crate::shared::theme::{SemanticTone, recessed_bg};
 use crate::shell::controllers::{HistoryController, HistoryEvent};
 use crate::tools::HistoryArtifactRequest;
@@ -849,51 +851,26 @@ impl Render for HistoryView {
                 .into_any_element()
         };
 
+        let refresh_btn = Button::new("hist-refresh")
+            .secondary()
+            .compact()
+            .small()
+            .loading(loading)
+            .icon(IconName::RefreshCw)
+            .label(tr(lang, TextKey::HistoryRefresh))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.refresh(cx);
+            }));
+
         v_flex()
             .size_full()
             .flex_1()
             .min_h_0()
             // Header Row 1 (40px)
             .child(
-                h_flex()
-                    .h_10()
-                    .flex_shrink_0()
-                    .px_4()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.foreground)
-                                    .child(tr(lang, TextKey::HistoryTitle)),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(self.count_summary(visible_count)),
-                            ),
-                    )
-                    .child(
-                        Button::new("hist-refresh")
-                            .secondary()
-                            .compact()
-                            .small()
-                            .loading(loading)
-                            .icon(IconName::RefreshCw)
-                            .label(tr(lang, TextKey::HistoryRefresh))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.refresh(cx);
-                            })),
-                    ),
+                PageHeader::new(IconName::Clock, tr(lang, TextKey::HistoryTitle))
+                    .meta(self.count_summary(visible_count))
+                    .trailing(refresh_btn),
             )
             // Header Row 2 (min 40px): Segmented TabBar scope tabs + live search + Tool/Mode dropdowns
             .child(

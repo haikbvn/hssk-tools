@@ -29,7 +29,7 @@ use nexa_sdk::{AuthRequirement, ToolAuthStatus, ToolCategory};
 
 use crate::i18n::{TextKey, format_ttl, tr};
 use crate::shared::components::{
-    EmptyState, StatusBadge, tool_category_title_key, tool_icon_to_icon_name,
+    EmptyState, PageHeader, StatusBadge, tool_category_title_key, tool_icon_to_icon_name,
 };
 use crate::shared::theme::{SemanticTone, dialog_width, recessed_bg, scaled_px};
 use crate::shell::root::AppServices;
@@ -1398,32 +1398,11 @@ impl Render for ToolManagerView {
             .min_h_0()
             // Header Row 1: Title + summary
             .child(
-                h_flex()
-                    .h_10()
-                    .flex_shrink_0()
-                    .px_4()
-                    .items_center()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(border)
-                    .child(
-                        Icon::new(IconName::SlidersHorizontal)
-                            .with_size(Size::Small)
-                            .text_color(theme.primary),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.foreground)
-                            .child(tr(lang, TextKey::NavToolManager)),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(self.summary_text()),
-                    ),
+                PageHeader::new(
+                    IconName::SlidersHorizontal,
+                    tr(lang, TextKey::NavToolManager),
+                )
+                .meta(self.summary_text()),
             )
             // Header Row 2: Segmented filter tabs + search + category dropdown
             .child(

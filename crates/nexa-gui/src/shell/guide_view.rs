@@ -3,18 +3,17 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Size, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size, v_flex};
 use gpui_kit::{
-    Context, EventEmitter, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, Styled as _, Window, div, relative, rems,
+    Context, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    Styled as _, Window, div,
 };
 use nexa_app::ToolRegistry;
 use nexa_platform::events::Language;
 use nexa_sdk::GuideSection;
 
 use crate::i18n::{TextKey, tr};
-use crate::shared::components::EmptyState;
-use crate::shared::theme::recessed_bg;
+use crate::shared::components::{PageHeader, render_guide_sections};
 
 /// Active tab in the inline [`GuideView`].
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -216,9 +215,6 @@ impl Render for GuideView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let lang = self.lang;
-        let recessed = recessed_bg(theme);
-        let border = theme.border;
-        let radius_lg = theme.radius_tokens().lg;
 
         let tabs_with_labels = build_guide_tabs(lang, &self.registry);
         let tab_targets: Vec<GuideTab> = tabs_with_labels.iter().map(|(t, _)| t.clone()).collect();
@@ -243,47 +239,6 @@ impl Render for GuideView {
         }
 
         let sections = self.active_sections();
-        let body_inner = if sections.is_empty() {
-            v_flex()
-                .w_full()
-                .max_w(rems(47.5))
-                .mx_auto()
-                .min_h_64()
-                .child(EmptyState::new(
-                    IconName::BookOpen,
-                    tr(lang, TextKey::GuideEmptyTool),
-                ))
-        } else {
-            v_flex()
-                .w_full()
-                .max_w(rems(47.5))
-                .mx_auto()
-                .gap_3()
-                .children(sections.iter().map(|sec| {
-                    v_flex()
-                        .w_full()
-                        .p_4()
-                        .gap_2()
-                        .rounded(radius_lg)
-                        .border_1()
-                        .border_color(border)
-                        .bg(recessed)
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.primary)
-                                .child(sec.heading),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .line_height(relative(1.65))
-                                .text_color(theme.foreground)
-                                .child(sec.body),
-                        )
-                }))
-        };
 
         v_flex()
             .size_full()
@@ -292,35 +247,8 @@ impl Render for GuideView {
             .bg(theme.popover)
             // Band 1: Icon + Title + Subtitle
             .child(
-                h_flex()
-                    .h_10()
-                    .flex_shrink_0()
-                    .px_4()
-                    .items_center()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(border)
-                    .child(
-                        Icon::new(IconName::BookOpen)
-                            .with_size(Size::Small)
-                            .text_color(theme.primary),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.foreground)
-                            .child(tr(lang, TextKey::GuideTitle)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(tr(lang, TextKey::GuideSubtitle)),
-                    ),
+                PageHeader::new(IconName::BookOpen, tr(lang, TextKey::MenuUserGuide))
+                    .meta(tr(lang, TextKey::GuideSubtitle)),
             )
             // Band 2: Underline TabBar (owns its bottom hairline)
             .child(tab_bar)
@@ -331,7 +259,11 @@ impl Render for GuideView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scrollbar()
-                    .child(div().px_6().py_5().child(body_inner)),
+                    .child(div().px_6().py_5().child(render_guide_sections(
+                        sections,
+                        tr(lang, TextKey::GuideEmptyTool),
+                        cx,
+                    ))),
             )
     }
 }

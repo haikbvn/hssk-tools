@@ -58,7 +58,7 @@ Baseline verified at `3443084`: `.venv/bin/pytest -q` → 488 passed;
 | 017d | [Phase 4: cross-surface Tool Management (`nexa tools` CLI & `ToolManagerView` GUI)](017d-tool-management-cli-and-gui.md) | P1 | M | 017c | DONE |
 | 017e | [Phase 5: legacy `hssk-*` removal, `.gitignore`, CI, packaging & docs cutover](017e-cutover-packaging-ci-and-docs.md) | P1 | M | 017d | DONE |
 | 018 | [Stabilize sidebar branding, single-tab launch, titlebar alignment & header account pill](018-shell-chrome-brand-tabs-and-alignment.md) | P1 | M | — | DONE |
-| 019 | [Standardize page headers, unify tab grammar, hide unsupported modes & embed inline tool Guide](019-unified-page-headers-tabs-and-inline-tool-guide.md) | P1 | M | 018 | TODO |
+| 019 | [Standardize page headers, unify tab grammar, hide unsupported modes & embed inline tool Guide](019-unified-page-headers-tabs-and-inline-tool-guide.md) | P1 | M | 018 | DONE |
 | 020 | [Fix banner button contrast, deduplicate banners, remove broken Validation CTA & fix Results toggles/footer](020-banners-contrast-results-toggles-and-footer.md) | P1 | S–M | 019 | TODO |
 | 021 | [Fix Tool Manager Pin icon, overflow rendering bug, action styling & directory rows](021-tool-manager-icons-overflow-and-directory-rows.md) | P1 | S | 019 | TODO |
 

@@ -23,6 +23,7 @@ use nexa_platform::ui_settings::{
 };
 
 use crate::i18n::{TextKey, tr};
+use crate::shared::components::PageHeader;
 use crate::shared::theme::{recessed_bg, surface_tint};
 use crate::shell::root::AppServices;
 use crate::tools::NavTarget;
@@ -1075,12 +1076,16 @@ impl Render for SettingsView {
             SettingsTab::LegalSupport => self.render_legal_support_tab(cx).into_any_element(),
         };
 
-        let header_title = format!(
-            "{} › {}",
-            tr(lang, TextKey::SettingsTitle),
-            self.active_tab_label()
-        );
         let show_restore = self.active_tab != SettingsTab::LegalSupport;
+        let restore_btn = Button::new("settings-restore-defaults")
+            .ghost()
+            .compact()
+            .small()
+            .icon(IconName::RotateCcw)
+            .label(tr(lang, TextKey::BtnRestoreDefaults))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.restore_active_tab(window, cx);
+            }));
 
         let theme = cx.theme();
         let is_dark = theme.is_dark();
@@ -1092,35 +1097,8 @@ impl Render for SettingsView {
             .min_h_0()
             // Header Row 1
             .child(
-                h_flex()
-                    .h_10()
-                    .flex_shrink_0()
-                    .px_4()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.foreground)
-                            .child(header_title),
-                    )
-                    .when(show_restore, |this| {
-                        this.child(
-                            Button::new("settings-restore-defaults")
-                                .ghost()
-                                .compact()
-                                .small()
-                                .icon(IconName::RotateCcw)
-                                .label(tr(lang, TextKey::BtnRestoreDefaults))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.restore_active_tab(window, cx);
-                                })),
-                        )
-                    }),
+                PageHeader::new(IconName::Settings, tr(lang, TextKey::SettingsTitle))
+                    .when(show_restore, |h| h.trailing(restore_btn)),
             )
             // Header Row 2: Underline TabBar (owns its bottom hairline)
             .child(tabs)

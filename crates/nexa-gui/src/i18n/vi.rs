@@ -608,5 +608,6 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         TextKey::ResultsExportCsvTitle => "Xuất kết quả ra CSV",
         TextKey::ResultsEmptyFilteredTitle => "Không có dòng phù hợp",
         TextKey::ResultsEmptyFilteredDesc => "Thử xoá từ khoá lọc hoặc đổi bộ lọc trạng thái.",
+        TextKey::TipDropZoneSwitch => "Nhấp hoặc kéo thả file Excel để đổi tệp",
     }
 }

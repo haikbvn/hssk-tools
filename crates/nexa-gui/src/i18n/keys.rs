@@ -509,6 +509,7 @@ pub enum TextKey {
     ResultsExportCsvTitle,
     ResultsEmptyFilteredTitle,
     ResultsEmptyFilteredDesc,
+    TipDropZoneSwitch,
 }
 
 /// Every [`TextKey`] variant — kept in lockstep for exhaustive VI/EN coverage tests.
@@ -969,4 +970,5 @@ pub const ALL_TEXT_KEYS: &[TextKey] = &[
     TextKey::ResultsExportCsvTitle,
     TextKey::ResultsEmptyFilteredTitle,
     TextKey::ResultsEmptyFilteredDesc,
+    TextKey::TipDropZoneSwitch,
 ];

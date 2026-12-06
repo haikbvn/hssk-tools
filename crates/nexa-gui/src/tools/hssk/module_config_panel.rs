@@ -42,6 +42,7 @@ use crate::tools::hssk::controllers::{HsskSessionController, SessionEvent};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PendingConfigDiscard {
     Mode(BatchMode),
+    Guide,
     Nav(NavTarget),
 }
 
@@ -1673,6 +1674,14 @@ mod tests {
         guard.cancel();
         assert!(!guard.has_pending());
         assert_eq!(guard.take_pending(), None);
+
+        assert_eq!(
+            guard.request(PendingConfigDiscard::Guide, false),
+            Some(PendingConfigDiscard::Guide)
+        );
+        assert_eq!(guard.request(PendingConfigDiscard::Guide, true), None);
+        assert_eq!(guard.take_pending(), Some(PendingConfigDiscard::Guide));
+        assert!(!guard.has_pending());
 
         let tool_target = NavTarget::tool(HSSK_TOOL_ID, Some("health-checkup".to_string()));
         assert_eq!(

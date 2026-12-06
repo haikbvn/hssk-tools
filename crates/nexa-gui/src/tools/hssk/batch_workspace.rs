@@ -6,7 +6,9 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::separator::Separator;
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, h_flex, v_flex,
@@ -19,20 +21,20 @@ use gpui_kit::{
 };
 use nexa_platform::events::{Language, LogLevel, MessageCode, RowStatus};
 use nexa_platform::ui_settings::{RunMode, UiSettings};
+use nexa_sdk::NexaTool;
 use nexa_tool_hssk::{
-    AutofillSummary, BatchMode, CatalogSyncStatus, ExecutionMode, FAILED_ROWS_FILENAME,
-    HSSK_TOOL_ID, HsskUiSettings, RunOutcome, TemplateCatalogOptions, TemplateGenerationResult,
-    TemplateMode, TemplateOptions, ValidationReport, has_resolved_facility_id,
+    AutofillSummary, BatchMode, CatalogSyncStatus, ClinicalModule, ExecutionMode,
+    FAILED_ROWS_FILENAME, GuideSection, HSSK_TOOL_ID, HsskTool, HsskUiSettings, ModuleCapabilities,
+    RunOutcome, TemplateCatalogOptions, TemplateGenerationResult, TemplateMode, TemplateOptions,
+    ValidationReport, has_resolved_facility_id,
 };
 use zeroize::Zeroizing;
 
 use crate::i18n::{TextKey, format_mapping_error, render_log, tr};
-use crate::shared::actions::{
-    OpenFile, StartAction, StopAction, ValidateAction, WORKSPACE_KEY_CONTEXT,
-};
+use crate::shared::actions::{StartAction, StopAction, ValidateAction, WORKSPACE_KEY_CONTEXT};
 use crate::shared::components::{
-    BannerAction, DropZone, ErrorBanner, ErrorBannerKind, KeyValueGrid, KeyValueItem, PillTabBar,
-    PillTabItem, SafetyStep, SafetyStepper, SegmentedControl, SegmentedOption,
+    BannerAction, DropZone, ErrorBanner, ErrorBannerKind, KeyValueGrid, KeyValueItem, PageHeader,
+    SafetyStep, SafetyStepper, SegmentedControl, SegmentedOption, render_guide_sections,
 };
 use crate::shared::theme::{SemanticTone, production_banner_colors, recessed_bg, surface_tint};
 use crate::shell::root::AppServices;
@@ -56,12 +58,43 @@ use crate::tools::hssk::results_panel::{
 pub enum WorkspaceTab {
     Mode(BatchMode),
     Config,
+    Guide,
+}
+
+/// Build the ordered list of visible tabs in Band 2, hiding unsupported batch modes.
+pub fn visible_workspace_tabs(caps: &ModuleCapabilities) -> Vec<WorkspaceTab> {
+    let mut tabs = Vec::with_capacity(5);
+    if caps.supports_create {
+        tabs.push(WorkspaceTab::Mode(BatchMode::Create));
+    }
+    if caps.supports_update {
+        tabs.push(WorkspaceTab::Mode(BatchMode::Update));
+    }
+    if caps.supports_delete {
+        tabs.push(WorkspaceTab::Mode(BatchMode::Delete));
+    }
+    tabs.push(WorkspaceTab::Config);
+    tabs.push(WorkspaceTab::Guide);
+    tabs
+}
+
+/// Combine tool-level HSSK guide sections with the active clinical module's sections.
+pub fn hssk_inline_guide_sections(
+    module: &dyn ClinicalModule,
+    lang: Language,
+) -> Vec<GuideSection> {
+    let tool = HsskTool::new();
+    let tool_sections = tool.user_guide(lang);
+    let module_sections = module.user_guide(lang);
+    let mut combined = Vec::with_capacity(tool_sections.len() + module_sections.len());
+    combined.extend_from_slice(tool_sections);
+    combined.extend_from_slice(module_sections);
+    combined
 }
 
 #[derive(Debug, Clone)]
 pub enum BatchWorkspaceEvent {
     RunCompleted,
-    OpenModuleGuide(String),
     DiscardConfigAndNavigate(NavTarget),
     RequestSignIn,
     RetryProfile,
@@ -353,6 +386,10 @@ impl BatchWorkspaceView {
                     PendingConfigDiscard::Mode(target) => {
                         this.switch_to_mode(*target, cx);
                     }
+                    PendingConfigDiscard::Guide => {
+                        this.active_tab = WorkspaceTab::Guide;
+                        cx.notify();
+                    }
                     PendingConfigDiscard::Nav(target) => {
                         this.config_panel
                             .update(cx, |c, cx| c.discard_edits(window, cx));
@@ -480,7 +517,7 @@ impl BatchWorkspaceView {
                     | SessionEvent::ProfileRefreshed(_)
                     | SessionEvent::SignedOut
             ) {
-                if this.active_tab == WorkspaceTab::Config {
+                if !matches!(this.active_tab, WorkspaceTab::Mode(_)) {
                     this.session_changed_in_config = true;
                 } else if this.has_file(cx) && !this.is_busy(cx) {
                     this.start_validate(cx);
@@ -735,7 +772,7 @@ impl BatchWorkspaceView {
     }
 
     pub fn choose_excel(&mut self, cx: &mut Context<Self>) {
-        if self.is_busy(cx) || self.active_tab == WorkspaceTab::Config {
+        if self.is_busy(cx) || !matches!(self.active_tab, WorkspaceTab::Mode(_)) {
             return;
         }
         let mut dlg = rfd::AsyncFileDialog::new()
@@ -797,6 +834,15 @@ impl BatchWorkspaceView {
             }
             return false;
         }
+        if self.active_tab == WorkspaceTab::Guide {
+            if let Some(excel) = first_excel_path(paths.paths()) {
+                let mode = self.batch.read(cx).batch_mode();
+                self.active_tab = WorkspaceTab::Mode(mode);
+                self.set_excel_path(excel, cx);
+                return true;
+            }
+            return false;
+        }
         if let Some(excel) = first_excel_path(paths.paths()) {
             self.set_excel_path(excel, cx);
         } else {
@@ -829,7 +875,7 @@ impl BatchWorkspaceView {
     }
 
     pub fn make_excel_template(&mut self, cx: &mut Context<Self>) {
-        if self.is_busy(cx) || self.active_tab == WorkspaceTab::Config {
+        if self.is_busy(cx) || !matches!(self.active_tab, WorkspaceTab::Mode(_)) {
             return;
         }
         let b = self.batch.read(cx);
@@ -939,7 +985,10 @@ impl BatchWorkspaceView {
     }
 
     pub fn start_validate(&mut self, cx: &mut Context<Self>) {
-        if self.is_busy(cx) || !self.has_file(cx) || self.active_tab == WorkspaceTab::Config {
+        if self.is_busy(cx)
+            || !self.has_file(cx)
+            || !matches!(self.active_tab, WorkspaceTab::Mode(_))
+        {
             return;
         }
         self.mapping_changed_in_config = false;
@@ -1050,7 +1099,7 @@ impl BatchWorkspaceView {
     }
 
     pub fn request_start_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.active_tab == WorkspaceTab::Config
+        if !matches!(self.active_tab, WorkspaceTab::Mode(_))
             || self.actual_start_readiness(cx) != StartBlockReason::Ready
         {
             return;
@@ -1328,16 +1377,12 @@ impl BatchWorkspaceView {
     }
 
     fn render_band1_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme();
-        let border_color = theme.border;
-        let fg_color = theme.foreground;
         let lang = self.lang;
         let b = self.batch.read(cx);
         let busy = b.is_busy();
         let has_file = b.input_path().is_some();
         let module = b.active_module();
         let module_title = module.display_name(lang);
-        let module_id = module.id();
         let show_file_actions = has_file && matches!(self.active_tab, WorkspaceTab::Mode(_));
 
         let ws_signin = cx.entity().downgrade();
@@ -1374,81 +1419,31 @@ impl BatchWorkspaceView {
             cx,
         );
 
-        h_flex()
-            .h_10()
-            .flex_shrink_0()
-            .px_4()
+        let trailing_cluster = h_flex()
             .items_center()
-            .justify_between()
-            .gap_2p5()
-            .border_b_1()
-            .border_color(border_color)
-            .child(
-                div()
-                    .min_w_0()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(fg_color)
-                    .truncate()
-                    .child(module_title),
-            )
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap_1p5()
-                    .flex_shrink_0()
-                    .when(show_file_actions, |this| {
-                        this.child(
-                            Button::new("ws-choose-excel")
-                                .secondary()
-                                .compact()
-                                .small()
-                                .icon(IconName::FolderOpen)
-                                .label(tr(lang, TextKey::BtnChooseExcel))
-                                .tooltip_with_action(
-                                    tr(lang, TextKey::TipChooseExcel),
-                                    &OpenFile,
-                                    Some(WORKSPACE_KEY_CONTEXT),
-                                )
-                                .disabled(busy)
-                                .on_click(cx.listener(|this, _, _window, cx| {
-                                    this.choose_excel(cx);
-                                })),
-                        )
-                        .child(
-                            Button::new("ws-template")
-                                .secondary()
-                                .compact()
-                                .small()
-                                .icon(IconName::FileSpreadsheet)
-                                .label(tr(lang, TextKey::BtnTemplate))
-                                .disabled(busy)
-                                .on_click(cx.listener(|this, _, _window, cx| {
-                                    this.make_excel_template(cx);
-                                })),
-                        )
-                    })
-                    .child(
-                        Button::new("ws-module-guide")
-                            .ghost()
-                            .compact()
-                            .small()
-                            .icon(IconName::CircleQuestionMark)
-                            .label(tr(lang, TextKey::NavGuide))
-                            .tooltip(tr(lang, TextKey::TooltipModuleGuide))
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(BatchWorkspaceEvent::OpenModuleGuide(
-                                    module_id.to_string(),
-                                ));
-                            })),
-                    )
-                    .child(Separator::vertical().h_4())
-                    .child(account_pill),
-            )
+            .gap_1p5()
+            .flex_shrink_0()
+            .when(show_file_actions, |this| {
+                this.child(
+                    Button::new("ws-template")
+                        .secondary()
+                        .compact()
+                        .small()
+                        .icon(IconName::FileSpreadsheet)
+                        .label(tr(lang, TextKey::BtnTemplate))
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            this.make_excel_template(cx);
+                        })),
+                )
+                .child(Separator::vertical().h_4())
+            })
+            .child(account_pill);
+
+        PageHeader::new(IconName::Stethoscope, module_title).trailing(trailing_cluster)
     }
 
     fn render_band2_mode_and_stepper(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme();
         let lang = self.lang;
         let b = self.batch.read(cx);
         let busy = b.is_busy();
@@ -1460,71 +1455,31 @@ impl BatchWorkspaceView {
         let dry_run = b.dry_run();
         let show_stepper = matches!(active_tab, WorkspaceTab::Mode(_));
 
-        let make_tab =
-            |id: &'static str, target: BatchMode, label_key: TextKey, icon: IconName, ok: bool| {
-                let ws = cx.entity().downgrade();
-                let is_active = matches!(active_tab, WorkspaceTab::Mode(m) if m == target);
-                PillTabItem::new(id, tr(lang, label_key), is_active, move |_, cx| {
-                    let _ = ws.update(cx, |this, cx| {
-                        if this.active_tab == WorkspaceTab::Mode(target) {
-                            return;
-                        }
-                        if this.active_tab == WorkspaceTab::Config && this.is_config_dirty(cx) {
-                            this.config_panel.update(cx, |c, cx| {
-                                c.prompt_discard_for(PendingConfigDiscard::Mode(target), cx);
-                            });
-                        } else {
-                            this.switch_to_mode(target, cx);
-                        }
-                    });
-                })
-                .icon(icon)
-                .disabled(busy || !ok)
+        let tabs = visible_workspace_tabs(&caps);
+        let selected_ix = tabs.iter().position(|t| *t == active_tab).unwrap_or(0);
+
+        let mut tab_bar = TabBar::new("ws-mode-tabs")
+            .underline()
+            .with_size(Size::Small)
+            .w_full()
+            .px_4()
+            .selected_index(selected_ix);
+
+        for tab in &tabs {
+            let (label_key, icon) = match tab {
+                WorkspaceTab::Mode(BatchMode::Create) => (TextKey::ModeCreate, IconName::FilePlus),
+                WorkspaceTab::Mode(BatchMode::Update) => (TextKey::ModeUpdate, IconName::Pencil),
+                WorkspaceTab::Mode(BatchMode::Delete) => (TextKey::ModeDelete, IconName::Trash),
+                WorkspaceTab::Config => (TextKey::TabModuleConfig, IconName::SlidersHorizontal),
+                WorkspaceTab::Guide => (TextKey::NavGuide, IconName::BookOpen),
             };
-
-        let ws_cfg = cx.entity().downgrade();
-        let config_tab = PillTabItem::new(
-            "mode-config",
-            tr(lang, TextKey::TabModuleConfig),
-            active_tab == WorkspaceTab::Config,
-            move |window, cx| {
-                let _ = ws_cfg.update(cx, |this, cx| {
-                    if this.active_tab != WorkspaceTab::Config {
-                        this.active_tab = WorkspaceTab::Config;
-                        this.config_panel
-                            .update(cx, |c, cx| c.on_opened(window, cx));
-                        cx.notify();
-                    }
-                });
-            },
-        )
-        .icon(IconName::SlidersHorizontal)
-        .disabled(busy);
-
-        let mode_tabs = PillTabBar::new(vec![
-            make_tab(
-                "mode-create",
-                BatchMode::Create,
-                TextKey::ModeCreate,
-                IconName::FilePlus,
-                caps.supports_create,
-            ),
-            make_tab(
-                "mode-update",
-                BatchMode::Update,
-                TextKey::ModeUpdate,
-                IconName::Pencil,
-                caps.supports_update,
-            ),
-            make_tab(
-                "mode-delete",
-                BatchMode::Delete,
-                TextKey::ModeDelete,
-                IconName::Trash,
-                caps.supports_delete,
-            ),
-            config_tab,
-        ]);
+            tab_bar = tab_bar.child(
+                Tab::new()
+                    .prefix(Icon::new(icon).with_size(Size::XSmall))
+                    .label(tr(lang, label_key))
+                    .disabled(busy),
+            );
+        }
 
         let stepper = SafetyStepper::new(vec![
             SafetyStep::new(tr(lang, TextKey::StepperLogin), logged_in, false),
@@ -1541,17 +1496,47 @@ impl BatchWorkspaceView {
             ),
         ]);
 
-        h_flex()
-            .h_10()
-            .flex_shrink_0()
-            .px_4()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(mode_tabs)
-            .when(show_stepper, |this| this.child(stepper))
+        tab_bar
+            .on_click(cx.listener(move |this, ix: &usize, window, cx| {
+                let Some(&target) = tabs.get(*ix) else {
+                    return;
+                };
+                if this.active_tab == target || this.is_busy(cx) {
+                    return;
+                }
+                if this.active_tab == WorkspaceTab::Config && this.is_config_dirty(cx) {
+                    match target {
+                        WorkspaceTab::Mode(m) => {
+                            this.config_panel.update(cx, |c, cx| {
+                                c.prompt_discard_for(PendingConfigDiscard::Mode(m), cx);
+                            });
+                        }
+                        WorkspaceTab::Guide => {
+                            this.config_panel.update(cx, |c, cx| {
+                                c.prompt_discard_for(PendingConfigDiscard::Guide, cx);
+                            });
+                        }
+                        WorkspaceTab::Config => {}
+                    }
+                    return;
+                }
+                match target {
+                    WorkspaceTab::Mode(m) => this.switch_to_mode(m, cx),
+                    WorkspaceTab::Config => {
+                        this.active_tab = WorkspaceTab::Config;
+                        this.config_panel
+                            .update(cx, |c, cx| c.on_opened(window, cx));
+                        cx.notify();
+                    }
+                    WorkspaceTab::Guide => {
+                        this.active_tab = WorkspaceTab::Guide;
+                        cx.notify();
+                    }
+                }
+            }))
+            .when(show_stepper, |tb| {
+                tb.suffix(div().flex_shrink_0().pr_2().child(stepper))
+            })
     }
 
     fn render_hero_empty_state(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1791,6 +1776,7 @@ impl BatchWorkspaceView {
         let drop_zone = DropZone::new("ws-excel-dropzone", tr(lang, TextKey::LblNoFile))
             .active_file(file_label)
             .secondary_text(parent_label)
+            .tooltip(tr(lang, TextKey::TipDropZoneSwitch))
             .disabled(busy)
             .on_click({
                 let ws_click = cx.entity().downgrade();
@@ -2621,19 +2607,35 @@ impl Render for BatchWorkspaceView {
             .child(self.render_band1_header(cx))
             .child(self.render_band2_mode_and_stepper(cx));
 
-        if !in_mode_tab {
-            root.child(
+        match self.active_tab {
+            WorkspaceTab::Config => root.child(
                 v_flex()
                     .flex_1()
                     .min_h_0()
                     .w_full()
                     .child(self.config_panel.clone()),
-            )
-        } else if !has_file {
-            root.when_some(unified_banner, |this, el| this.child(el))
-                .child(self.render_hero_empty_state(cx))
-        } else {
-            root.child(self.render_band3_workbook_strip(cx))
+            ),
+            WorkspaceTab::Guide => {
+                let module = self.batch.read(cx).active_module();
+                let sections = hssk_inline_guide_sections(module.as_ref(), lang);
+                root.child(
+                    div()
+                        .id("ws-inline-guide-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scrollbar()
+                        .child(div().px_6().py_5().child(render_guide_sections(
+                            &sections,
+                            tr(lang, TextKey::GuideEmptyTool),
+                            cx,
+                        ))),
+                )
+            }
+            WorkspaceTab::Mode(_) if !has_file => root
+                .when_some(unified_banner, |this, el| this.child(el))
+                .child(self.render_hero_empty_state(cx)),
+            WorkspaceTab::Mode(_) => root
+                .child(self.render_band3_workbook_strip(cx))
                 .child(self.render_band4_execution_bar(cx))
                 .when(self.advanced_open, |this| {
                     this.child(self.render_advanced_drawer(cx))
@@ -2663,7 +2665,7 @@ impl Render for BatchWorkspaceView {
                     )
                 })
                 .when_some(unified_banner, |this, el| this.child(el))
-                .child(self.results_panel.clone())
+                .child(self.results_panel.clone()),
         }
     }
 }
@@ -2903,5 +2905,61 @@ mod tests {
             ),
             "Template saved to: /tmp/tpl.xlsx · Using built-in 2025 seed catalogs"
         );
+    }
+
+    #[test]
+    fn visible_workspace_tabs_hides_unsupported_modes_and_appends_config_guide() {
+        let caps_no_update = ModuleCapabilities {
+            supports_create: true,
+            supports_update: false,
+            supports_delete: true,
+            supports_export: false,
+            supports_autofill: true,
+        };
+        assert_eq!(
+            visible_workspace_tabs(&caps_no_update),
+            vec![
+                WorkspaceTab::Mode(BatchMode::Create),
+                WorkspaceTab::Mode(BatchMode::Delete),
+                WorkspaceTab::Config,
+                WorkspaceTab::Guide,
+            ]
+        );
+
+        let caps_all_modes = ModuleCapabilities {
+            supports_create: true,
+            supports_update: true,
+            supports_delete: true,
+            supports_export: true,
+            supports_autofill: true,
+        };
+        assert_eq!(
+            visible_workspace_tabs(&caps_all_modes),
+            vec![
+                WorkspaceTab::Mode(BatchMode::Create),
+                WorkspaceTab::Mode(BatchMode::Update),
+                WorkspaceTab::Mode(BatchMode::Delete),
+                WorkspaceTab::Config,
+                WorkspaceTab::Guide,
+            ]
+        );
+    }
+
+    #[test]
+    fn hssk_inline_guide_combines_tool_and_module_sections() {
+        use nexa_tool_hssk::HealthCheckupModule;
+
+        let tool = HsskTool::new();
+        let module = HealthCheckupModule;
+        for lang in [Language::Vi, Language::En] {
+            let tool_sections = tool.user_guide(lang);
+            let module_sections = module.user_guide(lang);
+            let combined = hssk_inline_guide_sections(&module, lang);
+            assert!(!tool_sections.is_empty());
+            assert!(!module_sections.is_empty());
+            assert_eq!(combined.len(), tool_sections.len() + module_sections.len());
+            assert_eq!(combined[0], tool_sections[0]);
+            assert_eq!(combined[tool_sections.len()], module_sections[0]);
+        }
     }
 }

@@ -624,5 +624,6 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::ResultsEmptyFilteredDesc => {
             "Try clearing the filter text or changing the status filter."
         }
+        TextKey::TipDropZoneSwitch => "Click or drop an Excel file to switch workbook",
     }
 }

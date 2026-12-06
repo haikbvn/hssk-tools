@@ -1,6 +1,7 @@
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Size, ThemeStyled as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -20,6 +21,7 @@ pub struct DropZone {
     active_file: Option<SharedString>,
     secondary_text: Option<SharedString>,
     placeholder: SharedString,
+    tooltip: Option<SharedString>,
     disabled: bool,
     on_click: Option<DropZoneClickHandler>,
     on_drop: Option<DropZoneDropHandler>,
@@ -32,6 +34,7 @@ impl DropZone {
             active_file: None,
             secondary_text: None,
             placeholder: placeholder.into(),
+            tooltip: None,
             disabled: false,
             on_click: None,
             on_drop: None,
@@ -52,6 +55,11 @@ impl DropZone {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    pub fn tooltip(mut self, tip: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(tip.into());
         self
     }
 
@@ -132,6 +140,9 @@ impl RenderOnce for DropZone {
             })
             .when_some(self.on_drop.filter(|_| !disabled), |this, cb| {
                 this.on_drop::<ExternalPaths>(move |paths, window, cx| cb(paths, window, cx))
+            })
+            .when_some(self.tooltip, |this, tip| {
+                this.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             })
             .child(
                 Icon::new(if has_file {
