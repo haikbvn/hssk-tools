@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Assemble and ad-hoc sign dist/HSSK Tools.app from release Rust binaries.
+# Assemble and ad-hoc sign dist/Nexa.app from release Rust binaries.
 # Usage: bash packaging/macos/make_app.sh [version] [cargo_target]
 # Run from the repo root after `cargo build --release --workspace [--target <triple>]`.
 
@@ -37,29 +37,28 @@ else
   BIN_DIR="$REPO_ROOT/target/release"
 fi
 
-GUI_BIN="$BIN_DIR/hssk-gui"
-CLI_BIN="$BIN_DIR/hssk"
+GUI_BIN="$BIN_DIR/nexa-gui"
+CLI_BIN="$BIN_DIR/nexa"
 if [[ ! -f "$GUI_BIN" || ! -f "$CLI_BIN" ]]; then
-  echo "ERROR: release binaries missing in '$BIN_DIR' (expected hssk-gui and hssk)." >&2
+  echo "ERROR: release binaries missing in '$BIN_DIR' (expected nexa-gui and nexa)." >&2
   exit 1
 fi
 
-APP_NAME="HSSK Tools"
+APP_NAME="Nexa"
 APP_PATH="$REPO_ROOT/dist/${APP_NAME}.app"
 CONTENTS_DIR="$APP_PATH/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RES_DIR="$CONTENTS_DIR/Resources"
 
 rm -rf "$APP_PATH"
-mkdir -p "$MACOS_DIR" "$RES_DIR/config/health-checkup" "$RES_DIR/assets/sponsor"
+mkdir -p "$MACOS_DIR" "$RES_DIR/assets/sponsor"
 
-cp "$GUI_BIN" "$MACOS_DIR/hssk-gui"
-cp "$CLI_BIN" "$MACOS_DIR/hssk"
-chmod +x "$MACOS_DIR/hssk-gui" "$MACOS_DIR/hssk"
+cp "$GUI_BIN" "$MACOS_DIR/nexa-gui"
+cp "$CLI_BIN" "$MACOS_DIR/nexa"
+chmod +x "$MACOS_DIR/nexa-gui" "$MACOS_DIR/nexa"
 
 cp "$REPO_ROOT/packaging/assets/icon.icns" "$RES_DIR/icon.icns"
-cp "$REPO_ROOT/config/health-checkup/mapping.example.yaml" "$RES_DIR/config/health-checkup/mapping.example.yaml"
-cp "$REPO_ROOT/config/health-checkup/mapping.update.example.yaml" "$RES_DIR/config/health-checkup/mapping.update.example.yaml"
+cp -R "$REPO_ROOT/config" "$RES_DIR/config"
 cp "$REPO_ROOT/assets/sponsor/momo.png" "$RES_DIR/assets/sponsor/momo.png"
 
 sed \
@@ -69,8 +68,8 @@ sed \
 
 plutil -lint "$CONTENTS_DIR/Info.plist"
 
-GUI_ARCHS="$(lipo -archs "$MACOS_DIR/hssk-gui")"
-CLI_ARCHS="$(lipo -archs "$MACOS_DIR/hssk")"
+GUI_ARCHS="$(lipo -archs "$MACOS_DIR/nexa-gui")"
+CLI_ARCHS="$(lipo -archs "$MACOS_DIR/nexa")"
 case "$CARGO_TARGET" in
   aarch64-apple-darwin)
     [[ "$GUI_ARCHS" == *"arm64"* && "$CLI_ARCHS" == *"arm64"* ]] || {
@@ -91,7 +90,7 @@ case "$CARGO_TARGET" in
     }
     ;;
 esac
-echo "Verified architectures — hssk-gui: $GUI_ARCHS, hssk: $CLI_ARCHS"
+echo "Verified architectures — nexa-gui: $GUI_ARCHS, nexa: $CLI_ARCHS"
 
 codesign --force --deep --sign - "$APP_PATH"
 echo "App bundle ready: $APP_PATH"

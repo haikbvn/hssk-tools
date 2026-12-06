@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build a drag-to-Applications DMG for HSSK Tools (macOS).
+# Build a drag-to-Applications DMG for Nexa (macOS).
 # Requires: brew install create-dmg
 # Usage: bash packaging/make_dmg.sh [version] [arch]
 # Run from the repo root after `bash packaging/macos/make_app.sh`.
@@ -30,7 +30,7 @@ if [[ -z "$VERSION" ]]; then
   exit 1
 fi
 
-APP_NAME="HSSK Tools"
+APP_NAME="Nexa"
 APP_PATH="$REPO_ROOT/dist/${APP_NAME}.app"
 OUT_DIR="$REPO_ROOT/out"
 
@@ -44,14 +44,14 @@ fi
 # Rosetta, so the host arch would mislabel it. Override with $2 if needed.
 ARCH="${2:-}"
 if [[ -z "$ARCH" ]]; then
-  case "$(lipo -archs "$APP_PATH/Contents/MacOS/hssk-gui" 2>/dev/null)" in
+  case "$(lipo -archs "$APP_PATH/Contents/MacOS/nexa-gui" 2>/dev/null)" in
     *arm64*)  ARCH="apple-silicon" ;;
     *x86_64*) ARCH="intel" ;;
     *)        ARCH="$(uname -m)" ;;
   esac
 fi
 
-DMG_PATH="$OUT_DIR/HSSK-Tools-${VERSION}-${ARCH}.dmg"
+DMG_PATH="$OUT_DIR/Nexa-${VERSION}-${ARCH}.dmg"
 
 mkdir -p "$OUT_DIR"
 rm -f "$DMG_PATH"

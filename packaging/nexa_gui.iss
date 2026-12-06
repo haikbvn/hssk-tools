@@ -1,6 +1,6 @@
-; Inno Setup script for HSSK Tools (Windows)
+; Inno Setup script for Nexa (Windows)
 ; Per-user install — no UAC/admin prompt required.
-; Build: ISCC /DMyAppVersion=2.0.0 packaging\hssk_gui.iss
+; Build: ISCC /DMyAppVersion=2.0.0 packaging\nexa_gui.iss
 ;
 ; The AppId GUID is fixed forever — Inno uses it to detect and replace prior installs
 ; on upgrade. Never change it across releases.
@@ -9,12 +9,12 @@
   #define MyAppVersion "0.0.0"
 #endif
 
-#define MyAppName      "HSSK Tools"
-#define MyAppPublisher "hososuckhoe.com.vn"
-#define MyAppExeName   "hssk-gui.exe"
+#define MyAppName      "Nexa"
+#define MyAppPublisher "Nexa"
+#define MyAppExeName   "nexa-gui.exe"
 
 [Setup]
-AppId={{B9F46FFD-C84B-48CE-B65B-C19E41A88FAD}
+AppId={{8C4E9A21-5F3B-4D72-A19E-3E6B0C4F8D12}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
@@ -35,7 +35,7 @@ Compression=lzma2/max
 SolidCompression=yes
 
 OutputDir=..\out
-OutputBaseFilename=HSSK-Tools-Setup-{#MyAppVersion}
+OutputBaseFilename=Nexa-Setup-{#MyAppVersion}
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -43,14 +43,9 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 
-[InstallDelete]
-; Clean up legacy v1.x PyInstaller & Playwright directories on in-place upgrade
-Type: filesandordirs; Name: "{app}\_internal"
-Type: filesandordirs; Name: "{app}\ms-playwright"
-
 [Files]
-; Native Rust release binaries — hssk-gui.exe and hssk.exe
-Source: "..\dist\hssk-gui\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+; Native Rust release binaries — nexa-gui.exe and nexa.exe
+Source: "..\dist\nexa-gui\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"

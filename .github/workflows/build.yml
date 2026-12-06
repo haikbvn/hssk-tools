@@ -33,7 +33,7 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Clippy check (workspace excluding gui)
-        run: cargo clippy --workspace --exclude hssk-gui --locked --all-targets -- -D warnings
+        run: cargo clippy --workspace --exclude nexa-gui --locked --all-targets -- -D warnings
 
   build:
     name: build (${{ matrix.label }})
@@ -114,8 +114,8 @@ jobs:
         if: matrix.label == 'windows'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist\hssk-gui | Out-Null
-          Copy-Item target\release\hssk-gui.exe, target\release\hssk.exe dist\hssk-gui\ -Force
+          New-Item -ItemType Directory -Force -Path dist\nexa-gui | Out-Null
+          Copy-Item target\release\nexa-gui.exe, target\release\nexa.exe dist\nexa-gui\ -Force
 
       - name: Build installer (Windows)
         if: matrix.label == 'windows'
@@ -124,7 +124,7 @@ jobs:
           choco install innosetup -y
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" `
             /DMyAppVersion=${{ steps.ver.outputs.version }} `
-            packaging\hssk_gui.iss
+            packaging\nexa_gui.iss
 
       # --- macOS Apple Silicon (native arm64) ---
       - name: Clippy & test (macOS arm64)
@@ -168,7 +168,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
         with:
-          name: hssk-gui-${{ matrix.label }}
+          name: nexa-gui-${{ matrix.label }}
           path: out/*
           retention-days: 14
 

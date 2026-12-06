@@ -21,9 +21,12 @@ secrets/
 data/
 output/
 .env
+*.db
+*.db-wal
+*.db-shm
 config/mapping.yaml
-config/*/mapping.yaml
-config/*/mapping.update.yaml
+config/**/mapping.yaml
+config/**/mapping.update.yaml
 
 # OS
 .DS_Store
