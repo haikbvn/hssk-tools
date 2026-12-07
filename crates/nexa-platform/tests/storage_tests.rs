@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::Duration;
 
@@ -8,8 +8,9 @@ use tempfile::tempdir;
 use nexa_platform::config::AppSettings;
 use nexa_platform::errors::StorageError;
 use nexa_platform::storage::{
-    CachedCatalog, ExportPreset, LedgerState, RunFilter, RunRecord, SqliteStore, StateStore,
-    ToolKvEntry, ToolPreference, ledger_namespace,
+    CachedCatalog, ExportPreset, LedgerState, PENDING_ERR_IN_FLIGHT,
+    PENDING_ERR_UNCERTAIN_TRANSPORT, PendingMutationOutcome, RunFilter, RunRecord, SqliteStore,
+    StateStore, ToolKvEntry, ToolPreference, ledger_namespace,
 };
 
 #[test]
@@ -25,7 +26,7 @@ fn sqlite_wal_pragmas_and_durability_across_reopen() {
 
     {
         let store = SqliteStore::open(&db_path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 1);
+        assert_eq!(store.schema_version().unwrap(), 2);
         assert_eq!(store.journal_mode().unwrap(), "wal");
         assert_eq!(store.busy_timeout_ms().unwrap(), 5000);
 
@@ -54,7 +55,7 @@ fn sqlite_wal_pragmas_and_durability_across_reopen() {
 
     // Reopen fresh handle and verify WAL state persisted cleanly
     let reopened = SqliteStore::open(&db_path).unwrap();
-    assert_eq!(reopened.schema_version().unwrap(), 1);
+    assert_eq!(reopened.schema_version().unwrap(), 2);
     assert_eq!(
         reopened.get_state(&ns, "ID1|2026").unwrap(),
         Some(LedgerState::Done)
@@ -71,7 +72,7 @@ fn sqlite_wal_pragmas_and_durability_across_reopen() {
 #[test]
 fn sqlite_namespace_isolation_and_reset_scope() {
     let store = SqliteStore::open_in_memory().unwrap();
-    assert_eq!(store.schema_version().unwrap(), 1);
+    assert_eq!(store.schema_version().unwrap(), 2);
     assert_eq!(store.busy_timeout_ms().unwrap(), 5000);
 
     let ns_hssk = ledger_namespace("hssk", "health-checkup");
@@ -113,6 +114,159 @@ fn sqlite_namespace_isolation_and_reset_scope() {
             .as_deref(),
         Some("R1")
     );
+}
+
+#[test]
+fn sqlite_v1_ledger_migrates_once_and_preserves_rows_on_concurrent_open() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("nexa.db");
+    let original = Connection::open(&path).unwrap();
+    original
+        .execute_batch(
+            "PRAGMA journal_mode = WAL;
+             CREATE TABLE ledger_entries (
+                 namespace TEXT NOT NULL, dedup_key TEXT NOT NULL, state TEXT NOT NULL,
+                 entity_id TEXT, record_id TEXT, updated_at REAL NOT NULL,
+                 PRIMARY KEY (namespace, dedup_key)
+             ) WITHOUT ROWID;
+             INSERT INTO ledger_entries VALUES ('test', 'pending-key', 'pending', NULL, NULL, 5);
+             INSERT INTO ledger_entries VALUES ('test', 'done-key', 'done', 'patient', 'record', 7);
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+
+    let start = Barrier::new(2);
+    thread::scope(|scope| {
+        let readers = (0..2)
+            .map(|_| {
+                scope.spawn(|| {
+                    start.wait();
+                    let store = SqliteStore::open(&path).unwrap();
+                    assert_eq!(store.schema_version().unwrap(), 2);
+                    let pending = store.list_pending("test").unwrap();
+                    assert_eq!(pending.len(), 1);
+                    assert_eq!(pending[0].dedup_key, "pending-key");
+                    assert_eq!(pending[0].updated_at, 5.0);
+                    assert_eq!(pending[0].last_run_id, None);
+                    assert_eq!(pending[0].last_error_code, None);
+                    assert_eq!(
+                        store
+                            .lookup_record_id("test", "done-key")
+                            .unwrap()
+                            .as_deref(),
+                        Some("record")
+                    );
+                })
+            })
+            .collect::<Vec<_>>();
+        for reader in readers {
+            reader.join().unwrap();
+        }
+    });
+}
+
+#[test]
+fn sqlite_pending_resolution_is_selective_and_diagnostics_are_bounded() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("nexa.db");
+    let store = SqliteStore::open(&path).unwrap();
+    store.mark_pending("other", "alpha", 1.0).unwrap();
+    store.mark_pending("test", "beta", 1.0).unwrap();
+    store
+        .mark_pending_with_meta(
+            "test",
+            "alpha",
+            Some("run-a"),
+            Some(PENDING_ERR_IN_FLIGHT),
+            1.0,
+        )
+        .unwrap();
+    assert_eq!(store.count_pending("test").unwrap(), 2);
+    assert_eq!(store.count_pending("other").unwrap(), 1);
+    assert_eq!(store.list_pending("test").unwrap()[0].dedup_key, "alpha");
+
+    let invalid = "synthetic diagnostic contents";
+    assert!(
+        store
+            .mark_pending_with_meta("test", "invalid", None, Some(invalid), 2.0)
+            .is_err()
+    );
+    assert!(
+        store
+            .record_pending_outcome("test", "alpha", None, invalid, 2.0)
+            .is_err()
+    );
+    store
+        .record_pending_outcome(
+            "test",
+            "alpha",
+            Some("run-a"),
+            PENDING_ERR_UNCERTAIN_TRANSPORT,
+            3.0,
+        )
+        .unwrap();
+    let pending = store.list_pending("test").unwrap();
+    assert_eq!(pending[0].dedup_key, "beta");
+    assert_eq!(pending[1].last_run_id.as_deref(), Some("run-a"));
+    assert_eq!(
+        pending[1].last_error_code.as_deref(),
+        Some(PENDING_ERR_UNCERTAIN_TRANSPORT)
+    );
+
+    assert_eq!(
+        store
+            .resolve_pending_done("test", "alpha", Some("entity"), Some("record"), 4.0)
+            .unwrap(),
+        PendingMutationOutcome::Applied
+    );
+    store
+        .record_pending_outcome("test", "alpha", None, PENDING_ERR_IN_FLIGHT, 5.0)
+        .unwrap();
+    assert_eq!(
+        store
+            .resolve_pending_done("test", "alpha", None, None, 5.0)
+            .unwrap(),
+        PendingMutationOutcome::NotPending
+    );
+    assert_eq!(
+        store.clear_pending_entry("test", "alpha").unwrap(),
+        PendingMutationOutcome::NotPending
+    );
+    assert_eq!(
+        store.clear_pending_entry("test", "beta").unwrap(),
+        PendingMutationOutcome::Applied
+    );
+    assert_eq!(
+        store.clear_pending_entry("test", "beta").unwrap(),
+        PendingMutationOutcome::NotPending
+    );
+    assert_eq!(store.get_state("test", "beta").unwrap(), None);
+    assert_eq!(store.count_pending("test").unwrap(), 0);
+    assert_eq!(store.count_pending("other").unwrap(), 1);
+
+    store
+        .mark_pending_with_meta(
+            "test",
+            "sent",
+            Some("run-b"),
+            Some(PENDING_ERR_IN_FLIGHT),
+            2.0,
+        )
+        .unwrap();
+    store.mark_done("test", "sent", None, None, 4.0).unwrap();
+    let reader = Connection::open(path).unwrap();
+    let diagnostics = |key: &str| -> (Option<String>, Option<String>, Option<String>) {
+        reader.query_row(
+            "SELECT last_run_id, last_error_code, record_id FROM ledger_entries WHERE namespace = 'test' AND dedup_key = ?1",
+            [key],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).unwrap()
+    };
+    assert_eq!(
+        diagnostics("alpha"),
+        (Some("run-a".into()), None, Some("record".into()))
+    );
+    assert_eq!(diagnostics("sent"), (Some("run-b".into()), None, None));
 }
 
 #[test]

@@ -149,6 +149,21 @@ pub fn make_dedup_key(identifier: Option<&str>, secondary: Option<&str>) -> Stri
     )
 }
 
+/// Recover the identifier and secondary value from a composite dedup key.
+pub fn parse_dedup_key(key: &str) -> Option<(String, String)> {
+    let mut identifier = None;
+    let mut part = String::new();
+    let mut chars = key.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' => part.push(chars.next().unwrap_or('\\')),
+            '|' if identifier.is_none() => identifier = Some(std::mem::take(&mut part)),
+            _ => part.push(ch),
+        }
+    }
+    identifier.map(|identifier| (identifier, part))
+}
+
 fn clean_header(cell: &Data) -> String {
     match cell {
         Data::Empty => String::new(),
@@ -1069,6 +1084,26 @@ mod tests {
     use rust_xlsxwriter::Workbook;
     use tempfile::tempdir;
 
+    #[test]
+    fn parse_dedup_key_round_trips_and_requires_a_separator() {
+        for (identifier, secondary) in [
+            ("001090000001", "2026-12-07"),
+            ("001090000001", ""),
+            (r"syn|id\", r"example\|value"),
+            ("", ""),
+        ] {
+            let key = make_dedup_key(Some(identifier), Some(secondary));
+            assert_eq!(
+                parse_dedup_key(&key),
+                Some((identifier.to_owned(), secondary.to_owned()))
+            );
+        }
+        assert_eq!(parse_dedup_key(r"missing\|separator"), None);
+        assert_eq!(
+            parse_dedup_key(r"unknown\x|"),
+            Some(("unknownx".to_owned(), String::new()))
+        );
+    }
     fn sample_mapping() -> MappingConfig {
         let mut columns = IndexMap::new();
         columns.insert(

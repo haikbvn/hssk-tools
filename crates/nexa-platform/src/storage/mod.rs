@@ -9,6 +9,16 @@ pub use sqlite::SqliteStore;
 
 pub const FAILED_ROWS_FILENAME: &str = "failed_rows.xlsx";
 
+pub const PENDING_ERR_IN_FLIGHT: &str = "in_flight";
+pub const PENDING_ERR_UNCERTAIN_TRANSPORT: &str = "uncertain_transport";
+pub const PENDING_ERR_UNCERTAIN_5XX: &str = "uncertain_5xx";
+pub const PENDING_ERR_UNCERTAIN_NON_JSON: &str = "uncertain_non_json";
+pub const PENDING_ERR_HTTP_4XX: &str = "http_4xx";
+pub const PENDING_ERR_API_ERROR: &str = "api_error";
+pub const PENDING_ERR_AUTH_EXPIRED: &str = "auth_expired";
+pub const PENDING_ERR_RATE_LIMITED: &str = "rate_limited";
+pub const PENDING_ERR_CANCELLED: &str = "cancelled";
+
 /// Build a canonical SQLite namespace for `(tool_id, workflow_id)`.
 pub fn ledger_namespace(tool_id: &str, workflow_id: &str) -> String {
     if workflow_id.is_empty() {
@@ -43,6 +53,24 @@ impl LedgerState {
             ))),
         }
     }
+}
+
+/// A pending entry and its latest attempt metadata. The key is local operator data.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingLedgerEntry {
+    pub namespace: String,
+    pub dedup_key: String,
+    pub entity_id: Option<String>,
+    pub record_id: Option<String>,
+    pub updated_at: f64,
+    pub last_run_id: Option<String>,
+    pub last_error_code: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PendingMutationOutcome {
+    Applied,
+    NotPending,
 }
 
 /// Persisted batch execution metadata stored in the `runs` table.
@@ -132,7 +160,46 @@ pub trait StateStore: Send + Sync {
         namespace: &str,
         dedup_key: &str,
         now_secs: f64,
+    ) -> Result<(), StorageError> {
+        self.mark_pending_with_meta(
+            namespace,
+            dedup_key,
+            None,
+            Some(PENDING_ERR_IN_FLIGHT),
+            now_secs,
+        )
+    }
+    fn mark_pending_with_meta(
+        &self,
+        namespace: &str,
+        dedup_key: &str,
+        last_run_id: Option<&str>,
+        last_error_code: Option<&str>,
+        now_secs: f64,
     ) -> Result<(), StorageError>;
+    fn record_pending_outcome(
+        &self,
+        namespace: &str,
+        dedup_key: &str,
+        last_run_id: Option<&str>,
+        last_error_code: &str,
+        now_secs: f64,
+    ) -> Result<(), StorageError>;
+    fn list_pending(&self, namespace: &str) -> Result<Vec<PendingLedgerEntry>, StorageError>;
+    fn count_pending(&self, namespace: &str) -> Result<usize, StorageError>;
+    fn resolve_pending_done(
+        &self,
+        namespace: &str,
+        dedup_key: &str,
+        entity_id: Option<&str>,
+        record_id: Option<&str>,
+        now_secs: f64,
+    ) -> Result<PendingMutationOutcome, StorageError>;
+    fn clear_pending_entry(
+        &self,
+        namespace: &str,
+        dedup_key: &str,
+    ) -> Result<PendingMutationOutcome, StorageError>;
     fn mark_done(
         &self,
         namespace: &str,

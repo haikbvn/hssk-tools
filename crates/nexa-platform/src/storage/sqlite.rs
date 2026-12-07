@@ -3,24 +3,28 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 use rusqlite::types::Value as SqlValue;
-use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params, params_from_iter};
 
 use crate::errors::StorageError;
 use crate::storage::{
-    CachedCatalog, ExportPreset, LedgerState, RunFilter, RunRecord, StateStore, ToolKvEntry,
+    CachedCatalog, ExportPreset, LedgerState, PENDING_ERR_API_ERROR, PENDING_ERR_AUTH_EXPIRED,
+    PENDING_ERR_CANCELLED, PENDING_ERR_HTTP_4XX, PENDING_ERR_IN_FLIGHT, PENDING_ERR_RATE_LIMITED,
+    PENDING_ERR_UNCERTAIN_5XX, PENDING_ERR_UNCERTAIN_NON_JSON, PENDING_ERR_UNCERTAIN_TRANSPORT,
+    PendingLedgerEntry, PendingMutationOutcome, RunFilter, RunRecord, StateStore, ToolKvEntry,
     ToolPreference,
 };
 
 const SCHEMA_VERSION_V1: i64 = 1;
+const SCHEMA_VERSION_V2: i64 = 2;
 
 const PRAGMA_INIT_SQL: &str = "
+PRAGMA busy_timeout = 5000;
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = FULL;
 PRAGMA foreign_keys = ON;
-PRAGMA busy_timeout = 5000;
 ";
 
-const SCHEMA_V1_DDL: &str = "
+const SCHEMA_V2_DDL: &str = "
 CREATE TABLE IF NOT EXISTS ledger_entries (
     namespace   TEXT NOT NULL,
     dedup_key   TEXT NOT NULL,
@@ -28,6 +32,8 @@ CREATE TABLE IF NOT EXISTS ledger_entries (
     entity_id   TEXT,
     record_id   TEXT,
     updated_at  REAL NOT NULL,
+    last_run_id TEXT,
+    last_error_code TEXT,
     PRIMARY KEY (namespace, dedup_key)
 ) WITHOUT ROWID;
 
@@ -149,19 +155,57 @@ impl SqliteStore {
 }
 
 fn migrate(conn: &mut Connection) -> Result<(), StorageError> {
-    let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    match version {
-        0 => {
-            let tx = conn.transaction()?;
-            tx.execute_batch(SCHEMA_V1_DDL)?;
-            tx.pragma_update(None, "user_version", SCHEMA_VERSION_V1)?;
-            tx.commit()?;
-            Ok(())
+    if conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?
+        == SCHEMA_VERSION_V2
+    {
+        return Ok(());
+    }
+    // Recheck under the writer lock in case another process migrated while we waited.
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    match tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? {
+        0 => tx.execute_batch(SCHEMA_V2_DDL)?,
+        SCHEMA_VERSION_V1 => tx.execute_batch(
+            "ALTER TABLE ledger_entries ADD COLUMN last_run_id TEXT;
+             ALTER TABLE ledger_entries ADD COLUMN last_error_code TEXT;",
+        )?,
+        SCHEMA_VERSION_V2 => return Ok(()),
+        other => {
+            return Err(StorageError::InvalidState(format!(
+                "unsupported database schema version {other}"
+            )));
         }
-        SCHEMA_VERSION_V1 => Ok(()),
-        other => Err(StorageError::InvalidState(format!(
-            "unsupported database schema version {other}"
-        ))),
+    }
+    tx.pragma_update(None, "user_version", SCHEMA_VERSION_V2)?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn validate_pending_error_code(code: &str) -> Result<(), StorageError> {
+    if matches!(
+        code,
+        PENDING_ERR_IN_FLIGHT
+            | PENDING_ERR_UNCERTAIN_TRANSPORT
+            | PENDING_ERR_UNCERTAIN_5XX
+            | PENDING_ERR_UNCERTAIN_NON_JSON
+            | PENDING_ERR_HTTP_4XX
+            | PENDING_ERR_API_ERROR
+            | PENDING_ERR_AUTH_EXPIRED
+            | PENDING_ERR_RATE_LIMITED
+            | PENDING_ERR_CANCELLED
+    ) {
+        Ok(())
+    } else {
+        Err(StorageError::InvalidState(
+            "invalid pending error code".into(),
+        ))
+    }
+}
+
+fn pending_mutation_outcome(changed: usize) -> PendingMutationOutcome {
+    if changed == 1 {
+        PendingMutationOutcome::Applied
+    } else {
+        PendingMutationOutcome::NotPending
     }
 }
 
@@ -247,24 +291,111 @@ impl StateStore for SqliteStore {
         Ok(found.is_some())
     }
 
-    fn mark_pending(
+    fn mark_pending_with_meta(
         &self,
         namespace: &str,
         dedup_key: &str,
+        last_run_id: Option<&str>,
+        last_error_code: Option<&str>,
         now_secs: f64,
     ) -> Result<(), StorageError> {
+        if let Some(code) = last_error_code {
+            validate_pending_error_code(code)?;
+        }
         let conn = self.lock_conn()?;
         conn.execute(
-            "INSERT INTO ledger_entries (namespace, dedup_key, state, entity_id, record_id, updated_at)
-             VALUES (?1, ?2, 'pending', NULL, NULL, ?3)
+            "INSERT INTO ledger_entries (namespace, dedup_key, state, updated_at, last_run_id, last_error_code)
+             VALUES (?1, ?2, 'pending', ?3, ?4, ?5)
              ON CONFLICT(namespace, dedup_key) DO UPDATE SET
                  state = 'pending',
                  entity_id = NULL,
                  record_id = NULL,
-                 updated_at = excluded.updated_at",
-            params![namespace, dedup_key, now_secs],
+                 updated_at = excluded.updated_at,
+                 last_run_id = excluded.last_run_id,
+                 last_error_code = excluded.last_error_code",
+            params![namespace, dedup_key, now_secs, last_run_id, last_error_code],
         )?;
         Ok(())
+    }
+
+    fn record_pending_outcome(
+        &self,
+        namespace: &str,
+        dedup_key: &str,
+        last_run_id: Option<&str>,
+        last_error_code: &str,
+        now_secs: f64,
+    ) -> Result<(), StorageError> {
+        validate_pending_error_code(last_error_code)?;
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE ledger_entries SET updated_at = ?3, last_run_id = ?4, last_error_code = ?5
+             WHERE namespace = ?1 AND dedup_key = ?2 AND state = 'pending'",
+            params![namespace, dedup_key, now_secs, last_run_id, last_error_code],
+        )?;
+        Ok(())
+    }
+
+    fn list_pending(&self, namespace: &str) -> Result<Vec<PendingLedgerEntry>, StorageError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT dedup_key, entity_id, record_id, updated_at, last_run_id, last_error_code
+             FROM ledger_entries WHERE namespace = ?1 AND state = 'pending'
+             ORDER BY updated_at ASC, dedup_key ASC",
+        )?;
+        let rows = stmt.query_map([namespace], |row| {
+            Ok(PendingLedgerEntry {
+                namespace: namespace.to_owned(),
+                dedup_key: row.get(0)?,
+                entity_id: row.get(1)?,
+                record_id: row.get(2)?,
+                updated_at: row.get(3)?,
+                last_run_id: row.get(4)?,
+                last_error_code: row.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    fn count_pending(&self, namespace: &str) -> Result<usize, StorageError> {
+        let conn = self.lock_conn()?;
+        Ok(conn.query_row(
+            "SELECT COUNT(*) FROM ledger_entries WHERE namespace = ?1 AND state = 'pending'",
+            [namespace],
+            |row| row.get(0),
+        )?)
+    }
+
+    fn resolve_pending_done(
+        &self,
+        namespace: &str,
+        dedup_key: &str,
+        entity_id: Option<&str>,
+        record_id: Option<&str>,
+        now_secs: f64,
+    ) -> Result<PendingMutationOutcome, StorageError> {
+        let conn = self.lock_conn()?;
+        let changed = conn.execute(
+            "UPDATE ledger_entries SET state = 'done', entity_id = ?3, record_id = ?4,
+                 updated_at = ?5, last_error_code = NULL
+             WHERE namespace = ?1 AND dedup_key = ?2 AND state = 'pending'",
+            params![namespace, dedup_key, entity_id, record_id, now_secs],
+        )?;
+        Ok(pending_mutation_outcome(changed))
+    }
+
+    fn clear_pending_entry(
+        &self,
+        namespace: &str,
+        dedup_key: &str,
+    ) -> Result<PendingMutationOutcome, StorageError> {
+        let conn = self.lock_conn()?;
+        let changed = conn.execute(
+            "DELETE FROM ledger_entries
+             WHERE namespace = ?1 AND dedup_key = ?2 AND state = 'pending'",
+            params![namespace, dedup_key],
+        )?;
+        Ok(pending_mutation_outcome(changed))
     }
 
     fn mark_done(
@@ -283,7 +414,8 @@ impl StateStore for SqliteStore {
                  state = 'done',
                  entity_id = excluded.entity_id,
                  record_id = excluded.record_id,
-                 updated_at = excluded.updated_at",
+                 updated_at = excluded.updated_at,
+                 last_error_code = NULL",
             params![namespace, dedup_key, entity_id, record_id, now_secs],
         )?;
         Ok(())
