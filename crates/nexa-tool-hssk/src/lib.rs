@@ -25,9 +25,11 @@ pub use tool::{HSSK_PROVIDER_NAME, HSSK_TOOL_ID, HsskTool};
 pub use services::{
     AutofillSummary, BatchRunRequest, CatalogSyncStatus, DEFAULT_MODULE_ID, FacilityReadiness,
     FacilitySource, HsskAutofillService, HsskBatchService, HsskExportPresetService,
-    HsskMappingService, HsskSessionService, HsskToolRuntime, HsskValidationService,
-    MEDICAL_RECORDS_GET_ALL_PATH, MappingSource, ModuleRegistry, ResolvedMapping, RestoredSession,
-    TemplateCatalogOptions, TemplateGenerationResult, ValidationReport, check_facility_readiness,
+    HsskMappingService, HsskPendingReviewService, HsskSessionService, HsskToolRuntime,
+    HsskValidationService, MEDICAL_RECORDS_GET_ALL_PATH, MappingSource, ModuleRegistry,
+    PendingCheckAbort, PendingCheckReport, PendingResolution, PendingResolutionReport,
+    PendingReviewItem, PortalCheckStatus, ResolvedMapping, RestoredSession, TemplateCatalogOptions,
+    TemplateGenerationResult, ValidationReport, check_facility_readiness,
     default_autofilled_output_path, extract_mapping_default_facility_from_config,
     has_resolved_facility_id, resolve_facility_id,
 };

@@ -18,7 +18,9 @@ use zeroize::Zeroizing;
 use nexa_platform::CancellationToken;
 use nexa_platform::config::AppSettings;
 use nexa_platform::events::{LogEvent, LogLevel, MessageCode, RowStatus};
-use nexa_platform::storage::{LedgerState, RunFilter, SqliteStore, StateStore, ledger_namespace};
+use nexa_platform::storage::{
+    LedgerState, PendingMutationOutcome, RunFilter, SqliteStore, StateStore, ledger_namespace,
+};
 use nexa_tool_hssk::health_checkup::api::{
     CREATE_PATH, DELETE_4210_PATH, EXAM_OBJECT_PATH, HEALTHCHECK_DETAILS_PATH, ICD10_PATH,
     PATIENT_DETAIL_PATH, PATIENT_INSURANCE_PATH, TYPE_EXAM_PATH,
@@ -360,13 +362,17 @@ async fn batch_service_create_dry_run_pending_recovery_autofill_roundtrip_and_hi
     assert_eq!(live2.summary.count(RowStatus::PendingVerify), 1);
     assert_eq!(live2.summary.created(), 0);
 
-    // 4. Live run 3 with retry_pending=true -> resends, succeeds, upgrades ledger to Done with recordId=555
-    let mut req3 = base_req(
+    // 4. Explicitly allow retry for that key. A regular live run can now create it.
+    assert_eq!(
+        svc.clear_pending_entry(TEST_MODULE_ID, "079099000123|17/06/2026")
+            .unwrap(),
+        PendingMutationOutcome::Applied
+    );
+    let req3 = base_req(
         BatchMode::Create,
         &xlsx,
         ExecutionMode::Live(LiveConfirmation::from_cli_commit_confirmed()),
     );
-    req3.retry_pending = true;
     let live3 = svc.run_batch(req3, Callbacks::default()).await.unwrap();
     assert_eq!(live3.summary.created(), 1);
     assert!(!svc.has_pending_ledger(TEST_MODULE_ID).unwrap());
@@ -417,7 +423,21 @@ async fn batch_service_create_dry_run_pending_recovery_autofill_roundtrip_and_hi
         .collect();
     assert_eq!(af_rows[1][1], Data::Float(555.0));
 
-    // 5. Live run 4 -> SkippedAlready with recordId=555
+    // 5. Mark a different pending key done without a record ID. Both done rows must skip.
+    let reviewed_key = "079099000123|18/06/2026";
+    store.mark_pending(&ns, reviewed_key, 100.0).unwrap();
+    assert_eq!(
+        svc.resolve_pending_done(TEST_MODULE_ID, reviewed_key, Some("372954970"), None)
+            .unwrap(),
+        PendingMutationOutcome::Applied
+    );
+    write_create_xlsx(
+        &xlsx,
+        &[
+            ("079099000123", "17/06/2026"),
+            ("079099000123", "18/06/2026"),
+        ],
+    );
     let live4 = svc
         .run_batch(
             base_req(
@@ -429,9 +449,10 @@ async fn batch_service_create_dry_run_pending_recovery_autofill_roundtrip_and_hi
         )
         .await
         .unwrap();
-    assert_eq!(live4.summary.count(RowStatus::SkippedAlready), 1);
+    assert_eq!(live4.summary.count(RowStatus::SkippedAlready), 2);
     assert_eq!(live4.summary.created(), 0);
     assert_eq!(live4.results[0].record_id, Some(json!(555)));
+    assert_eq!(live4.results[1].record_id, None);
 
     // 6. Verify runs recorded in SQLite history with tool_id="hssk", workflow_id="health-checkup"
     let all_runs = store.list_runs(&RunFilter::default()).unwrap();

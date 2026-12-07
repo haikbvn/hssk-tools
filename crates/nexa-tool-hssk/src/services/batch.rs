@@ -18,7 +18,10 @@ use nexa_platform::config::AppSettings;
 use nexa_platform::errors::NexaError;
 use nexa_platform::events::Msg;
 use nexa_platform::secrets::{OsKeyringStore, SecretStore, decode_exp};
-use nexa_platform::storage::{CachedCatalog, SqliteStore, StateStore, ledger_namespace};
+use nexa_platform::storage::{
+    CachedCatalog, PendingLedgerEntry, PendingMutationOutcome, SqliteStore, StateStore,
+    ledger_namespace,
+};
 use nexa_tabular::excel::coerce::{coerce_row, extract_row_facility_code};
 use nexa_tabular::excel::reader;
 use nexa_tabular::excel::template::{TemplateMode, TemplateOptions, make_template_with_catalogs};
@@ -33,6 +36,7 @@ use crate::catalogs::{
 };
 use crate::config::{HSSK_PROVIDER_ID, HsskConfig};
 use crate::services::mapping::HsskMappingService;
+use crate::services::pending_review::{PendingResolution, PendingResolutionReport};
 use crate::services::registry::ModuleRegistry;
 use crate::services::session::HsskSessionService;
 use crate::traits::ClinicalModule;
@@ -510,17 +514,112 @@ impl HsskBatchService {
     /// affecting other tools or workflows.
     pub fn reset_module_ledger(&self, module_id: &str) -> Result<(), NexaError> {
         let _lock = RunLock::acquire_for_tool(&self.settings, HSSK_PROVIDER_ID)?;
-        let module = self.registry.resolve(module_id)?;
-        let ns = ledger_namespace(HSSK_PROVIDER_ID, module.id());
-        self.store.reset_namespace(&ns)?;
+        self.store
+            .reset_namespace(&self.module_ledger_namespace(module_id)?)?;
         Ok(())
     }
 
     /// Check whether `module_id` (`"hssk:<module_id>"`) has any unconfirmed `pending` ledger entries.
     pub fn has_pending_ledger(&self, module_id: &str) -> Result<bool, NexaError> {
+        Ok(self
+            .store
+            .has_pending(&self.module_ledger_namespace(module_id)?)?)
+    }
+
+    fn module_ledger_namespace(&self, module_id: &str) -> Result<String, NexaError> {
         let module = self.registry.resolve(module_id)?;
-        let ns = ledger_namespace(HSSK_PROVIDER_ID, module.id());
-        Ok(self.store.has_pending(&ns)?)
+        Ok(ledger_namespace(HSSK_PROVIDER_ID, module.id()))
+    }
+
+    pub fn list_pending_ledger(
+        &self,
+        module_id: &str,
+    ) -> Result<Vec<PendingLedgerEntry>, NexaError> {
+        Ok(self
+            .store
+            .list_pending(&self.module_ledger_namespace(module_id)?)?)
+    }
+
+    pub fn pending_ledger_count(&self, module_id: &str) -> Result<usize, NexaError> {
+        Ok(self
+            .store
+            .count_pending(&self.module_ledger_namespace(module_id)?)?)
+    }
+
+    pub fn resolve_pending_done(
+        &self,
+        module_id: &str,
+        dedup_key: &str,
+        entity_id: Option<&str>,
+        record_id: Option<&str>,
+    ) -> Result<PendingMutationOutcome, NexaError> {
+        let _lock = RunLock::acquire_for_tool(&self.settings, HSSK_PROVIDER_ID)?;
+        let ns = self.module_ledger_namespace(module_id)?;
+        Ok(self.store.resolve_pending_done(
+            &ns,
+            dedup_key,
+            entity_id,
+            record_id,
+            pending_resolution_time(),
+        )?)
+    }
+
+    pub fn clear_pending_entry(
+        &self,
+        module_id: &str,
+        dedup_key: &str,
+    ) -> Result<PendingMutationOutcome, NexaError> {
+        let _lock = RunLock::acquire_for_tool(&self.settings, HSSK_PROVIDER_ID)?;
+        Ok(self
+            .store
+            .clear_pending_entry(&self.module_ledger_namespace(module_id)?, dedup_key)?)
+    }
+
+    /// Apply confirmed decisions only to the same attempts the operator reviewed.
+    /// Hold one lock for both the fresh snapshot and writes. Report partial results
+    /// if a storage error stops a multi-entry apply.
+    pub fn apply_pending_resolutions(
+        &self,
+        module_id: &str,
+        resolutions: &[(PendingLedgerEntry, PendingResolution)],
+    ) -> Result<PendingResolutionReport, NexaError> {
+        let _lock = RunLock::acquire_for_tool(&self.settings, HSSK_PROVIDER_ID)?;
+        let ns = self.module_ledger_namespace(module_id)?;
+        let pending = self.store.list_pending(&ns)?;
+        let mut current: HashMap<_, _> = pending
+            .iter()
+            .map(|entry| (entry.dedup_key.as_str(), entry))
+            .collect();
+        let mut report = PendingResolutionReport::default();
+        for (reviewed, resolution) in resolutions {
+            let key = reviewed.dedup_key.as_str();
+            if current.remove(key) != Some(reviewed) {
+                report.stale += 1;
+                continue;
+            }
+            let outcome = match resolution {
+                PendingResolution::MarkDone {
+                    entity_id,
+                    record_id,
+                } => self.store.resolve_pending_done(
+                    &ns,
+                    key,
+                    entity_id.as_deref(),
+                    record_id.as_deref(),
+                    pending_resolution_time(),
+                ),
+                PendingResolution::AllowRetry => self.store.clear_pending_entry(&ns, key),
+            };
+            match outcome {
+                Ok(PendingMutationOutcome::Applied) => report.applied += 1,
+                Ok(PendingMutationOutcome::NotPending) => report.stale += 1,
+                Err(error) => {
+                    report.failure = Some(error);
+                    break;
+                }
+            }
+        }
+        Ok(report)
     }
 
     /// Execute a batch run using a real throttled [`HsskApiClient`].
@@ -673,6 +772,10 @@ impl HsskBatchService {
         )
         .await
     }
+}
+
+fn pending_resolution_time() -> f64 {
+    Utc::now().timestamp_micros() as f64 / 1_000_000.0
 }
 
 fn workbook_has_populated_facility_column(

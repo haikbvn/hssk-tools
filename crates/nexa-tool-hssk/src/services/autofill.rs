@@ -47,8 +47,8 @@ use crate::traits::ClinicalModule;
 /// Portal endpoint queried during online `Mã hồ sơ` autofill to list a patient's records.
 pub const MEDICAL_RECORDS_GET_ALL_PATH: &str = "/api/v1/medical-record/medical-record/get-all";
 
-const ONLINE_RECORDS_PAGE_SIZE: usize = 50;
-const ONLINE_RECORDS_MAX_PAGES: usize = 20;
+pub(crate) const ONLINE_RECORDS_PAGE_SIZE: usize = 50;
+pub(crate) const ONLINE_RECORDS_MAX_PAGES: usize = 20;
 
 /// Summary returned by [`HsskAutofillService`] offline and online autofill operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -295,6 +295,7 @@ impl HsskAutofillService {
                 &resolved.patient_id,
                 ONLINE_RECORDS_PAGE_SIZE,
                 ONLINE_RECORDS_MAX_PAGES,
+                RecordListPolicy::Autofill,
             )
             .await
             {
@@ -530,16 +531,66 @@ impl HsskAutofillService {
     }
 }
 
-fn is_abort_error(err: &NexaError) -> bool {
+pub(crate) fn is_abort_error(err: &NexaError) -> bool {
     matches!(
         err,
         NexaError::BatchCancelled | NexaError::AuthExpired(_) | NexaError::RateLimited(_)
     )
 }
 
-enum RecordsFetch {
+pub(crate) enum RecordsFetch {
     Complete(Vec<Map<String, Value>>),
     Incomplete,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RecordListPolicy {
+    Autofill,
+    PendingReview,
+}
+
+/// Require a single recognizable list of objects before using a response to authorize
+/// a pending-ledger suggestion. The tolerant read adapter also accepts shapes that
+/// cannot serve as evidence of an empty list.
+pub(crate) fn recognized_portal_list_len(data: &Value) -> Option<usize> {
+    if let Some(array) = data.as_array() {
+        return array.iter().all(Value::is_object).then_some(array.len());
+    }
+    let object = data.as_object()?;
+    if object.get("success").and_then(Value::as_bool) == Some(false)
+        || object.get("error").and_then(Value::as_bool) == Some(true)
+        || json_usize(object.get("code")) == Some(10000)
+    {
+        return None;
+    }
+    let candidates = [
+        "items", "content", "records", "rows", "list", "data", "result", "response", "body",
+    ]
+    .into_iter()
+    .filter_map(|key| object.get(key).filter(|value| value.is_array()));
+    let envelopes = ["data", "result", "response", "body"]
+        .into_iter()
+        .filter_map(|key| object.get(key).filter(|value| value.is_object()));
+    let mut lists = candidates.chain(envelopes);
+    let list = lists.next()?;
+    if lists.next().is_some() {
+        return None;
+    }
+    recognized_portal_list_len(list)
+}
+
+pub(crate) fn is_complete_patient_search(data: &Value, page_size: usize) -> bool {
+    let Some(length) = recognized_portal_list_len(data) else {
+        return false;
+    };
+    let meta = extract_pagination_meta(data);
+    meta.total_elements.is_none_or(|total| total == length)
+        && meta.total_pages.is_none_or(|pages| pages <= 1)
+        && meta.last != Some(false)
+        && (length < page_size
+            || meta.total_elements.is_some()
+            || meta.total_pages.is_some()
+            || meta.last == Some(true))
 }
 
 #[derive(Default, Debug, Clone, Copy)]
@@ -586,11 +637,12 @@ fn extract_pagination_meta(data: &Value) -> PaginationMeta {
 
 /// Paginate `MEDICAL_RECORDS_GET_ALL_PATH` with deduplication by `medicalRecordId`, returning
 /// `Incomplete` if pagination hits `max_pages` or `totalElements` exceeds fetched unique records.
-async fn fetch_all_patient_records(
+pub(crate) async fn fetch_all_patient_records(
     transport: DynTransport<'_>,
     patient_id: &Value,
     page_size: usize,
     max_pages: usize,
+    policy: RecordListPolicy,
 ) -> Result<RecordsFetch, NexaError> {
     if page_size == 0 || max_pages == 0 {
         return Ok(RecordsFetch::Incomplete);
@@ -598,6 +650,7 @@ async fn fetch_all_patient_records(
 
     let mut collected: Vec<Map<String, Value>> = Vec::new();
     let mut seen_ids: HashSet<String> = HashSet::new();
+    let mut seen_dates = HashMap::new();
     let mut observed_total_elements: Option<usize> = None;
     let mut one_based = false;
     let mut page = 0usize;
@@ -624,27 +677,59 @@ async fn fetch_all_patient_records(
 
         let records = find_patient_list(&resp, None);
         let page_len = records.len();
+        let strict = policy == RecordListPolicy::PendingReview;
+        if strict && recognized_portal_list_len(&resp) != Some(page_len) {
+            return Ok(RecordsFetch::Incomplete);
+        }
         let mut new_unique = 0usize;
         for rec in records {
             if let Some(rid) = extract_non_null_record_id(&rec) {
+                if strict {
+                    let exam_date = rec
+                        .get("examinationDate")
+                        .and_then(normalize_exam_date_value);
+                    if let Some(previous) = seen_dates.insert(rid.clone(), exam_date.clone())
+                        && previous != exam_date
+                    {
+                        return Ok(RecordsFetch::Incomplete);
+                    }
+                }
                 if seen_ids.insert(rid) {
                     collected.push(rec);
                     new_unique += 1;
                 }
-            } else if !collected.iter().any(|existing| existing == &rec) {
+            } else if strict || !collected.iter().any(|existing| existing == &rec) {
                 collected.push(rec);
                 new_unique += 1;
             }
         }
 
         let missing_total = observed_total_elements.is_some_and(|total| total > collected.len());
+        let current_page_1based = if one_based { page } else { page + 1 };
+        let more_by_meta =
+            meta.last == Some(false) || meta.total_pages.is_some_and(|tp| current_page_1based < tp);
+        if strict
+            && (meta
+                .total_elements
+                .is_some_and(|total| total < collected.len())
+                || (meta.total_pages == Some(0)
+                    && (!collected.is_empty()
+                        || meta.total_elements.is_some_and(|total| total > 0)))
+                || (meta.last == Some(true) && (missing_total || more_by_meta)))
+        {
+            return Ok(RecordsFetch::Incomplete);
+        }
 
         // Strict 1-based servers return empty on page=0; probe page=1 before concluding empty.
         if page == 0 && page_len == 0 {
-            if meta.total_elements == Some(0)
-                || meta.total_pages == Some(0)
-                || meta.last == Some(true)
-            {
+            let explicitly_empty = if strict {
+                meta.total_elements == Some(0) && !more_by_meta
+            } else {
+                meta.total_elements == Some(0)
+                    || meta.total_pages == Some(0)
+                    || meta.last == Some(true)
+            };
+            if explicitly_empty {
                 return Ok(RecordsFetch::Complete(collected));
             }
             if pages_fetched >= max_pages {
@@ -674,7 +759,7 @@ async fn fetch_all_patient_records(
         }
 
         if page_len == 0 {
-            return Ok(if missing_total {
+            return Ok(if missing_total || (strict && more_by_meta) {
                 RecordsFetch::Incomplete
             } else {
                 RecordsFetch::Complete(collected)
@@ -684,7 +769,10 @@ async fn fetch_all_patient_records(
         if new_unique == 0 {
             // Fail closed when repeated full pages appear with unknown total.
             return Ok(
-                if missing_total || (page_len >= page_size && observed_total_elements.is_none()) {
+                if missing_total
+                    || (strict && more_by_meta)
+                    || (page_len >= page_size && observed_total_elements.is_none())
+                {
                     RecordsFetch::Incomplete
                 } else {
                     RecordsFetch::Complete(collected)
@@ -692,7 +780,6 @@ async fn fetch_all_patient_records(
             );
         }
 
-        let current_page_1based = if one_based { page } else { page + 1 };
         if meta.last == Some(true) || meta.total_pages.is_some_and(|tp| current_page_1based >= tp) {
             return Ok(if missing_total {
                 RecordsFetch::Incomplete
@@ -701,8 +788,6 @@ async fn fetch_all_patient_records(
             });
         }
 
-        let more_by_meta =
-            meta.last == Some(false) || meta.total_pages.is_some_and(|tp| current_page_1based < tp);
         let need_next_page = missing_total
             || more_by_meta
             || (page_len >= page_size && observed_total_elements.is_none());
@@ -724,7 +809,7 @@ struct ParsedOnlineRecord {
     exam_date_ymd: Option<String>,
 }
 
-fn extract_non_null_record_id(record: &Map<String, Value>) -> Option<String> {
+pub(crate) fn extract_non_null_record_id(record: &Map<String, Value>) -> Option<String> {
     match record.get("medicalRecordId") {
         Some(Value::String(s)) => {
             let trimmed = s.trim();
@@ -735,7 +820,7 @@ fn extract_non_null_record_id(record: &Map<String, Value>) -> Option<String> {
     }
 }
 
-fn normalize_exam_date_value(val: &Value) -> Option<String> {
+pub(crate) fn normalize_exam_date_value(val: &Value) -> Option<String> {
     let tz = FixedOffset::east_opt(7 * 3600)?;
     match val {
         Value::Number(n) => {
@@ -757,7 +842,7 @@ fn normalize_exam_date_value(val: &Value) -> Option<String> {
     }
 }
 
-fn normalize_exam_date_str(raw: &str) -> Option<String> {
+pub(crate) fn normalize_exam_date_str(raw: &str) -> Option<String> {
     let s = raw.trim();
     if s.is_empty() {
         return None;

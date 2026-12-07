@@ -4,6 +4,7 @@ pub mod autofill;
 pub mod batch;
 pub mod export_presets;
 pub mod mapping;
+pub mod pending_review;
 pub mod registry;
 pub mod session;
 pub mod validation;
@@ -22,6 +23,10 @@ pub use batch::{
 };
 pub use export_presets::HsskExportPresetService;
 pub use mapping::{HsskMappingService, MappingSource, ResolvedMapping};
+pub use pending_review::{
+    HsskPendingReviewService, PendingCheckAbort, PendingCheckReport, PendingResolution,
+    PendingResolutionReport, PendingReviewItem, PortalCheckStatus,
+};
 pub use registry::{DEFAULT_MODULE_ID, ModuleRegistry};
 pub use session::{
     FacilityReadiness, FacilitySource, HsskSessionService, RestoredSession,
@@ -40,6 +45,7 @@ pub struct HsskToolRuntime {
     mapping: HsskMappingService,
     validation: HsskValidationService,
     batch: HsskBatchService,
+    pending_review: HsskPendingReviewService,
     autofill: HsskAutofillService,
     export_presets: HsskExportPresetService,
 }
@@ -69,6 +75,7 @@ impl HsskToolRuntime {
             config.clone(),
             ctx.secrets.clone(),
         );
+        let pending_review = HsskPendingReviewService::new(batch.clone(), session.clone());
         let export_presets = HsskExportPresetService::new(ctx.store.clone());
 
         Self {
@@ -79,6 +86,7 @@ impl HsskToolRuntime {
             mapping,
             validation,
             batch,
+            pending_review,
             autofill,
             export_presets,
         }
@@ -110,6 +118,10 @@ impl HsskToolRuntime {
 
     pub fn batch_service(&self) -> &HsskBatchService {
         &self.batch
+    }
+
+    pub fn pending_review_service(&self) -> &HsskPendingReviewService {
+        &self.pending_review
     }
 
     pub fn autofill_service(&self) -> &HsskAutofillService {

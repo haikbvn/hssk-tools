@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use calamine::{Data, Reader, open_workbook_auto};
-use serde_json::{Map, json};
+use serde_json::{Map, Value, json};
 use tempfile::tempdir;
 use tokio_util::sync::CancellationToken;
 use wiremock::matchers::{method, path};
@@ -17,7 +17,9 @@ use nexa_platform::config::AppSettings;
 use nexa_platform::errors::{MappingResolveError, NexaError, StorageError};
 use nexa_platform::events::{Language, MessageCode, Msg};
 use nexa_platform::secrets::{Credentials, InMemorySecretStore, OtpCode, TokenData};
-use nexa_platform::storage::{SqliteStore, StateStore, ledger_namespace};
+use nexa_platform::storage::{
+    PENDING_ERR_UNCERTAIN_5XX, PendingMutationOutcome, SqliteStore, StateStore, ledger_namespace,
+};
 use nexa_sdk::{AuthRequirement, NexaTool, ToolAuthStatus, ToolCategory, ToolContext, ToolIcon};
 use nexa_tool_hssk::catalogs::{
     CATALOG_KEY_EXAM_OBJECTS, CATALOG_KEY_JOBS, CATALOG_KEY_PROVINCES_NEW, CATALOG_KEY_WARDS_NEW,
@@ -33,13 +35,245 @@ use nexa_tool_hssk::{
     HealthCheckupModule, HsskApiClient, HsskAutofillService, HsskBatchService, HsskConfig,
     HsskExportPresetService, HsskMappingService, HsskSessionService, HsskTool, HsskToolRuntime,
     HsskValidationService, MEDICAL_RECORDS_GET_ALL_PATH, MappingConfig, MappingSource,
-    ModuleCapabilities, ModuleRegistry, NavGroup, OFFICIAL_FACILITY_COLUMN_HEADER, ProfileData,
-    ProfileOutcome, RecordSchema, RunLock, SigninOutcome, TemplateCatalogOptions, TemplateMode,
-    TemplateOptions, check_facility_readiness, default_autofilled_output_path, hssk_vault,
-    make_template, read_rows, resolve_facility_id,
+    ModuleCapabilities, ModuleRegistry, NavGroup, OFFICIAL_FACILITY_COLUMN_HEADER,
+    PendingCheckAbort, PendingResolution, PortalCheckStatus, ProfileData, ProfileOutcome,
+    RecordSchema, RunLock, SigninOutcome, TemplateCatalogOptions, TemplateMode, TemplateOptions,
+    check_facility_readiness, default_autofilled_output_path, hssk_vault, make_template, read_rows,
+    resolve_facility_id,
 };
 
 const HC_LEDGER_NS: &str = "hssk:health-checkup";
+
+#[tokio::test]
+async fn pending_review_checks_only_read_routes_and_requires_complete_matches() {
+    let server = MockServer::start().await;
+    let temp = tempdir().unwrap();
+    let settings = AppSettings::with_dirs(temp.path().join("data"), temp.path().join("cfg"));
+    let store = Arc::new(SqliteStore::open_in_memory().unwrap());
+    let secrets = Arc::new(InMemorySecretStore::default());
+    hssk_vault(&settings, secrets.clone())
+        .save_json_secret(
+            HSSK_TOKEN_SECRET_KEY,
+            &TokenData::from_token("synthetic", None),
+        )
+        .unwrap();
+    let runtime = HsskToolRuntime::new(
+        ToolContext {
+            settings: settings.clone(),
+            store: store.clone(),
+            secrets,
+        },
+        make_fast_config(&server.uri()),
+    );
+    let rows = [
+        ("unique", "07/12/2026"),
+        ("no-match", "2026-12-07"),
+        ("no-patient", "2026-12-07"),
+        ("blank-has-record", ""),
+        ("blank-empty", ""),
+        ("bad-date", "unknown"),
+        ("no-patient-id", "2026-12-07"),
+        ("partial", "2026-12-07"),
+        ("multiple", "2026-12-07"),
+        ("missing-exam-date", "2026-12-07"),
+        ("malformed-search", "2026-12-07"),
+        ("malformed-records", ""),
+        ("one-based", "2026-12-07"),
+        ("contradictory-total", ""),
+    ];
+    for (index, (id, date)) in rows.iter().enumerate() {
+        store
+            .mark_pending(HC_LEDGER_NS, &format!("{id}|{date}"), index as f64)
+            .unwrap();
+    }
+    let before = store.list_pending(HC_LEDGER_NS).unwrap();
+    Mock::given(method("POST"))
+        .and(path(SEARCH_PATH))
+        .respond_with(|request: &Request| {
+            let body: Value = request.body_json().unwrap();
+            let id = body["identification"].as_str().unwrap();
+            let body = match id {
+                "no-patient" => json!({"data": {"content": [], "totalElements": 0}}),
+                "no-patient-id" => json!({"data": {"content": [{"identification": id}]}}),
+                "malformed-search" => json!({"data": {"content": [null]}}),
+                _ => json!({"data": {"content": [{"patientId": id, "identification": id}]}}),
+            };
+            ResponseTemplate::new(200).set_body_json(body)
+        })
+        .expect(rows.len() as u64 - 1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(MEDICAL_RECORDS_GET_ALL_PATH))
+        .respond_with(|request: &Request| {
+            let body: Value = request.body_json().unwrap();
+            let id = body["patientId"].as_str().unwrap();
+            let record = json!({"medicalRecordId": 41, "examinationDate": "2026-12-06T18:00:00Z"});
+            let body = match id {
+                "no-match" => json!([{"medicalRecordId": 42, "examinationDate": "2026-12-08"}]),
+                "blank-empty" => json!({"content": [], "totalElements": 0, "last": true}),
+                "partial" => json!({"content": [record], "totalElements": 100, "last": true}),
+                "multiple" => {
+                    json!([record, {"medicalRecordId": 42, "examinationDate": "2026-12-07"}])
+                }
+                "missing-exam-date" => json!([{"medicalRecordId": 42}]),
+                "malformed-records" => json!({"data": {"content": "unexpected"}}),
+                "one-based" if body["page"] == 0 => json!({"content": [], "last": true}),
+                "contradictory-total" => {
+                    json!({"content": [], "totalPages": 0, "totalElements": 2})
+                }
+                _ => json!([record]),
+            };
+            ResponseTemplate::new(200).set_body_json(body)
+        })
+        .expect((rows.len() - 3) as u64)
+        .mount(&server)
+        .await;
+
+    let review = runtime.pending_review_service();
+    let lock = RunLock::acquire_for_tool(&settings, HSSK_TOOL_ID).unwrap();
+    assert!(matches!(
+        review
+            .verify_pending_online(DEFAULT_MODULE_ID, None, CancellationToken::new())
+            .await,
+        Err(NexaError::AlreadyRunning)
+    ));
+    assert!(matches!(
+        runtime
+            .batch_service()
+            .clear_pending_entry(DEFAULT_MODULE_ID, "unique|07/12/2026"),
+        Err(NexaError::AlreadyRunning)
+    ));
+    drop(lock);
+
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+    let stopped = review
+        .verify_pending_online(DEFAULT_MODULE_ID, None, cancelled)
+        .await
+        .unwrap();
+    assert_eq!(stopped.aborted_reason, Some(PendingCheckAbort::Cancelled));
+    assert!(
+        stopped
+            .items
+            .iter()
+            .all(|item| item.portal_status == PortalCheckStatus::Unchecked)
+    );
+
+    let report = review
+        .verify_pending_online(DEFAULT_MODULE_ID, Some(0.0), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(report.aborted_reason, None);
+    assert_eq!(report.items.len(), rows.len());
+    for item in report.items {
+        match item.identifier.as_str() {
+            "unique" | "one-based" => assert!(matches!(
+                item.portal_status,
+                PortalCheckStatus::FoundUnique { record_id: Some(ref record), ref exam_date_ymd, .. }
+                    if record == "41" && exam_date_ymd == "2026-12-07"
+            )),
+            "no-patient" => assert!(matches!(
+                item.portal_status,
+                PortalCheckStatus::NotFoundOnDate {
+                    patient_id: None,
+                    ..
+                }
+            )),
+            "blank-empty" => assert!(matches!(
+                item.portal_status,
+                PortalCheckStatus::NotFoundOnDate {
+                    exam_date_ymd: None,
+                    total_records_checked: 0,
+                    ..
+                }
+            )),
+            "no-match" => assert!(matches!(
+                item.portal_status,
+                PortalCheckStatus::NotFoundOnDate {
+                    total_records_checked: 1,
+                    ..
+                }
+            )),
+            _ => assert!(
+                matches!(
+                    item.portal_status,
+                    PortalCheckStatus::AmbiguousOrIncomplete { .. }
+                ),
+                "{item:?}"
+            ),
+        }
+    }
+    assert_eq!(store.list_pending(HC_LEDGER_NS).unwrap(), before);
+    let requests = server.received_requests().await.unwrap();
+    assert!(requests.iter().all(|request| {
+        matches!(
+            request.url.path(),
+            SEARCH_PATH | MEDICAL_RECORDS_GET_ALL_PATH
+        )
+    }));
+}
+
+#[test]
+fn pending_review_skips_changed_attempts_and_resolves_selected_snapshot() {
+    let dir = tempdir().unwrap();
+    let settings = AppSettings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+    let store = Arc::new(SqliteStore::open_in_memory().unwrap());
+    let batch = HsskBatchService::with_store(
+        settings,
+        HsskConfig::default(),
+        ModuleRegistry::with_builtin_modules(),
+        store.clone(),
+    );
+    for key in ["changed|", "resolve|", "retry|"] {
+        store.mark_pending(HC_LEDGER_NS, key, 1.0).unwrap();
+    }
+    let before = batch.list_pending_ledger(DEFAULT_MODULE_ID).unwrap();
+    store
+        .mark_pending_with_meta(
+            HC_LEDGER_NS,
+            "changed|",
+            Some("retry-run"),
+            Some(PENDING_ERR_UNCERTAIN_5XX),
+            2.0,
+        )
+        .unwrap();
+
+    let report = batch
+        .apply_pending_resolutions(
+            DEFAULT_MODULE_ID,
+            &[
+                (before[0].clone(), PendingResolution::AllowRetry),
+                (
+                    before[1].clone(),
+                    PendingResolution::MarkDone {
+                        entity_id: None,
+                        record_id: Some("44".into()),
+                    },
+                ),
+                (before[2].clone(), PendingResolution::AllowRetry),
+            ],
+        )
+        .unwrap();
+    assert_eq!(report.applied, 2);
+    assert_eq!(report.stale, 1);
+    assert!(report.failure.is_none());
+    assert_eq!(batch.pending_ledger_count(DEFAULT_MODULE_ID).unwrap(), 1);
+    assert_eq!(store.get_state(HC_LEDGER_NS, "retry|").unwrap(), None);
+    assert_eq!(
+        store
+            .lookup_record_id(HC_LEDGER_NS, "resolve|")
+            .unwrap()
+            .as_deref(),
+        Some("44")
+    );
+    assert_eq!(
+        batch
+            .clear_pending_entry(DEFAULT_MODULE_ID, "resolve|")
+            .unwrap(),
+        PendingMutationOutcome::NotPending
+    );
+}
 
 fn make_fast_config(base_url: &str) -> HsskConfig {
     let mut cfg = HsskConfig {
