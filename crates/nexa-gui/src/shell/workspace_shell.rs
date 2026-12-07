@@ -76,6 +76,14 @@ fn next_theme(pref: ThemePreference) -> ThemePreference {
     }
 }
 
+fn should_activate_after_tab_close(
+    was_active: bool,
+    current_nav_target: &NavTarget,
+    next_active: &NavTarget,
+) -> bool {
+    was_active || next_active != current_nav_target
+}
+
 fn theme_icon(pref: ThemePreference) -> IconName {
     match pref {
         ThemePreference::System => IconName::Monitor,
@@ -1343,12 +1351,14 @@ impl WorkspaceShellView {
         if self.tab_state.open_tabs().len() <= 1 {
             return;
         }
-        if target == self.nav_target {
+        let was_active = target == self.nav_target;
+        if was_active {
             let tabs = self.tab_state.open_tabs();
             if let Some(idx) = tabs.iter().position(|t| t == &target) {
                 let fallback_idx = if idx > 0 { idx - 1 } else { 1 };
                 if let Some(neighbor) = tabs.get(fallback_idx).cloned()
-                    && self.guard_unsaved_leave(&neighbor, window, cx)
+                    && (!self.can_switch_to(&neighbor, cx)
+                        || self.guard_unsaved_leave(&neighbor, window, cx))
                 {
                     return;
                 }
@@ -1356,7 +1366,11 @@ impl WorkspaceShellView {
         }
         if self.tab_state.close(&target) {
             let next = self.tab_state.active().clone();
-            self.activate_target(next, window, cx);
+            if should_activate_after_tab_close(was_active, &self.nav_target, &next) {
+                self.activate_target(next, window, cx);
+            } else {
+                cx.notify();
+            }
         }
     }
 
@@ -2030,5 +2044,16 @@ mod tests {
         assert_eq!(next_theme(ThemePreference::System), ThemePreference::Light);
         assert_eq!(next_theme(ThemePreference::Light), ThemePreference::Dark);
         assert_eq!(next_theme(ThemePreference::Dark), ThemePreference::System);
+    }
+
+    #[test]
+    fn should_activate_after_tab_close_skips_redundant_reactivation_for_background_tab() {
+        let active = NavTarget::tool("hssk", Some("health-checkup".into()));
+        let other = NavTarget::History;
+
+        assert!(!should_activate_after_tab_close(false, &active, &active));
+        assert!(should_activate_after_tab_close(true, &active, &other));
+        assert!(should_activate_after_tab_close(true, &active, &active));
+        assert!(should_activate_after_tab_close(false, &active, &other));
     }
 }

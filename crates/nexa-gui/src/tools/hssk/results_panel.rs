@@ -539,7 +539,9 @@ impl ResultTableModel {
         self.pending_rows.clear();
         self.visible_indices.clear();
         self.for_validation = for_validation;
+        self.filter_text.clear();
         self.status_filter = StatusFilterKey::All;
+        self.problems_only = false;
         self.sort_logical_col = 0;
         self.sort_order = ColumnSort::Ascending;
     }
@@ -989,7 +991,7 @@ impl TableDelegate for ResultsTableDelegate {
             let label = row.status_label(lang);
             let tone = row.tone;
             return h_flex()
-                .id(("cell", row.row_index * 16 + logical))
+                .id(("cell", row_ix.saturating_mul(16).saturating_add(logical)))
                 .size_full()
                 .items_center()
                 .on_mouse_down(
@@ -1018,7 +1020,7 @@ impl TableDelegate for ResultsTableDelegate {
         };
 
         div()
-            .id(("cell", row.row_index * 16 + logical))
+            .id(("cell", row_ix.saturating_mul(16).saturating_add(logical)))
             .size_full()
             .flex()
             .items_center()
@@ -1140,6 +1142,7 @@ pub struct ResultsPanel {
     flush_scheduled: bool,
     flush_epoch: u64,
     filter_epoch: u64,
+    pending_clear_filter_input: bool,
     last_run_dir: Option<PathBuf>,
     last_results_file: Option<PathBuf>,
     last_failed_rows_file: Option<PathBuf>,
@@ -1181,6 +1184,7 @@ impl ResultsPanel {
             window,
             |this, entity, ev: &InputEvent, _window, cx| {
                 if matches!(ev, InputEvent::Change) {
+                    this.pending_clear_filter_input = false;
                     let query = entity.read(cx).value().to_string();
                     this.schedule_filter_debounce(query, cx);
                 }
@@ -1272,6 +1276,7 @@ impl ResultsPanel {
             flush_scheduled: false,
             flush_epoch: 0,
             filter_epoch: 0,
+            pending_clear_filter_input: false,
             last_run_dir: None,
             last_results_file: None,
             last_failed_rows_file: None,
@@ -1306,6 +1311,8 @@ impl ResultsPanel {
     pub fn reset(&mut self, for_validation: bool, cx: &mut Context<Self>) {
         self.flush_epoch = self.flush_epoch.wrapping_add(1);
         self.flush_scheduled = false;
+        self.filter_epoch = self.filter_epoch.wrapping_add(1);
+        self.pending_clear_filter_input = true;
         self.counts.clear();
         self.counter_badges.clear();
         self.counter_dirty = false;
@@ -1384,6 +1391,7 @@ impl ResultsPanel {
         self.status_text = status_text;
         self.counter_badges = counters;
         self.validation_clean_total = is_clean.then_some(total_rows);
+        self.pending_clear_filter_input = false;
 
         let keep = preserve_view_state
             && self.table_state.read(cx).delegate().model.for_validation()
@@ -1432,6 +1440,7 @@ impl ResultsPanel {
                 .update(cx, |input, cx| input.set_value("", window, cx));
             self.filter_epoch = self.filter_epoch.wrapping_add(1);
         }
+        self.pending_clear_filter_input = false;
         self.status_text = status_text.into();
         cx.notify();
     }
@@ -2097,6 +2106,14 @@ impl ResultsPanel {
 
 impl Render for ResultsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.pending_clear_filter_input {
+            self.pending_clear_filter_input = false;
+            if !self.filter_input.read(cx).value().is_empty() {
+                self.filter_input
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+                self.filter_epoch = self.filter_epoch.wrapping_add(1);
+            }
+        }
         let lang = self.lang;
         let (popover_bg, recessed, border_color, muted_fg, primary_color, mono_font) = {
             let theme = cx.theme();
@@ -3350,5 +3367,45 @@ mod tests {
         assert_eq!(stream.flush_pending(), 6);
         assert_eq!(stream.visible_count(), 1);
         assert_eq!(stream.row_index_at_visible(0), Some(19));
+    }
+
+    #[test]
+    fn reset_clears_filter_text_and_problems_only_for_subsequent_rows() {
+        let mut model = ResultTableModel::new(Language::Vi);
+        model.enqueue(ResultRow::from_outcome(&make_outcome(
+            1,
+            "Alpha",
+            RowStatus::Created,
+            "OK",
+        )));
+        model.enqueue(ResultRow::from_outcome(&make_outcome(
+            2,
+            "Beta",
+            RowStatus::Failed,
+            "Err",
+        )));
+        model.flush_pending();
+        model.set_filter_text("NONEXISTENT_QUERY");
+        model.set_problems_only(true);
+        assert_eq!(model.visible_count(), 0);
+
+        model.reset(false);
+        assert!(model.filter_text().is_empty());
+        assert!(!model.problems_only());
+
+        model.enqueue(ResultRow::from_outcome(&make_outcome(
+            1,
+            "Alpha",
+            RowStatus::Created,
+            "OK",
+        )));
+        model.enqueue(ResultRow::from_outcome(&make_outcome(
+            2,
+            "Beta",
+            RowStatus::Failed,
+            "Err",
+        )));
+        model.flush_pending();
+        assert_eq!(model.visible_count(), 2);
     }
 }

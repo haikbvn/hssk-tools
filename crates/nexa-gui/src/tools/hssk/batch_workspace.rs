@@ -80,6 +80,21 @@ pub fn visible_workspace_tabs(caps: &ModuleCapabilities) -> Vec<WorkspaceTab> {
     tabs
 }
 
+fn resolve_mode_switch_transition(
+    prev_mode: BatchMode,
+    actual_mode: BatchMode,
+    mapping_changed_in_config: bool,
+    session_changed_in_config: bool,
+) -> (WorkspaceTab, bool, bool) {
+    let mode_changed = actual_mode != prev_mode;
+    let should_validate = mode_changed || mapping_changed_in_config || session_changed_in_config;
+    (
+        WorkspaceTab::Mode(actual_mode),
+        mode_changed,
+        should_validate,
+    )
+}
+
 /// Combine tool-level HSSK guide sections with the active clinical module's sections.
 pub fn hssk_inline_guide_sections(
     module: &dyn ClinicalModule,
@@ -705,6 +720,10 @@ impl BatchWorkspaceView {
         cx.notify();
     }
 
+    fn clamped_mode_tab(&self, cx: &App) -> WorkspaceTab {
+        WorkspaceTab::Mode(self.batch.read(cx).batch_mode())
+    }
+
     pub fn set_module_id(
         &mut self,
         module_id: String,
@@ -715,7 +734,7 @@ impl BatchWorkspaceView {
             .update(cx, |b, cx| b.set_module_id(module_id.clone(), cx));
         self.config_panel
             .update(cx, |c, cx| c.set_module(&module_id, window, cx));
-        self.active_tab = WorkspaceTab::Mode(self.batch.read(cx).batch_mode());
+        self.active_tab = self.clamped_mode_tab(cx);
         self.autofill_summary = None;
         self.workflow_banner_dismissed = false;
         self.refresh_facility_from_mapping(cx);
@@ -736,8 +755,8 @@ impl BatchWorkspaceView {
         if self.active_module_id(cx) != module_id {
             self.set_module_id(module_id, window, cx);
         }
-        self.active_tab = WorkspaceTab::Mode(mode);
         self.batch.update(cx, |b, cx| b.set_batch_mode(mode, cx));
+        self.active_tab = self.clamped_mode_tab(cx);
         self.autofill_summary = None;
         self.workflow_banner_dismissed = false;
         self.set_excel_path(path, cx);
@@ -1068,12 +1087,19 @@ impl BatchWorkspaceView {
         if self.active_tab == WorkspaceTab::Mode(target) {
             return;
         }
-        let mode_changed = self.batch.read(cx).batch_mode() != target;
-        let should_validate =
-            mode_changed || self.mapping_changed_in_config || self.session_changed_in_config;
-        self.active_tab = WorkspaceTab::Mode(target);
-        if mode_changed {
+        let prev_mode = self.batch.read(cx).batch_mode();
+        if prev_mode != target {
             self.batch.update(cx, |b, cx| b.set_batch_mode(target, cx));
+        }
+        let actual_mode = self.batch.read(cx).batch_mode();
+        let (next_tab, mode_changed, should_validate) = resolve_mode_switch_transition(
+            prev_mode,
+            actual_mode,
+            self.mapping_changed_in_config,
+            self.session_changed_in_config,
+        );
+        self.active_tab = next_tab;
+        if mode_changed {
             self.autofill_summary = None;
             self.workflow_banner_dismissed = false;
         }
@@ -3262,5 +3288,28 @@ mod tests {
         assert!(live_actions.contains(&FacilityBannerActionKind::RetryProfile));
         assert!(live_actions.contains(&FacilityBannerActionKind::SignIn));
         assert!(!live_actions.contains(&FacilityBannerActionKind::OpenConfig));
+    }
+
+    #[test]
+    fn resolve_mode_switch_transition_uses_clamped_actual_mode() {
+        // Unsupported Update clamped back to Create: active tab stays Create and no mode change.
+        assert_eq!(
+            resolve_mode_switch_transition(BatchMode::Create, BatchMode::Create, false, false),
+            (WorkspaceTab::Mode(BatchMode::Create), false, false)
+        );
+        assert_eq!(
+            resolve_mode_switch_transition(BatchMode::Create, BatchMode::Create, true, false),
+            (WorkspaceTab::Mode(BatchMode::Create), false, true)
+        );
+        assert_eq!(
+            resolve_mode_switch_transition(BatchMode::Create, BatchMode::Create, false, true),
+            (WorkspaceTab::Mode(BatchMode::Create), false, true)
+        );
+
+        // Supported Create -> Delete transition updates tab, marks mode_changed, and validates.
+        assert_eq!(
+            resolve_mode_switch_transition(BatchMode::Create, BatchMode::Delete, false, false),
+            (WorkspaceTab::Mode(BatchMode::Delete), true, true)
+        );
     }
 }

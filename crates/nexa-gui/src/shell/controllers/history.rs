@@ -44,6 +44,7 @@ pub struct HistoryController {
     entries: Vec<RunHistoryEntry>,
     loading: bool,
     last_error: Option<String>,
+    refresh_gen: u64,
 }
 
 impl EventEmitter<HistoryEvent> for HistoryController {}
@@ -58,6 +59,7 @@ impl HistoryController {
             entries: Vec::new(),
             loading: false,
             last_error: None,
+            refresh_gen: 0,
         }
     }
 
@@ -75,6 +77,12 @@ impl HistoryController {
 
     pub fn last_error(&self) -> Option<&str> {
         self.last_error.as_deref()
+    }
+
+    pub fn clear_error(&mut self, cx: &mut Context<Self>) {
+        if self.last_error.take().is_some() {
+            cx.notify();
+        }
     }
 
     pub fn set_tool_filter(&mut self, tool_id: Option<String>, cx: &mut Context<Self>) {
@@ -100,6 +108,8 @@ impl HistoryController {
 
     /// Reload run history entries from SQLite on the background executor.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.refresh_gen = self.refresh_gen.wrapping_add(1);
+        let request_gen = self.refresh_gen;
         self.loading = true;
         self.last_error = None;
         cx.notify();
@@ -111,7 +121,10 @@ impl HistoryController {
             self.tokio_rt.clone(),
             cx,
             async move { svc.list_runs_with_artifacts(&query) },
-            |this, res, cx| {
+            move |this, res, cx| {
+                if this.refresh_gen != request_gen {
+                    return;
+                }
                 this.loading = false;
                 match res {
                     Ok(entries) => {

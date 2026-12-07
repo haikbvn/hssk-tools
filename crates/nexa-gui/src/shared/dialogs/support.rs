@@ -6,7 +6,7 @@ use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, IntoElement, ParentElement as _, Render, Styled as _, Window,
@@ -162,6 +162,7 @@ impl Render for SupportDialogState {
                         Checkbox::new("support-include-events")
                             .label(tr(lang, TextKey::ChkSupportEvents))
                             .checked(self.include_events)
+                            .disabled(self.busy)
                             .on_change(cx.listener(|this, checked: &bool, _window, cx| {
                                 this.include_events = *checked;
                                 cx.notify();
@@ -197,6 +198,7 @@ pub fn open_support_dialog(
 
     window.open_dialog(cx, move |dialog, window, cx| {
         let busy = state.read(cx).busy;
+        let state_cancel = state.clone();
         let state_for_save = state.clone();
 
         dialog
@@ -204,13 +206,17 @@ pub fn open_support_dialog(
             // Documented API exception: Dialog::width requires Pixels.
             .width(dialog_width(500.0, window))
             .centered()
-            .keyboard(true)
+            .keyboard(!busy)
+            .overlay_closable(!busy)
+            .close_button(!busy)
+            .on_cancel(move |_, _, cx| !state_cancel.read(cx).busy)
             .child(state.clone())
             .footer(
                 DialogFooter::new()
                     .child(
                         Button::new("support-cancel")
                             .secondary()
+                            .disabled(busy)
                             .label(tr(lang, TextKey::BtnCancel))
                             .on_click(|_, window, cx| {
                                 window.close_dialog(cx);
@@ -220,6 +226,7 @@ pub fn open_support_dialog(
                         Button::new("support-save")
                             .primary()
                             .loading(busy)
+                            .disabled(busy)
                             .icon(IconName::Download)
                             .label(tr(lang, TextKey::BtnExportSupport))
                             .on_click(move |_, window, cx| {

@@ -916,6 +916,7 @@ impl Render for HistoryView {
                         move |_, cx| {
                             let _ = view.update(cx, |v, cx| {
                                 v.open_error = None;
+                                v.controller.update(cx, |c, cx| c.clear_error(cx));
                                 cx.notify();
                             });
                         }

@@ -136,6 +136,27 @@ pub fn filter_managed_tools<'a>(
         .collect()
 }
 
+fn resolve_list_key_next_id(
+    filtered_ids: &[&str],
+    current_id: Option<&str>,
+    key: &str,
+) -> Option<String> {
+    if filtered_ids.is_empty() {
+        return None;
+    }
+    let effective_ix = current_id
+        .and_then(|id| filtered_ids.iter().position(|fid| *fid == id))
+        .unwrap_or(0);
+    match key {
+        "up" => Some(filtered_ids[effective_ix.saturating_sub(1)].to_string()),
+        "down" => Some(filtered_ids[(effective_ix + 1).min(filtered_ids.len() - 1)].to_string()),
+        "home" => Some(filtered_ids[0].to_string()),
+        "end" => Some(filtered_ids[filtered_ids.len() - 1].to_string()),
+        "enter" => Some(filtered_ids[effective_ix].to_string()),
+        _ => None,
+    }
+}
+
 /// Semantic events emitted by [`ToolManagerView`] to `WorkspaceShellView`.
 #[derive(Debug, Clone)]
 pub enum ToolManagerEvent {
@@ -352,51 +373,30 @@ impl ToolManagerView {
             return;
         }
 
-        let current_ix = self
-            .selected_tool_id
-            .as_deref()
-            .and_then(|id| filtered.iter().position(|(fid, _)| fid == id));
+        let filtered_ids: Vec<&str> = filtered.iter().map(|(id, _)| id.as_str()).collect();
+        let key = event.keystroke.key.as_str();
+        let Some(target_id) =
+            resolve_list_key_next_id(&filtered_ids, self.selected_tool_id.as_deref(), key)
+        else {
+            return;
+        };
 
-        match event.keystroke.key.as_str() {
-            "up" => {
-                let next_ix = match current_ix {
-                    Some(ix) => ix.saturating_sub(1),
-                    None => filtered.len().saturating_sub(1),
-                };
-                self.selected_tool_id = Some(filtered[next_ix].0.clone());
+        match key {
+            "up" | "down" | "home" | "end" => {
+                self.selected_tool_id = Some(target_id);
                 cx.stop_propagation();
                 cx.notify();
             }
-            "down" => {
-                let next_ix = match current_ix {
-                    Some(ix) => (ix + 1).min(filtered.len().saturating_sub(1)),
-                    None => 0,
-                };
-                self.selected_tool_id = Some(filtered[next_ix].0.clone());
+            "enter"
+                if filtered
+                    .iter()
+                    .any(|(id, enabled)| id == &target_id && *enabled) =>
+            {
                 cx.stop_propagation();
-                cx.notify();
-            }
-            "home" => {
-                self.selected_tool_id = Some(filtered[0].0.clone());
-                cx.stop_propagation();
-                cx.notify();
-            }
-            "end" => {
-                self.selected_tool_id = Some(filtered[filtered.len() - 1].0.clone());
-                cx.stop_propagation();
-                cx.notify();
-            }
-            "enter" => {
-                if let Some(ix) = current_ix {
-                    let (tool_id, enabled) = &filtered[ix];
-                    if *enabled {
-                        cx.stop_propagation();
-                        cx.emit(ToolManagerEvent::OpenTool {
-                            tool_id: tool_id.clone(),
-                            workflow_id: None,
-                        });
-                    }
-                }
+                cx.emit(ToolManagerEvent::OpenTool {
+                    tool_id: target_id,
+                    workflow_id: None,
+                });
             }
             _ => {}
         }
@@ -1908,5 +1908,56 @@ mod tests {
 
         // Solo enabled tool in LocalUtilities cannot move either way.
         assert_eq!(caps.get("solo-local"), Some(&(false, false)));
+    }
+
+    #[test]
+    fn resolve_list_key_next_id_falls_back_to_first_visible_when_selection_missing() {
+        let ids = ["alpha", "beta", "gamma"];
+
+        // Missing or filtered-out selection treats index 0 as visually selected.
+        for missing in [None, Some("filtered-out")] {
+            assert_eq!(
+                resolve_list_key_next_id(&ids, missing, "down").as_deref(),
+                Some("beta")
+            );
+            assert_eq!(
+                resolve_list_key_next_id(&ids, missing, "up").as_deref(),
+                Some("alpha")
+            );
+            assert_eq!(
+                resolve_list_key_next_id(&ids, missing, "home").as_deref(),
+                Some("alpha")
+            );
+            assert_eq!(
+                resolve_list_key_next_id(&ids, missing, "end").as_deref(),
+                Some("gamma")
+            );
+            assert_eq!(
+                resolve_list_key_next_id(&ids, missing, "enter").as_deref(),
+                Some("alpha")
+            );
+        }
+
+        // Known selection moves relative to its index and clamps at ends.
+        assert_eq!(
+            resolve_list_key_next_id(&ids, Some("beta"), "up").as_deref(),
+            Some("alpha")
+        );
+        assert_eq!(
+            resolve_list_key_next_id(&ids, Some("beta"), "down").as_deref(),
+            Some("gamma")
+        );
+        assert_eq!(
+            resolve_list_key_next_id(&ids, Some("gamma"), "down").as_deref(),
+            Some("gamma")
+        );
+        assert_eq!(
+            resolve_list_key_next_id(&ids, Some("beta"), "enter").as_deref(),
+            Some("beta")
+        );
+
+        // Unknown key and empty list return None.
+        assert_eq!(resolve_list_key_next_id(&ids, Some("beta"), "space"), None);
+        assert_eq!(resolve_list_key_next_id(&[], None, "down"), None);
     }
 }
