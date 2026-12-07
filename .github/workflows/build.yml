@@ -41,7 +41,7 @@ jobs:
         run: cargo clippy --workspace --exclude nexa-gui --locked --all-targets -- -D warnings
 
       - name: Shell isolation check
-        run: "! grep -rnE \"nexa_tool_hssk|hososuckhoe\" crates/nexa-gui/src/shell/"
+        run: "! grep -rniE \"nexa_tool_hssk|hososuckhoe\" crates/nexa-gui/src/shell/"
 
       - name: Packaging script syntax check
         run: bash -n packaging/macos/make_app.sh && bash -n packaging/make_dmg.sh
