@@ -648,23 +648,36 @@ impl HsskBatchService {
             None => session_svc.load_valid_token()?,
         };
         let token_exp_unix = req.token_exp_unix.or_else(|| decode_exp(token.as_str()));
-        let profile = match req
-            .profile
-            .clone()
-            .or_else(|| session_svc.load_cached_profile())
-        {
-            Some(p) => Some(p),
-            None => match session_svc.refresh_profile(token.as_str()).await {
-                Ok(ProfileOutcome::Loaded(p)) => Some(p),
+        let cached_profile = if req.profile.as_ref().is_some_and(profile_has_facility) {
+            None
+        } else {
+            session_svc.load_cached_profile()
+        };
+        let profile = if let Some(p) = req.profile.clone().filter(profile_has_facility) {
+            Some(p)
+        } else if let Some(p) = cached_profile.clone().filter(profile_has_facility) {
+            Some(p)
+        } else {
+            let fallback_profile = req.profile.clone().or(cached_profile);
+            match session_svc.refresh_profile(token.as_str()).await {
+                Ok(ProfileOutcome::Loaded(refreshed)) if profile_has_facility(&refreshed) => {
+                    Some(refreshed)
+                }
+                Ok(ProfileOutcome::Loaded(_)) => {
+                    tracing::warn!(
+                        "refreshed facility profile still lacks healthfacilities_id before batch run"
+                    );
+                    fallback_profile
+                }
                 Ok(ProfileOutcome::Unavailable { reason }) => {
                     tracing::warn!(reason = %reason, "facility profile unavailable before batch run");
-                    None
+                    fallback_profile
                 }
                 Err(err) => {
                     tracing::warn!(error = %err, "failed to hydrate facility profile before batch run");
-                    None
+                    fallback_profile
                 }
-            },
+            }
         };
 
         let mut client = HsskApiClient::new(
@@ -722,11 +735,7 @@ impl HsskBatchService {
 
         let profile = req.profile.or_else(|| load_profile(&self.settings));
         if req.batch_mode == BatchMode::Create && !req.execution_mode.is_dry_run() {
-            let has_account_facility = profile
-                .as_ref()
-                .and_then(|p| p.healthfacilities_id.as_deref())
-                .map(str::trim)
-                .is_some_and(|s| !s.is_empty());
+            let has_account_facility = profile.as_ref().is_some_and(profile_has_facility);
             if !has_account_facility
                 && workbook_has_populated_facility_column(
                     &req.input_path,
@@ -772,6 +781,13 @@ impl HsskBatchService {
         )
         .await
     }
+}
+
+fn profile_has_facility(p: &ProfileData) -> bool {
+    p.healthfacilities_id
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty())
 }
 
 fn pending_resolution_time() -> f64 {

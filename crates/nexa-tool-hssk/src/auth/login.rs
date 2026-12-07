@@ -1,3 +1,4 @@
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
@@ -20,6 +21,41 @@ use nexa_platform::secrets::{
 use crate::auth::profile::{ProfileData, fetch_profile};
 use crate::auth::{HSSK_PROFILE_METADATA_KEY, HSSK_TOKEN_SECRET_KEY};
 use crate::config::HsskConfig;
+
+static SESSION_METADATA_LOCK: Mutex<()> = Mutex::new(());
+
+/// Clear HSSK token secret and cached `profile.json` under `SESSION_METADATA_LOCK`
+/// so an in-flight `refresh_profile` cannot recreate `profile.json` after sign-out.
+pub fn clear_hssk_session<S: SecretStore>(vault: &ProviderSecretVault<S>) -> Result<(), AuthError> {
+    let _guard = SESSION_METADATA_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let secret_res = vault.clear_secret(HSSK_TOKEN_SECRET_KEY);
+    let meta_res = vault.clear_metadata(HSSK_PROFILE_METADATA_KEY);
+    match (secret_res, meta_res) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(e1), Err(e2)) => Err(AuthError::PersistenceFailed {
+            detail: format!("secret: {e1}; metadata: {e2}"),
+        }),
+        (Err(e), Ok(())) | (Ok(()), Err(e)) => Err(e),
+    }
+}
+
+fn save_profile_if_token_matches<S: SecretStore>(
+    vault: &ProviderSecretVault<S>,
+    expected_token: &str,
+    profile_data: &ProfileData,
+) -> Result<bool, AuthError> {
+    let _guard = SESSION_METADATA_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let current_token = vault.load_json_secret::<TokenData>(HSSK_TOKEN_SECRET_KEY);
+    if current_token.as_ref().map(|t| t.token.as_str()) != Some(expected_token) {
+        return Ok(false);
+    }
+    vault.save_metadata(HSSK_PROFILE_METADATA_KEY, profile_data)?;
+    Ok(true)
+}
 
 /// Challenge returned by `POST /api/v1/resource/authentication/signin_v2`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -408,33 +444,43 @@ impl HsskAuthClient {
         vault: &ProviderSecretVault<S>,
         token: TokenData,
     ) -> Result<AuthSession, AuthError> {
-        vault.save_json_secret(HSSK_TOKEN_SECRET_KEY, &token)?;
+        {
+            let _guard = SESSION_METADATA_LOCK
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            vault.save_json_secret(HSSK_TOKEN_SECRET_KEY, &token)?;
 
-        // Always clear stale facility metadata from an earlier account before querying the new one.
-        if let Err(err) = vault.clear_metadata(HSSK_PROFILE_METADATA_KEY) {
-            tracing::warn!(error = %err, "failed to clear prior profile.json before reload");
+            // Always clear stale facility metadata from an earlier account before querying the new one.
+            if let Err(err) = vault.clear_metadata(HSSK_PROFILE_METADATA_KEY) {
+                tracing::warn!(error = %err, "failed to clear prior profile.json before reload");
+            }
         }
 
         let headers = self.build_headers()?;
-        let profile = match fetch_profile(&self.config, &token.token, headers, Some(&self.http))
-            .await
-        {
-            Ok(Some(profile_data)) => {
-                if let Err(err) = vault.save_metadata(HSSK_PROFILE_METADATA_KEY, &profile_data) {
-                    tracing::warn!(error = %err, "failed to save profile.json");
+        let profile =
+            match fetch_profile(&self.config, &token.token, headers, Some(&self.http)).await {
+                Ok(Some(profile_data)) => {
+                    match save_profile_if_token_matches(vault, &token.token, &profile_data) {
+                        Ok(true) => ProfileOutcome::Loaded(profile_data),
+                        Ok(false) => ProfileOutcome::Unavailable {
+                            reason: "session changed during profile refresh".to_string(),
+                        },
+                        Err(err) => {
+                            tracing::warn!(error = %err, "failed to save profile.json");
+                            ProfileOutcome::Loaded(profile_data)
+                        }
+                    }
                 }
-                ProfileOutcome::Loaded(profile_data)
-            }
-            Ok(None) => ProfileOutcome::Unavailable {
-                reason: "empty profile response".to_string(),
-            },
-            Err(err) => {
-                tracing::warn!(error = %err, "failed to fetch profile after login");
-                ProfileOutcome::Unavailable {
-                    reason: err.to_string(),
+                Ok(None) => ProfileOutcome::Unavailable {
+                    reason: "empty profile response".to_string(),
+                },
+                Err(err) => {
+                    tracing::warn!(error = %err, "failed to fetch profile after login");
+                    ProfileOutcome::Unavailable {
+                        reason: err.to_string(),
+                    }
                 }
-            }
-        };
+            };
 
         Ok(AuthSession { token, profile })
     }
@@ -448,8 +494,13 @@ impl HsskAuthClient {
         let headers = self.build_headers()?;
         match fetch_profile(&self.config, token, headers, Some(&self.http)).await? {
             Some(profile_data) => {
-                vault.save_metadata(HSSK_PROFILE_METADATA_KEY, &profile_data)?;
-                Ok(ProfileOutcome::Loaded(profile_data))
+                if save_profile_if_token_matches(vault, token, &profile_data)? {
+                    Ok(ProfileOutcome::Loaded(profile_data))
+                } else {
+                    Ok(ProfileOutcome::Unavailable {
+                        reason: "session changed during profile refresh".to_string(),
+                    })
+                }
             }
             None => Ok(ProfileOutcome::Unavailable {
                 reason: "empty profile response".to_string(),

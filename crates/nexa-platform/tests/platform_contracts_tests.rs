@@ -267,12 +267,13 @@ fn vault_reads_legacy_bare_json_and_handles_clear_secret_on_fallback_host() {
         tok_legacy_file.token
     );
 
-    // On a fallback-only host where the keyring is completely unavailable (reads + writes fail),
-    // saving writes the fallback file and clear_secret succeeds once the fallback file is deleted.
+    // On a fallback-only host where the keyring is completely unavailable (`unavailable == true`),
+    // saving writes the fallback file and clear_secret succeeds once the fallback file is deleted,
+    // both via concrete Arc<InMemorySecretStore> and erased Arc<dyn SecretStore>.
     let fallback_mem = Arc::new(InMemorySecretStore::new());
-    fallback_mem.set_fail_reads(true);
-    fallback_mem.set_fail_writes(true);
-    let fallback_vault = ProviderSecretVault::new(&settings, fallback_mem, "fallback-only");
+    fallback_mem.set_unavailable(true);
+    let fallback_vault =
+        ProviderSecretVault::new(&settings, Arc::clone(&fallback_mem), "fallback-only");
     let tok_fb = TokenData::from_token("fallback-host-token-111111", Some(1_990_000_000));
     fallback_vault.save_json_secret("token", &tok_fb).unwrap();
     let fb_path = settings
@@ -287,6 +288,75 @@ fn vault_reads_legacy_bare_json_and_handles_clear_secret_on_fallback_host() {
         fallback_vault
             .load_json_secret::<TokenData>("token")
             .is_none()
+    );
+
+    let fallback_dyn: Arc<dyn SecretStore> = Arc::clone(&fallback_mem) as Arc<dyn SecretStore>;
+    let fallback_dyn_vault = ProviderSecretVault::new(&settings, fallback_dyn, "fallback-only-dyn");
+    fallback_dyn_vault
+        .save_json_secret("token", &tok_fb)
+        .unwrap();
+    let fb_dyn_path = settings
+        .provider_secrets_dir("fallback-only-dyn")
+        .unwrap()
+        .join("token.json");
+    assert!(fb_dyn_path.is_file());
+
+    fallback_dyn_vault.clear_secret("token").unwrap();
+    assert!(!fb_dyn_path.exists());
+    assert!(
+        fallback_dyn_vault
+            .load_json_secret::<TokenData>("token")
+            .is_none()
+    );
+}
+
+#[test]
+fn clear_secret_fails_closed_when_keyring_is_locked_or_access_denied() {
+    let dir = tempdir().unwrap();
+    let settings = AppSettings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+
+    // 1. Locked keyring with a fallback file present: fallback file is removed,
+    //    but clear_secret still returns Err(AuthError::PersistenceFailed).
+    let mem_with_file = Arc::new(InMemorySecretStore::new());
+    let tok = TokenData::from_token("locked-keychain-token-1234", Some(1_990_000_000));
+    mem_with_file.set_fail_reads(true);
+    mem_with_file.set_fail_writes(true);
+    let vault_with_file =
+        ProviderSecretVault::new(&settings, Arc::clone(&mem_with_file), "locked-with-file");
+    vault_with_file.save_json_secret("token", &tok).unwrap();
+    let fb_path = settings
+        .provider_secrets_dir("locked-with-file")
+        .unwrap()
+        .join("token.json");
+    assert!(fb_path.is_file());
+
+    let dyn_with_file: Arc<dyn SecretStore> = Arc::clone(&mem_with_file) as Arc<dyn SecretStore>;
+    let dyn_vault_with_file =
+        ProviderSecretVault::new(&settings, dyn_with_file, "locked-with-file");
+    let err = dyn_vault_with_file.clear_secret("token").unwrap_err();
+    assert!(matches!(err, AuthError::PersistenceFailed { .. }));
+    assert!(
+        !fb_path.exists(),
+        "fallback secret file must still be deleted before failing closed"
+    );
+
+    // 2. Locked keyring with no fallback file present: still fails closed with PersistenceFailed.
+    let mem_no_file = Arc::new(InMemorySecretStore::new());
+    let vault_no_file =
+        ProviderSecretVault::new(&settings, Arc::clone(&mem_no_file), "locked-no-file");
+    vault_no_file.save_json_secret("token", &tok).unwrap();
+    mem_no_file.set_fail_reads(true);
+    mem_no_file.set_fail_writes(true);
+
+    let err_no_file = vault_no_file.clear_secret("token").unwrap_err();
+    assert!(matches!(err_no_file, AuthError::PersistenceFailed { .. }));
+    mem_no_file.set_fail_reads(false);
+    assert_eq!(
+        vault_no_file
+            .load_json_secret::<TokenData>("token")
+            .unwrap()
+            .token,
+        tok.token
     );
 }
 

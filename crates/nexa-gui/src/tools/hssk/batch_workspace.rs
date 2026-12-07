@@ -114,6 +114,27 @@ pub enum StartBlockReason {
     InvalidLimit,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FacilityBannerActionKind {
+    RetryProfile,
+    OpenConfig,
+    SignIn,
+}
+
+pub fn facility_banner_actions(dry_run: bool) -> [FacilityBannerActionKind; 2] {
+    if dry_run {
+        [
+            FacilityBannerActionKind::RetryProfile,
+            FacilityBannerActionKind::OpenConfig,
+        ]
+    } else {
+        [
+            FacilityBannerActionKind::RetryProfile,
+            FacilityBannerActionKind::SignIn,
+        ]
+    }
+}
+
 pub fn has_account_facility_id(profile: Option<&ProfileData>) -> bool {
     profile
         .and_then(|p| p.healthfacilities_id.as_deref())
@@ -2546,38 +2567,51 @@ impl BatchWorkspaceView {
 
         // 3) Missing facility blocker (Create mode)
         if show_facility_prompt {
-            let ws_retry = ws.clone();
-            let ws_cfg = ws.clone();
             let facility_banner_text = if dry_run {
                 tr(lang, TextKey::InlineFacilityMissing)
             } else {
                 tr(lang, TextKey::InlineAccountFacilityMissing)
             };
-            return Some(wrap_banner(
-                ErrorBanner::new(ErrorBannerKind::Warning, facility_banner_text)
-                    .action(BannerAction {
+            let mut banner = ErrorBanner::new(ErrorBannerKind::Warning, facility_banner_text);
+            for action_kind in facility_banner_actions(dry_run) {
+                let ws_action = ws.clone();
+                let action = match action_kind {
+                    FacilityBannerActionKind::RetryProfile => BannerAction {
                         id: gpui_kit::ElementId::Name("bw-retry-profile".into()),
                         label: tr(lang, TextKey::RetryProfileCta).into(),
                         icon: Some(IconName::RefreshCw),
                         on_click: Rc::new(move |_, cx| {
-                            let _ = ws_retry.update(cx, |_, cx| {
+                            let _ = ws_action.update(cx, |_, cx| {
                                 cx.emit(BatchWorkspaceEvent::RetryProfile);
                             });
                         }),
-                    })
-                    .action(BannerAction {
+                    },
+                    FacilityBannerActionKind::OpenConfig => BannerAction {
                         id: gpui_kit::ElementId::Name("bw-open-config".into()),
                         label: tr(lang, TextKey::BtnOpenConfig).into(),
                         icon: Some(IconName::SlidersHorizontal),
                         on_click: Rc::new(move |window, cx| {
-                            let _ = ws_cfg.update(cx, |v, cx| {
+                            let _ = ws_action.update(cx, |v, cx| {
                                 v.active_tab = WorkspaceTab::Config;
                                 v.config_panel.update(cx, |c, cx| c.on_opened(window, cx));
                                 cx.notify();
                             });
                         }),
-                    }),
-            ));
+                    },
+                    FacilityBannerActionKind::SignIn => BannerAction {
+                        id: gpui_kit::ElementId::Name("bw-re-signin".into()),
+                        label: tr(lang, TextKey::BtnSignInNow).into(),
+                        icon: Some(IconName::User),
+                        on_click: Rc::new(move |_, cx| {
+                            let _ = ws_action.update(cx, |_, cx| {
+                                cx.emit(BatchWorkspaceEvent::RequestSignIn);
+                            });
+                        }),
+                    },
+                };
+                banner = banner.action(action);
+            }
+            return Some(wrap_banner(banner));
         }
 
         // 4) Autofill summary strip
@@ -3215,5 +3249,18 @@ mod tests {
             assert_eq!(combined[0], tool_sections[0]);
             assert_eq!(combined[tool_sections.len()], module_sections[0]);
         }
+    }
+
+    #[test]
+    fn facility_banner_actions_offers_config_only_in_dry_run_and_signin_in_live() {
+        let dry_actions = facility_banner_actions(true);
+        assert!(dry_actions.contains(&FacilityBannerActionKind::RetryProfile));
+        assert!(dry_actions.contains(&FacilityBannerActionKind::OpenConfig));
+        assert!(!dry_actions.contains(&FacilityBannerActionKind::SignIn));
+
+        let live_actions = facility_banner_actions(false);
+        assert!(live_actions.contains(&FacilityBannerActionKind::RetryProfile));
+        assert!(live_actions.contains(&FacilityBannerActionKind::SignIn));
+        assert!(!live_actions.contains(&FacilityBannerActionKind::OpenConfig));
     }
 }

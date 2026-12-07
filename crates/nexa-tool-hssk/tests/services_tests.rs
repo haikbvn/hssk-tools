@@ -3209,3 +3209,129 @@ async fn autofill_online_fails_closed_on_repeated_full_pages_without_total_eleme
         .collect();
     assert_eq!(rows[1][3], Data::Empty);
 }
+
+#[tokio::test]
+async fn run_batch_auto_heals_cached_profile_missing_facility_and_blocks_persistent_none() {
+    use nexa_platform::events::RowStatus;
+    use nexa_platform::secrets::SecretStore;
+    use nexa_tool_hssk::{LiveConfirmation, load_profile, save_profile};
+    use zeroize::Zeroizing;
+
+    let server = MockServer::start().await;
+    let dir = tempdir().unwrap();
+    let settings = AppSettings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+    let config = make_fast_config(&server.uri());
+    let store = Arc::new(SqliteStore::open_in_memory().unwrap());
+
+    let secrets = Arc::new(InMemorySecretStore::new());
+    let token_str = "tok-auto-heal-test";
+    hssk_vault(&settings, Arc::clone(&secrets))
+        .save_json_secret(
+            HSSK_TOKEN_SECRET_KEY,
+            &TokenData::from_token(token_str, None),
+        )
+        .unwrap();
+    let secrets: Arc<dyn SecretStore> = secrets;
+
+    // Seed cached profile.json WITHOUT healthfacilities_id.
+    let stale_profile = ProfileData {
+        display_name: "Trạm Y tế Stale".to_string(),
+        username: "stale_user_without_code".to_string(),
+        healthfacilities_id: None,
+        ..Default::default()
+    };
+    save_profile(&settings, &stale_profile).unwrap();
+    assert_eq!(
+        load_profile(&settings).and_then(|p| p.healthfacilities_id),
+        None
+    );
+
+    let xlsx = dir.path().join("column_dc_heal.xlsx");
+    write_health_checkup_facility_workbook(&xlsx, &[Some("99999")]);
+
+    let svc = HsskBatchService::with_backends(
+        settings.clone(),
+        config,
+        ModuleRegistry::with_builtin_modules(),
+        store,
+        secrets,
+    )
+    .with_mapping_service(
+        HsskMappingService::new(settings.clone()).with_workspace_config_dir(None),
+    );
+
+    let make_live_req = || BatchRunRequest {
+        module_id: DEFAULT_MODULE_ID.to_string(),
+        batch_mode: BatchMode::Create,
+        input_path: xlsx.clone(),
+        explicit_mapping: None,
+        execution_mode: ExecutionMode::Live(LiveConfirmation::from_cli_commit_confirmed()),
+        limit: None,
+        delay_override: None,
+        retry_pending: false,
+        reset_ledger: false,
+        token: Some(Zeroizing::new(token_str.to_string())),
+        token_exp_unix: None,
+        profile: None,
+        cancel: CancellationToken::new(),
+    };
+
+    // 1. When sys-users still returns healthfacilitiesId: null, Live Create fails closed.
+    Mock::given(method("GET"))
+        .and(path("/api/v1/resource/sys-users/"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {
+                "fullname": "Trạm Y tế Stale",
+                "username": "stale_user_without_code",
+                "healthfacilitiesId": null
+            }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let err = svc
+        .run_batch(make_live_req(), Callbacks::default())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, NexaError::Config(ref msg) if msg.contains("Column DC")),
+        "expected NexaError::Config mentioning Column DC when sys-users omits healthfacilitiesId, got {err:?}"
+    );
+
+    // 2. When sys-users returns healthfacilitiesId: "27084", run_batch auto-heals profile.json,
+    //    persists it, and enforces Column DC ("99999" != "27084") before any patient POST.
+    server.reset().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/resource/sys-users/"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {
+                "fullname": "Trạm Y tế 27084",
+                "username": "yt_27084_u",
+                "healthfacilitiesId": "27084"
+            }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let out = svc
+        .run_batch(make_live_req(), Callbacks::default())
+        .await
+        .unwrap();
+    assert_eq!(out.summary.count(RowStatus::Invalid), 1);
+    assert_eq!(
+        out.results[0].msgs[0].code,
+        MessageCode::RowFacilityMismatch
+    );
+    assert_eq!(out.results[0].msgs[0].str_param("excel"), "99999");
+    assert_eq!(out.results[0].msgs[0].str_param("account"), "27084");
+
+    let healed = load_profile(&settings).expect("healed profile.json must be persisted");
+    assert_eq!(healed.healthfacilities_id.as_deref(), Some("27084"));
+}

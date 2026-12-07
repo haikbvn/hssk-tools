@@ -18,9 +18,11 @@ use zeroize::Zeroizing;
 use nexa_platform::CancellationToken;
 use nexa_platform::config::AppSettings;
 use nexa_platform::events::{LogEvent, LogLevel, MessageCode, RowStatus};
+use nexa_platform::secrets::{InMemorySecretStore, SecretStore, TokenData};
 use nexa_platform::storage::{
     LedgerState, PendingMutationOutcome, RunFilter, SqliteStore, StateStore, ledger_namespace,
 };
+use nexa_tool_hssk::auth::{HSSK_TOKEN_SECRET_KEY, hssk_vault};
 use nexa_tool_hssk::health_checkup::api::{
     CREATE_PATH, DELETE_4210_PATH, EXAM_OBJECT_PATH, HEALTHCHECK_DETAILS_PATH, ICD10_PATH,
     PATIENT_DETAIL_PATH, PATIENT_INSURANCE_PATH, TYPE_EXAM_PATH,
@@ -95,9 +97,17 @@ fn make_batch_service(
     config: HsskConfig,
     store: Arc<dyn StateStore>,
 ) -> HsskBatchService {
+    let secrets = Arc::new(InMemorySecretStore::new());
+    hssk_vault(&settings, Arc::clone(&secrets))
+        .save_json_secret(
+            HSSK_TOKEN_SECRET_KEY,
+            &TokenData::from_token("tok-test", None),
+        )
+        .expect("seed test token");
+    let secrets: Arc<dyn SecretStore> = secrets;
     let registry = ModuleRegistry::with_builtin_modules();
     let mapping_svc = HsskMappingService::new(settings.clone()).with_workspace_config_dir(None);
-    HsskBatchService::with_store(settings, config, registry, store)
+    HsskBatchService::with_backends(settings, config, registry, store, secrets)
         .with_mapping_service(mapping_svc)
 }
 

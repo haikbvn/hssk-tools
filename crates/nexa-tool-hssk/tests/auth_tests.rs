@@ -1050,3 +1050,173 @@ async fn api_client_and_fetch_profile_reject_non_loopback_http() {
         "https:// endpoint must pass URL validation, got {https_profile_err:?}"
     );
 }
+
+#[tokio::test]
+async fn inflight_refresh_profile_does_not_resurrect_profile_after_logout() {
+    use tokio::sync::Notify;
+    use wiremock::{Request, Respond};
+
+    struct DelayedProfileResponder {
+        started: Arc<Notify>,
+    }
+
+    impl Respond for DelayedProfileResponder {
+        fn respond(&self, _request: &Request) -> ResponseTemplate {
+            self.started.notify_one();
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_millis(200))
+                .set_body_json(json!({
+                    "data": {
+                        "fullname": "Bệnh viện A",
+                        "username": "admin_1001_a",
+                        "healthfacilitiesId": "1001"
+                    }
+                }))
+        }
+    }
+
+    let server = MockServer::start().await;
+    let started = Arc::new(Notify::new());
+    Mock::given(method("GET"))
+        .and(path("/api/v1/resource/sys-users/"))
+        .respond_with(DelayedProfileResponder {
+            started: Arc::clone(&started),
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let dir = tempdir().unwrap();
+    let app_settings = test_app_settings(&dir);
+    let cfg = test_hssk_config(&server.uri());
+    let mem = Arc::new(InMemorySecretStore::new());
+    let dyn_store: Arc<dyn SecretStore> = Arc::clone(&mem) as Arc<dyn SecretStore>;
+    let vault = hssk_vault(&app_settings, Arc::clone(&dyn_store));
+
+    let token_a = TokenData::from_token(make_jwt(Some(9_999_999_999)), None);
+    vault
+        .save_json_secret(HSSK_TOKEN_SECRET_KEY, &token_a)
+        .unwrap();
+
+    let session_svc =
+        HsskSessionService::with_secret_store(app_settings.clone(), cfg, Arc::clone(&dyn_store));
+
+    let (refresh_res, logout_res) =
+        tokio::join!(session_svc.refresh_profile(&token_a.token), async {
+            started.notified().await;
+            session_svc.logout()
+        });
+
+    logout_res.unwrap();
+    let outcome = refresh_res.unwrap();
+    assert!(
+        matches!(outcome, ProfileOutcome::Unavailable { .. }),
+        "expected ProfileOutcome::Unavailable after logout, got {outcome:?}"
+    );
+    assert_eq!(session_svc.load_cached_profile(), None);
+}
+
+#[tokio::test]
+async fn inflight_refresh_profile_does_not_overwrite_switched_account_profile() {
+    use tokio::sync::Notify;
+    use wiremock::{Request, Respond};
+
+    struct DelayedAccountAResponder {
+        started: Arc<Notify>,
+    }
+
+    impl Respond for DelayedAccountAResponder {
+        fn respond(&self, _request: &Request) -> ResponseTemplate {
+            self.started.notify_one();
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_millis(250))
+                .set_body_json(json!({
+                    "data": {
+                        "fullname": "Bệnh viện A",
+                        "username": "admin_1001_a",
+                        "healthfacilitiesId": "1001"
+                    }
+                }))
+        }
+    }
+
+    let server = MockServer::start().await;
+    let started = Arc::new(Notify::new());
+
+    let hdr_a = URL_SAFE_NO_PAD.encode(r#"{"alg":"HS256","typ":"JWT"}"#);
+    let pay_a =
+        URL_SAFE_NO_PAD.encode(json!({"sub": "user_a", "exp": 9_999_999_999_i64}).to_string());
+    let jwt_a = format!("{hdr_a}.{pay_a}.sig_a");
+
+    let pay_b =
+        URL_SAFE_NO_PAD.encode(json!({"sub": "user_b", "exp": 9_999_999_999_i64}).to_string());
+    let jwt_b = format!("{hdr_a}.{pay_b}.sig_b");
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/resource/sys-users/"))
+        .and(header("authorization", format!("Bearer {jwt_a}")))
+        .respond_with(DelayedAccountAResponder {
+            started: Arc::clone(&started),
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/api/v1/resource/sys-users/"))
+        .and(header("authorization", format!("Bearer {jwt_b}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {
+                "fullname": "Bệnh viện B",
+                "username": "admin_2002_b",
+                "healthfacilitiesId": "2002"
+            }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let dir = tempdir().unwrap();
+    let app_settings = test_app_settings(&dir);
+    let cfg = test_hssk_config(&server.uri());
+    let mem = Arc::new(InMemorySecretStore::new());
+    let dyn_store: Arc<dyn SecretStore> = Arc::clone(&mem) as Arc<dyn SecretStore>;
+    let vault = hssk_vault(&app_settings, Arc::clone(&dyn_store));
+
+    let token_a = TokenData::from_token(jwt_a, None);
+    let token_b = TokenData::from_token(jwt_b, None);
+    vault
+        .save_json_secret(HSSK_TOKEN_SECRET_KEY, &token_a)
+        .unwrap();
+
+    let session_svc =
+        HsskSessionService::with_secret_store(app_settings.clone(), cfg, Arc::clone(&dyn_store));
+
+    let (refresh_a_res, commit_b_res) =
+        tokio::join!(session_svc.refresh_profile(&token_a.token), async {
+            started.notified().await;
+            session_svc
+                .commit_authenticated_session(token_b.clone())
+                .await
+        });
+
+    let session_b = commit_b_res.unwrap();
+    match session_b.profile {
+        ProfileOutcome::Loaded(ref p) => {
+            assert_eq!(p.healthfacilities_id.as_deref(), Some("2002"));
+        }
+        other => panic!("expected Account B profile loaded, got {other:?}"),
+    }
+
+    let outcome_a = refresh_a_res.unwrap();
+    assert!(
+        matches!(outcome_a, ProfileOutcome::Unavailable { .. }),
+        "expected Account A refresh_profile to return Unavailable after switch, got {outcome_a:?}"
+    );
+
+    let cached = session_svc
+        .load_cached_profile()
+        .expect("Account B profile.json must remain intact");
+    assert_eq!(cached.healthfacilities_id.as_deref(), Some("2002"));
+    assert_eq!(cached.username, "admin_2002_b");
+}

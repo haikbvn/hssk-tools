@@ -240,11 +240,56 @@ pub fn decode_exp(token: &str) -> Option<i64> {
     }
 }
 
+/// Classified error returned by detailed [`SecretStore`] operations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretStoreError {
+    pub unavailable: bool,
+    pub message: String,
+}
+
+impl SecretStoreError {
+    pub fn unavailable(message: impl Into<String>) -> Self {
+        Self {
+            unavailable: true,
+            message: message.into(),
+        }
+    }
+
+    pub fn other(message: impl Into<String>) -> Self {
+        Self {
+            unavailable: false,
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for SecretStoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for SecretStoreError {}
+
 /// Abstract OS secret storage backend so unit tests never touch real keychains.
 pub trait SecretStore: Send + Sync {
     fn get_secret(&self, service: &str, user: &str) -> Result<Option<String>, String>;
     fn set_secret(&self, service: &str, user: &str, secret: &str) -> Result<(), String>;
     fn delete_secret(&self, service: &str, user: &str) -> Result<(), String>;
+
+    fn get_secret_detailed(
+        &self,
+        service: &str,
+        user: &str,
+    ) -> Result<Option<String>, SecretStoreError> {
+        self.get_secret(service, user)
+            .map_err(SecretStoreError::other)
+    }
+
+    fn delete_secret_detailed(&self, service: &str, user: &str) -> Result<(), SecretStoreError> {
+        self.delete_secret(service, user)
+            .map_err(SecretStoreError::other)
+    }
 }
 
 impl<T: SecretStore + ?Sized> SecretStore for Arc<T> {
@@ -259,6 +304,18 @@ impl<T: SecretStore + ?Sized> SecretStore for Arc<T> {
     fn delete_secret(&self, service: &str, user: &str) -> Result<(), String> {
         (**self).delete_secret(service, user)
     }
+
+    fn get_secret_detailed(
+        &self,
+        service: &str,
+        user: &str,
+    ) -> Result<Option<String>, SecretStoreError> {
+        (**self).get_secret_detailed(service, user)
+    }
+
+    fn delete_secret_detailed(&self, service: &str, user: &str) -> Result<(), SecretStoreError> {
+        (**self).delete_secret_detailed(service, user)
+    }
 }
 
 /// In-memory secret store for tests, supporting simulated backend failures.
@@ -267,6 +324,7 @@ pub struct InMemorySecretStore {
     entries: Mutex<HashMap<(String, String), String>>,
     fail_reads: Mutex<bool>,
     fail_writes: Mutex<bool>,
+    unavailable: Mutex<bool>,
 }
 
 impl InMemorySecretStore {
@@ -282,6 +340,10 @@ impl InMemorySecretStore {
         *self.fail_writes.lock().expect("lock fail_writes") = fail;
     }
 
+    pub fn set_unavailable(&self, unavailable: bool) {
+        *self.unavailable.lock().expect("lock unavailable") = unavailable;
+    }
+
     pub fn snapshot(&self, service: &str, user: &str) -> Option<String> {
         self.entries
             .lock()
@@ -293,18 +355,14 @@ impl InMemorySecretStore {
 
 impl SecretStore for InMemorySecretStore {
     fn get_secret(&self, service: &str, user: &str) -> Result<Option<String>, String> {
-        if *self.fail_reads.lock().expect("lock fail_reads") {
-            return Err("simulated secret store read failure".to_string());
-        }
-        Ok(self
-            .entries
-            .lock()
-            .expect("lock entries")
-            .get(&(service.to_string(), user.to_string()))
-            .cloned())
+        self.get_secret_detailed(service, user)
+            .map_err(|err| err.message)
     }
 
     fn set_secret(&self, service: &str, user: &str, secret: &str) -> Result<(), String> {
+        if *self.unavailable.lock().expect("lock unavailable") {
+            return Err("simulated secret store unavailable".to_string());
+        }
         if *self.fail_writes.lock().expect("lock fail_writes") {
             return Err("simulated secret store write failure".to_string());
         }
@@ -316,8 +374,43 @@ impl SecretStore for InMemorySecretStore {
     }
 
     fn delete_secret(&self, service: &str, user: &str) -> Result<(), String> {
+        self.delete_secret_detailed(service, user)
+            .map_err(|err| err.message)
+    }
+
+    fn get_secret_detailed(
+        &self,
+        service: &str,
+        user: &str,
+    ) -> Result<Option<String>, SecretStoreError> {
+        if *self.unavailable.lock().expect("lock unavailable") {
+            return Err(SecretStoreError::unavailable(
+                "simulated secret store unavailable",
+            ));
+        }
+        if *self.fail_reads.lock().expect("lock fail_reads") {
+            return Err(SecretStoreError::other(
+                "simulated secret store read failure",
+            ));
+        }
+        Ok(self
+            .entries
+            .lock()
+            .expect("lock entries")
+            .get(&(service.to_string(), user.to_string()))
+            .cloned())
+    }
+
+    fn delete_secret_detailed(&self, service: &str, user: &str) -> Result<(), SecretStoreError> {
+        if *self.unavailable.lock().expect("lock unavailable") {
+            return Err(SecretStoreError::unavailable(
+                "simulated secret store unavailable",
+            ));
+        }
         if *self.fail_writes.lock().expect("lock fail_writes") {
-            return Err("simulated secret store delete failure".to_string());
+            return Err(SecretStoreError::other(
+                "simulated secret store delete failure",
+            ));
         }
         self.entries
             .lock()
@@ -344,39 +437,23 @@ fn windows_legacy_hssk_entries(
     ]
 }
 
+fn classify_keyring_error(err: &keyring_core::Error) -> SecretStoreError {
+    match err {
+        keyring_core::Error::NoDefaultStore | keyring_core::Error::NotSupportedByStore(_) => {
+            SecretStoreError::unavailable(err.to_string())
+        }
+        _ => SecretStoreError::other(err.to_string()),
+    }
+}
+
 /// Production OS Keyring store backed by `keyring` + `keyring-core`.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct OsKeyringStore;
 
 impl SecretStore for OsKeyringStore {
     fn get_secret(&self, service: &str, user: &str) -> Result<Option<String>, String> {
-        ensure_keyring_store_initialized();
-
-        let primary = keyring_core::Entry::new(service, user).map_err(|e| e.to_string())?;
-        match primary.get_password() {
-            Ok(secret) => return Ok(Some(secret)),
-            Err(keyring_core::Error::NoEntry) => {}
-            Err(err) => return Err(err.to_string()),
-        }
-
-        #[cfg(target_os = "windows")]
-        if user == LEGACY_HSSK_KEYRING_USER {
-            for entry_res in windows_legacy_hssk_entries(service, user) {
-                let legacy_entry = entry_res.map_err(|e| e.to_string())?;
-                match legacy_entry.get_password() {
-                    Ok(secret) => {
-                        if primary.set_password(&secret).is_ok() {
-                            let _ = legacy_entry.delete_credential();
-                        }
-                        return Ok(Some(secret));
-                    }
-                    Err(keyring_core::Error::NoEntry) => continue,
-                    Err(err) => return Err(err.to_string()),
-                }
-            }
-        }
-
-        Ok(None)
+        self.get_secret_detailed(service, user)
+            .map_err(|err| err.message)
     }
 
     fn set_secret(&self, service: &str, user: &str, secret: &str) -> Result<(), String> {
@@ -398,21 +475,62 @@ impl SecretStore for OsKeyringStore {
     }
 
     fn delete_secret(&self, service: &str, user: &str) -> Result<(), String> {
+        self.delete_secret_detailed(service, user)
+            .map_err(|err| err.message)
+    }
+
+    fn get_secret_detailed(
+        &self,
+        service: &str,
+        user: &str,
+    ) -> Result<Option<String>, SecretStoreError> {
         ensure_keyring_store_initialized();
 
-        let entry = keyring_core::Entry::new(service, user).map_err(|e| e.to_string())?;
-        match entry.delete_credential() {
-            Ok(()) | Err(keyring_core::Error::NoEntry) => {}
-            Err(err) => return Err(err.to_string()),
+        let primary =
+            keyring_core::Entry::new(service, user).map_err(|e| classify_keyring_error(&e))?;
+        match primary.get_password() {
+            Ok(secret) => return Ok(Some(secret)),
+            Err(keyring_core::Error::NoEntry) => {}
+            Err(err) => return Err(classify_keyring_error(&err)),
         }
 
         #[cfg(target_os = "windows")]
         if user == LEGACY_HSSK_KEYRING_USER {
             for entry_res in windows_legacy_hssk_entries(service, user) {
-                let legacy_entry = entry_res.map_err(|e| e.to_string())?;
+                let legacy_entry = entry_res.map_err(|e| classify_keyring_error(&e))?;
+                match legacy_entry.get_password() {
+                    Ok(secret) => {
+                        if primary.set_password(&secret).is_ok() {
+                            let _ = legacy_entry.delete_credential();
+                        }
+                        return Ok(Some(secret));
+                    }
+                    Err(keyring_core::Error::NoEntry) => continue,
+                    Err(err) => return Err(classify_keyring_error(&err)),
+                }
+            }
+        }
+
+        Ok(None)
+    }
+
+    fn delete_secret_detailed(&self, service: &str, user: &str) -> Result<(), SecretStoreError> {
+        ensure_keyring_store_initialized();
+
+        let entry =
+            keyring_core::Entry::new(service, user).map_err(|e| classify_keyring_error(&e))?;
+        match entry.delete_credential() {
+            Ok(()) | Err(keyring_core::Error::NoEntry) => {}
+            Err(err) => return Err(classify_keyring_error(&err)),
+        }
+
+        #[cfg(target_os = "windows")]
+        if user == LEGACY_HSSK_KEYRING_USER {
+            for entry_res in windows_legacy_hssk_entries(service, user) {
+                let legacy_entry = entry_res.map_err(|e| classify_keyring_error(&e))?;
                 match legacy_entry.delete_credential() {
                     Ok(()) | Err(keyring_core::Error::NoEntry) => {}
-                    Err(err) => return Err(err.to_string()),
+                    Err(err) => return Err(classify_keyring_error(&err)),
                 }
             }
         }
@@ -618,7 +736,7 @@ impl<S: SecretStore> ProviderSecretVault<S> {
     /// Remove a secret from both keyring and fallback file.
     pub fn clear_secret(&self, key: &str) -> Result<(), AuthError> {
         let kr_user = self.keyring_user(key)?;
-        let kr_res = self.store.delete_secret(KR_SERVICE, &kr_user);
+        let kr_res = self.store.delete_secret_detailed(KR_SERVICE, &kr_user);
         let (fallback_existed, file_res) = match self.item_file_path(key) {
             Ok(path) => {
                 let existed = path.exists();
@@ -635,34 +753,43 @@ impl<S: SecretStore> ProviderSecretVault<S> {
         match (kr_res, file_res) {
             (Ok(()), Ok(())) => Ok(()),
             (Err(e1), Err(e2)) => Err(AuthError::PersistenceFailed {
-                detail: format!("keyring: {e1}; file: {e2}"),
+                detail: format!("keyring: {}; file: {e2}", e1.message),
             }),
             (Ok(()), Err(e)) => Err(AuthError::PersistenceFailed { detail: e }),
-            (Err(kr_err), Ok(())) => match self.store.get_secret(KR_SERVICE, &kr_user) {
+            (Err(kr_err), Ok(())) => match self.store.get_secret_detailed(KR_SERVICE, &kr_user) {
                 Ok(Some(_)) => Err(AuthError::PersistenceFailed {
-                    detail: format!("keyring delete failed and secret remains readable: {kr_err}"),
+                    detail: format!(
+                        "keyring delete failed and secret remains readable: {}",
+                        kr_err.message
+                    ),
                 }),
                 Ok(None) => {
                     tracing::warn!(
                         provider = %self.provider_id,
                         key = %key,
-                        error = %kr_err,
+                        error = %kr_err.message,
                         fallback_removed = fallback_existed,
                         "keyring delete failed, but no secret remains in keyring"
                     );
                     Ok(())
                 }
-                Err(read_err) => {
+                Err(read_err) if kr_err.unavailable && read_err.unavailable => {
                     tracing::warn!(
                         provider = %self.provider_id,
                         key = %key,
-                        delete_error = %kr_err,
-                        read_error = %read_err,
+                        delete_error = %kr_err.message,
+                        read_error = %read_err.message,
                         fallback_removed = fallback_existed,
                         "keyring unavailable during clear_secret; no fallback secret file remains"
                     );
                     Ok(())
                 }
+                Err(read_err) => Err(AuthError::PersistenceFailed {
+                    detail: format!(
+                        "keyring locked or inaccessible during clear_secret (delete: {}; read: {})",
+                        kr_err.message, read_err.message
+                    ),
+                }),
             },
         }
     }
@@ -704,4 +831,30 @@ fn now_unix_f64() -> f64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_keyring_error_separates_unavailable_from_locked() {
+        assert!(classify_keyring_error(&keyring_core::Error::NoDefaultStore).unavailable);
+        assert!(
+            classify_keyring_error(&keyring_core::Error::NotSupportedByStore(
+                "unsupported".to_string()
+            ))
+            .unavailable
+        );
+
+        let no_access = classify_keyring_error(&keyring_core::Error::NoStorageAccess(Box::new(
+            std::io::Error::new(std::io::ErrorKind::PermissionDenied, "keychain locked"),
+        )));
+        assert!(!no_access.unavailable);
+
+        let platform_failure = classify_keyring_error(&keyring_core::Error::PlatformFailure(
+            Box::new(std::io::Error::other("errSecInteractionNotAllowed")),
+        ));
+        assert!(!platform_failure.unavailable);
+    }
 }
