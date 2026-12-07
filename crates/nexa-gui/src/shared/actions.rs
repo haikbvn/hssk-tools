@@ -28,6 +28,7 @@ gpui_kit::actions!(
         OpenSecurity,
         OpenSponsor,
         OpenAbout,
+        CheckForUpdates,
         QuitApp,
         ZoomIn,
         ZoomOut,

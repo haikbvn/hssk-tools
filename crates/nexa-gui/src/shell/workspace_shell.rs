@@ -6,13 +6,10 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::progress::Progress;
 use gpui_kit::component::separator::Separator;
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, Size, WindowExt as _, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, EventEmitter, ExternalPaths,
@@ -24,15 +21,14 @@ use nexa_app::{ManagedToolSnapshot, ToolResetScope};
 use nexa_platform::events::Language;
 use nexa_platform::maintenance::{find_old_runs, purge_runs};
 use nexa_platform::ui_settings::{ThemePreference, UiSettings};
-use nexa_platform::updater::RELEASES_PAGE_URL;
 use serde_json::{Map, Value, json};
 
 use crate::i18n::{TextKey, tr};
 use crate::shared::actions::{
-    CloseTab, CopySelection, ExportSupportBundle, NavigateBack, NavigateForward, NextTab,
-    OpenAbout, OpenFile, OpenPreferences, OpenPrivacy, OpenReportsRoot, OpenSecurity, OpenSponsor,
-    OpenTerms, OpenToolManager, OpenUserGuide, PrevTab, PurgeOldReports, QuitApp, StartAction,
-    StopAction, ToggleSidebar, ValidateAction, WORKSPACE_KEY_CONTEXT,
+    CheckForUpdates, CloseTab, CopySelection, ExportSupportBundle, NavigateBack, NavigateForward,
+    NextTab, OpenAbout, OpenFile, OpenPreferences, OpenPrivacy, OpenReportsRoot, OpenSecurity,
+    OpenSponsor, OpenTerms, OpenToolManager, OpenUserGuide, PrevTab, PurgeOldReports, QuitApp,
+    StartAction, StopAction, ToggleSidebar, ValidateAction, WORKSPACE_KEY_CONTEXT,
 };
 use crate::shared::assets::ASSET_APP_ICON;
 use crate::shared::components::{
@@ -44,15 +40,18 @@ use crate::shared::dialogs::{
     about::open_about_dialog, legal::open_legal_dialog, sponsor::open_sponsor_dialog,
     support::open_support_dialog,
 };
-use crate::shared::theme::{dialog_width, surface_tint};
+use crate::shared::theme::dialog_width;
 use crate::shell::controllers::{
-    HistoryController, UpdateBannerState, UpdaterController, UpdaterEvent,
+    HistoryController, UpdateBannerState as UpdateState, UpdaterController, UpdaterEvent,
 };
 use crate::shell::guide_view::{GuideEvent, GuideTab, GuideView};
 use crate::shell::history_view::{HistoryView, HistoryViewEvent};
 use crate::shell::root::{AppServices, QuitGuardWorkspace};
 use crate::shell::settings_view::{SettingsEvent, SettingsView};
 use crate::shell::tool_manager_view::{ToolManagerEvent, ToolManagerView};
+use crate::shell::update_widget::{
+    format_version_tag, open_update_details_dialog, render_sidebar_update_footer,
+};
 use crate::tools::{
     GuiToolInstance, HistoryArtifactRequest, NavTarget, ShellEventSink, ToolCommand, ToolNavEntry,
     ToolShellEvent, ToolStatusSlot,
@@ -66,7 +65,6 @@ pub enum WorkspaceEvent {
 
 #[derive(Clone)]
 enum ShellNoticeAction {
-    OpenUrl(String),
     EnableToolAndLoadHistory(HistoryArtifactRequest),
 }
 
@@ -180,7 +178,8 @@ impl WorkspaceShellView {
                 cx,
             )
         });
-        let settings_view = cx.new(|cx| SettingsView::new(services.clone(), window, cx));
+        let settings_view =
+            cx.new(|cx| SettingsView::new(services.clone(), updater.clone(), window, cx));
         let guide_view = cx.new(|cx| GuideView::new(lang, services.registry().clone(), cx));
 
         let initial_target = Self::resolve_initial_target(
@@ -228,10 +227,14 @@ impl WorkspaceShellView {
         let sub_updater = cx.subscribe_in(
             &updater,
             window,
-            |this, _, ev: &UpdaterEvent, window, cx| {
-                if let UpdaterEvent::DownloadCompleted(path) = ev {
+            |this, _, ev: &UpdaterEvent, window, cx| match ev {
+                UpdaterEvent::DownloadCompleted(path) => {
                     this.handle_downloaded_update(path.clone(), window, cx);
                 }
+                UpdaterEvent::CheckCompleted { manual: true } => {
+                    this.handle_manual_update_check_completed(window, cx);
+                }
+                UpdaterEvent::CheckCompleted { manual: false } | UpdaterEvent::StateChanged => {}
             },
         );
 
@@ -284,6 +287,18 @@ impl WorkspaceShellView {
                 }
                 SettingsEvent::OpenAbout => {
                     open_about_dialog(this.lang, window, cx);
+                }
+                SettingsEvent::CheckForUpdates => {
+                    this.trigger_manual_update_check(window, cx);
+                }
+                SettingsEvent::OpenUpdateDetails => {
+                    open_update_details_dialog(
+                        this.lang,
+                        this.updater.clone(),
+                        cx.entity().downgrade(),
+                        window,
+                        cx,
+                    );
                 }
                 SettingsEvent::DiscardAndNavigate(target) => {
                     this.force_navigate(target.clone(), window, cx);
@@ -339,7 +354,7 @@ impl WorkspaceShellView {
         }
         if initial_ui.check_updates {
             view.updater.update(cx, |u, cx| {
-                u.check_for_updates(nexa_platform::crate_version(), cx);
+                u.check_for_updates(nexa_platform::crate_version(), false, cx);
             });
         }
         view
@@ -770,11 +785,18 @@ impl WorkspaceShellView {
 
     /// Returns `true` if ANY mounted [`GuiToolInstance`] or [`UpdaterController`] is currently busy.
     pub fn is_busy(&self, cx: &App) -> bool {
-        let dl_active = matches!(
-            self.updater.read(cx).state(),
-            UpdateBannerState::Downloading { .. }
-        );
+        let dl_active = self.updater.read(cx).is_downloading();
         dl_active || self.mounted_tools.values().any(|inst| inst.is_busy(cx))
+    }
+
+    pub(crate) fn show_shell_warning(&mut self, msg: String, cx: &mut Context<Self>) {
+        self.shell_notice = Some((ErrorBannerKind::Warning, msg, None));
+        cx.notify();
+    }
+
+    pub(crate) fn show_shell_error(&mut self, msg: String, cx: &mut Context<Self>) {
+        self.shell_notice = Some((ErrorBannerKind::Error, msg, None));
+        cx.notify();
     }
 
     /// Persist shell layout + active target + all mounted tool state before exiting.
@@ -916,121 +938,90 @@ impl WorkspaceShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.updater.update(cx, |u, cx| u.dismiss(cx));
-
-        if cfg!(target_os = "windows") {
-            let lang = self.lang;
-            let shell = cx.entity().downgrade();
-            let cancel_focus = cx.focus_handle().tab_stop(true);
-            let initial_focus = std::rc::Rc::new(std::cell::Cell::new(true));
-            window.open_dialog(cx, move |dialog, window, cx| {
-                if initial_focus.replace(false) {
-                    cancel_focus.focus(window, cx);
-                }
-                let path_launch = path.clone();
-                let focus_no = cancel_focus.clone();
-                let shell = shell.clone();
-                dialog
-                    .title(tr(lang, TextKey::UpdateInstallWinTitle))
-                    .width(dialog_width(440.0, window))
-                    .centered()
-                    .close_button(false)
-                    .overlay_closable(false)
-                    .child(
-                        div()
-                            .text_sm()
-                            .line_height(relative(1.45))
-                            .child(tr(lang, TextKey::UpdateInstallWinConfirm)),
-                    )
-                    .footer(
-                        DialogFooter::new()
-                            .child(
-                                Button::new("win-upd-no")
-                                    .secondary()
-                                    .track_focus(&focus_no)
-                                    .label(tr(lang, TextKey::BtnLater))
-                                    .on_click(|_, window, cx| {
-                                        window.close_dialog(cx);
-                                    }),
-                            )
-                            .child(
-                                Button::new("win-upd-yes")
-                                    .primary()
-                                    .label(tr(lang, TextKey::BtnInstallAndRestart))
-                                    .on_click(move |_, window, cx| {
-                                        window.close_dialog(cx);
-                                        let Some(shell) = shell.upgrade() else {
-                                            return;
-                                        };
-                                        if shell.read(cx).is_busy(cx) {
-                                            let msg = match lang {
-                                                Language::Vi => {
-                                                    "Không thể cài đặt và khởi động lại khi đang có tác vụ chạy. Hãy dừng tác vụ trước."
-                                                }
-                                                Language::En => {
-                                                    "Cannot install and restart while a job is running. Stop the active job first."
-                                                }
-                                            }
-                                            .to_string();
-                                            shell.update(cx, |view, cx| {
-                                                view.shell_notice = Some((
-                                                    ErrorBannerKind::Warning,
-                                                    msg.clone(),
-                                                    None,
-                                                ));
-                                                cx.notify();
-                                            });
-                                            window.push_notification(Notification::warning(msg), cx);
-                                            return;
-                                        }
-                                        shell.read(cx).persist_state(cx);
-                                        match open::that_detached(&path_launch) {
-                                            Ok(()) => {
-                                                cx.quit();
-                                            }
-                                            Err(err) => {
-                                                let msg = match lang {
-                                                    Language::Vi => {
-                                                        format!(
-                                                            "Không thể mở trình cài đặt bản cập nhật: {err}"
-                                                        )
-                                                    }
-                                                    Language::En => {
-                                                        format!(
-                                                            "Could not launch the update installer: {err}"
-                                                        )
-                                                    }
-                                                };
-                                                shell.update(cx, |view, cx| {
-                                                    view.shell_notice = Some((
-                                                        ErrorBannerKind::Error,
-                                                        msg,
-                                                        None,
-                                                    ));
-                                                    cx.notify();
-                                                });
-                                            }
-                                        }
-                                    }),
-                            ),
-                    )
-            });
-        } else if cfg!(target_os = "macos") {
-            let _ = open::that_detached(&path);
-            window.push_notification(
-                Notification::success(tr(self.lang, TextKey::UpdateInstallMacHint)),
-                cx,
-            );
+        tracing::info!(path = %path.display(), "verified update package ready to install");
+        let version = match self.updater.read(cx).state() {
+            UpdateState::ReadyToInstall { version, .. } => format_version_tag(version),
+            _ => String::new(),
+        };
+        let msg = if version.is_empty() {
+            tr(self.lang, TextKey::UpdateDownloaded).to_string()
         } else {
-            let _ = (window, path);
-            self.shell_notice = Some((
-                ErrorBannerKind::Info,
-                tr(self.lang, TextKey::UpdateDownloaded).to_string(),
-                Some(ShellNoticeAction::OpenUrl(RELEASES_PAGE_URL.to_string())),
-            ));
-        }
-
+            match self.lang {
+                Language::Vi => format!("Bản cập nhật {version} đã sẵn sàng cài đặt."),
+                Language::En => format!("Update {version} is ready to install."),
+            }
+        };
+        window.push_notification(Notification::info(msg), cx);
         cx.notify();
+    }
+
+    fn handle_manual_update_check_completed(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let state = self.updater.read(cx).state().clone();
+        match state {
+            UpdateState::UpToDate { version } => {
+                let msg = format!(
+                    "{} ({})",
+                    tr(self.lang, TextKey::UpdateUpToDate),
+                    format_version_tag(&version)
+                );
+                window.push_notification(Notification::info(msg), cx);
+            }
+            UpdateState::CheckFailed => {
+                window.push_notification(
+                    Notification::warning(tr(self.lang, TextKey::UpdateCheckFailed)),
+                    cx,
+                );
+            }
+            UpdateState::AvailableDownload { .. }
+            | UpdateState::AvailableLink { .. }
+            | UpdateState::ReadyToInstall { .. } => {
+                open_update_details_dialog(
+                    self.lang,
+                    self.updater.clone(),
+                    cx.entity().downgrade(),
+                    window,
+                    cx,
+                );
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn trigger_manual_update_check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.updater.read(cx).state() {
+            UpdateState::AvailableDownload { .. }
+            | UpdateState::AvailableLink { .. }
+            | UpdateState::Downloading { .. }
+            | UpdateState::ReadyToInstall { .. } => {
+                open_update_details_dialog(
+                    self.lang,
+                    self.updater.clone(),
+                    cx.entity().downgrade(),
+                    window,
+                    cx,
+                );
+            }
+            UpdateState::Checking { manual: true } => {
+                window.push_notification(
+                    Notification::info(tr(self.lang, TextKey::UpdateChecking)),
+                    cx,
+                );
+            }
+            UpdateState::Idle
+            | UpdateState::Checking { manual: false }
+            | UpdateState::UpToDate { .. }
+            | UpdateState::CheckFailed
+            | UpdateState::DownloadFailed { .. } => {
+                self.updater.update(cx, |u, cx| {
+                    u.check_for_updates(nexa_platform::crate_version(), true, cx);
+                });
+            }
+        }
     }
 
     fn open_reports_root(&mut self, cx: &mut Context<Self>) {
@@ -1734,152 +1725,6 @@ impl WorkspaceShellView {
 
         bar
     }
-
-    fn render_update_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let theme = cx.theme();
-        let is_dark = theme.is_dark();
-        let lang = self.lang;
-        let state = self.updater.read(cx).state().clone();
-
-        match state {
-            UpdateBannerState::Hidden => None,
-            UpdateBannerState::AvailableLink { version, html_url } => {
-                let text = match lang {
-                    Language::Vi => format!("Đã có phiên bản mới: {version}"),
-                    Language::En => format!("A new version is available: {version}"),
-                };
-                let url = html_url.clone();
-                let updater = self.updater.downgrade();
-                Some(
-                    ErrorBanner::new(ErrorBannerKind::Info, text)
-                        .action(BannerAction {
-                            id: ElementId::Name("upd-open-link".into()),
-                            label: tr(lang, TextKey::UpdateLink).into(),
-                            icon: Some(IconName::ExternalLink),
-                            on_click: Rc::new(move |_, _| {
-                                let _ = open::that_detached(&url);
-                            }),
-                        })
-                        .on_dismiss("upd-dismiss-link", move |_, cx| {
-                            let _ = updater.update(cx, |u, cx| u.dismiss(cx));
-                        })
-                        .into_any_element(),
-                )
-            }
-            UpdateBannerState::AvailableDownload {
-                version,
-                asset,
-                html_url,
-            } => {
-                let text = match lang {
-                    Language::Vi => format!("Đã có phiên bản mới: {version}"),
-                    Language::En => format!("A new version is available: {version}"),
-                };
-                let ver_clone = version.clone();
-                let asset_clone = asset.clone();
-                let url_clone = html_url.clone();
-                let updater_dl = self.updater.downgrade();
-                let updater_dismiss = self.updater.downgrade();
-                Some(
-                    ErrorBanner::new(ErrorBannerKind::Info, text)
-                        .action(BannerAction {
-                            id: ElementId::Name("upd-download-install".into()),
-                            label: tr(lang, TextKey::UpdateDownloadInstall).into(),
-                            icon: Some(IconName::Download),
-                            on_click: Rc::new(move |_, cx| {
-                                let _ = updater_dl.update(cx, |u, cx| {
-                                    u.start_download(
-                                        ver_clone.clone(),
-                                        asset_clone.clone(),
-                                        url_clone.clone(),
-                                        cx,
-                                    );
-                                });
-                            }),
-                        })
-                        .on_dismiss("upd-dismiss-dl", move |_, cx| {
-                            let _ = updater_dismiss.update(cx, |u, cx| u.dismiss(cx));
-                        })
-                        .into_any_element(),
-                )
-            }
-            UpdateBannerState::Downloading { version, pct } => {
-                let text = match lang {
-                    Language::Vi => format!("Đang tải bản cập nhật {version}… {pct}%"),
-                    Language::En => format!("Downloading update {version}… {pct}%"),
-                };
-                let pct_f = pct as f32;
-                let updater = self.updater.downgrade();
-                Some(
-                    h_flex()
-                        .items_center()
-                        .gap_2p5()
-                        .px_3()
-                        .py_2()
-                        .rounded(theme.radius_tokens().lg)
-                        .border_1()
-                        .border_color(theme.info.alpha(0.4))
-                        .bg(surface_tint(theme.info, is_dark))
-                        .child(div().text_xs().text_color(theme.foreground).child(text))
-                        .child(
-                            div().flex_1().child(
-                                Progress::new("upd-download-progress")
-                                    .with_size(Size::Small)
-                                    .value(pct_f)
-                                    .color(theme.info),
-                            ),
-                        )
-                        .child(
-                            Button::new("upd-cancel-dl")
-                                .secondary()
-                                .compact()
-                                .small()
-                                .label(tr(lang, TextKey::UpdateCancel))
-                                .on_click(move |_, _, cx| {
-                                    let _ = updater.update(cx, |u, cx| u.cancel_download(cx));
-                                }),
-                        )
-                        .into_any_element(),
-                )
-            }
-            UpdateBannerState::Downloaded { .. } => None,
-            UpdateBannerState::Failed {
-                verify_error,
-                html_url,
-            } => {
-                let text = tr(
-                    lang,
-                    if verify_error {
-                        TextKey::UpdateVerifyFailed
-                    } else {
-                        TextKey::UpdateDownloadFailed
-                    },
-                )
-                .to_string();
-                let url = if html_url.is_empty() {
-                    RELEASES_PAGE_URL.to_string()
-                } else {
-                    html_url
-                };
-                let updater = self.updater.downgrade();
-                Some(
-                    ErrorBanner::new(ErrorBannerKind::Warning, text)
-                        .action(BannerAction {
-                            id: ElementId::Name("upd-open-browser".into()),
-                            label: tr(lang, TextKey::UpdateOpenInBrowser).into(),
-                            icon: Some(IconName::ExternalLink),
-                            on_click: Rc::new(move |_, _| {
-                                let _ = open::that_detached(&url);
-                            }),
-                        })
-                        .on_dismiss("upd-dismiss-failed", move |_, cx| {
-                            let _ = updater.update(cx, |u, cx| u.dismiss(cx));
-                        })
-                        .into_any_element(),
-                )
-            }
-        }
-    }
 }
 
 impl Render for WorkspaceShellView {
@@ -1907,7 +1752,6 @@ impl Render for WorkspaceShellView {
 
         let titlebar = self.render_titlebar(&nav_entries, cx);
         let sidebar_header = self.render_default_sidebar_header(cx);
-        let update_banner = self.render_update_banner(cx);
         let status_bar = self.render_status_bar(tool_status_slot, cx);
 
         let theme = cx.theme();
@@ -1925,16 +1769,6 @@ impl Render for WorkspaceShellView {
                 });
             if let Some(act) = action {
                 match act {
-                    ShellNoticeAction::OpenUrl(url) => {
-                        banner = banner.action(BannerAction {
-                            id: ElementId::Name("ws-notice-open-link".into()),
-                            label: tr(lang, TextKey::UpdateOpenInBrowser).into(),
-                            icon: Some(IconName::ExternalLink),
-                            on_click: Rc::new(move |_, _| {
-                                let _ = open::that_detached(&url);
-                            }),
-                        });
-                    }
                     ShellNoticeAction::EnableToolAndLoadHistory(req) => {
                         let ws_enable = cx.entity().downgrade();
                         banner = banner.primary_action(BannerAction {
@@ -1954,8 +1788,7 @@ impl Render for WorkspaceShellView {
             banner.into_any_element()
         });
 
-        let has_banners =
-            notice_el.is_some() || update_banner.is_some() || !tool_banners.is_empty();
+        let has_banners = notice_el.is_some() || !tool_banners.is_empty();
 
         let ws_nav = cx.entity().downgrade();
         let mut nav_sections = build_workspace_nav_sections(
@@ -1984,9 +1817,18 @@ impl Render for WorkspaceShellView {
             }),
         ));
 
+        let sidebar_update_footer = render_sidebar_update_footer(
+            lang,
+            self.sidebar_collapsed,
+            &self.updater,
+            cx.entity().downgrade(),
+            cx,
+        );
+
         let nav_rail = NavRail::new(nav_sections)
             .collapsed(self.sidebar_collapsed)
-            .header(sidebar_header);
+            .header(sidebar_header)
+            .when_some(sidebar_update_footer, |rail, footer| rail.footer(footer));
 
         let active_content = match &self.nav_target {
             NavTarget::Tool { .. } => {
@@ -2079,6 +1921,9 @@ impl Render for WorkspaceShellView {
             .on_action(cx.listener(|this, _: &OpenAbout, window, cx| {
                 open_about_dialog(this.lang, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &CheckForUpdates, window, cx| {
+                this.trigger_manual_update_check(window, cx);
+            }))
             .drag_over::<ExternalPaths>(move |style, _paths, _window, _cx| style.bg(drop_target_bg))
             .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.route_dropped_paths(paths, window, cx);
@@ -2116,7 +1961,6 @@ impl Render for WorkspaceShellView {
                                         .border_b_1()
                                         .border_color(theme.border)
                                         .when_some(notice_el, |this, el| this.child(el))
-                                        .when_some(update_banner, |this, el| this.child(el))
                                         .children(tool_banners),
                                 )
                             })

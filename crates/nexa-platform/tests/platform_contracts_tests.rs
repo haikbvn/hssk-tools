@@ -38,9 +38,9 @@ use nexa_platform::ui_settings::{
     BatchUiDefaults, Language, ThemePreference, UiSettings, clamp_ui_zoom,
 };
 use nexa_platform::updater::{
-    Asset, GITHUB_REPO, LATEST_RELEASE_URL, MAX_UPDATE_BYTES, RELEASES_PAGE_URL,
-    UpdateDownloadError, download_asset, extract_release_info, fetch_release_info, is_newer,
-    parse_version, select_asset,
+    Asset, GITHUB_REPO, LATEST_RELEASE_URL, MAX_RELEASE_NOTES_BYTES, MAX_UPDATE_BYTES,
+    RELEASES_PAGE_URL, UpdateDownloadError, download_asset, extract_release_info,
+    fetch_release_info, is_newer, parse_version, select_asset,
 };
 
 static ENV_MUTEX: Mutex<()> = Mutex::new(());
@@ -798,6 +798,8 @@ async fn updater_semver_and_fail_closed_download() {
         ]
     });
     let parsed = extract_release_info(&payload).unwrap();
+    assert_eq!(parsed.body, None);
+    assert_eq!(parsed.published_at, None);
     assert_eq!(
         select_asset(&parsed.assets, "macos", "aarch64")
             .unwrap()
@@ -864,6 +866,39 @@ async fn updater_semver_and_fail_closed_download() {
         .unwrap_err(),
         UpdateDownloadError::ChecksumMismatch
     ));
+}
+
+#[test]
+fn extract_release_info_parses_published_at_and_truncates_long_body() {
+    let long_notes = format!("  {}  ", "Bản cập nhật mới — ".repeat(400));
+    assert!(long_notes.trim().len() > MAX_RELEASE_NOTES_BYTES);
+
+    let payload = json!({
+        "tag_name": "v2.2.0",
+        "html_url": "https://github.com/haikbvn/hssk-tools/releases/tag/v2.2.0",
+        "published_at": " 2026-12-07T06:00:00Z ",
+        "body": long_notes,
+        "assets": []
+    });
+    let info = extract_release_info(&payload).unwrap();
+    assert_eq!(info.tag, "v2.2.0");
+    assert_eq!(info.published_at.as_deref(), Some("2026-12-07T06:00:00Z"));
+    let body = info.body.expect("truncated body should be present");
+    assert!(body.ends_with('…'));
+    let prefix = body.strip_suffix('…').unwrap();
+    assert!(prefix.len() <= MAX_RELEASE_NOTES_BYTES);
+    assert!(prefix.starts_with("Bản cập nhật mới"));
+
+    // Payload omitting optional fields still parses cleanly.
+    let omitted = json!({
+        "tag_name": "v2.2.1",
+        "assets": []
+    });
+    let omitted_info = extract_release_info(&omitted).unwrap();
+    assert_eq!(omitted_info.tag, "v2.2.1");
+    assert_eq!(omitted_info.html_url, RELEASES_PAGE_URL);
+    assert_eq!(omitted_info.body, None);
+    assert_eq!(omitted_info.published_at, None);
 }
 
 #[test]

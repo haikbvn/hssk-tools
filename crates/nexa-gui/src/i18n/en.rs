@@ -117,6 +117,7 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::MenuSecurity => "Security",
         TextKey::MenuSponsor => "Support the Developer…",
         TextKey::MenuAbout => "About Nexa",
+        TextKey::MenuCheckForUpdates => "Check for Updates…",
         TextKey::MenuQuit => "Quit Nexa",
         TextKey::FooterSponsor => "Support the developer…",
 
@@ -377,6 +378,26 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::UpdateInstallMacHint => {
             "Drag Nexa onto Applications to replace the old version, then reopen it."
         }
+        TextKey::UpdateChecking => "Checking for updates…",
+        TextKey::UpdateUpToDate => "You're up to date",
+        TextKey::UpdateCheckFailed => "Couldn't check for updates",
+        TextKey::UpdateAvailableShort => "Update available",
+        TextKey::UpdateDownloadingShort => "Downloading update…",
+        TextKey::UpdateReadyShort => "Update ready",
+        TextKey::UpdateRestartToUpdate => "Restart to update",
+        TextKey::UpdateInstallMacAction => "Open installer…",
+        TextKey::UpdateOpenAndQuitMac => "Open installer & quit Nexa",
+        TextKey::UpdateOpenOnlyMac => "Open installer only",
+        TextKey::UpdateReleaseNotesTitle => "What's new in this update",
+        TextKey::UpdateVerifiedBadge => "SHA-256 verified",
+        TextKey::UpdateBusyCannotRestart => {
+            "Cannot install and restart while a job is running. Stop the active job first."
+        }
+        TextKey::UpdateCheckNow => "Check for updates",
+        TextKey::UpdateRetry => "Retry",
+        TextKey::UpdateDismiss => "Dismiss update notice",
+        TextKey::UpdateDetailsBtn => "Release notes…",
+        TextKey::UpdateDownloadFailedShort => "Download failed",
 
         // Dialogs
         TextKey::DlgConfirmPushTitle => "Confirm live submission",

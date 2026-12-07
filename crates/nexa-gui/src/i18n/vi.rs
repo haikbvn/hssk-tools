@@ -111,6 +111,7 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         TextKey::MenuSecurity => "Bảo mật",
         TextKey::MenuSponsor => "Ủng hộ nhà phát triển…",
         TextKey::MenuAbout => "Về Nexa",
+        TextKey::MenuCheckForUpdates => "Kiểm tra cập nhật…",
         TextKey::MenuQuit => "Thoát Nexa",
         TextKey::FooterSponsor => "Ủng hộ nhà phát triển…",
 
@@ -369,6 +370,26 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         TextKey::UpdateInstallMacHint => {
             "Kéo Nexa vào thư mục Applications để thay bản cũ, rồi mở lại ứng dụng."
         }
+        TextKey::UpdateChecking => "Đang kiểm tra cập nhật…",
+        TextKey::UpdateUpToDate => "Bạn đang dùng phiên bản mới nhất",
+        TextKey::UpdateCheckFailed => "Không kiểm tra được cập nhật",
+        TextKey::UpdateAvailableShort => "Đã có bản cập nhật",
+        TextKey::UpdateDownloadingShort => "Đang tải bản cập nhật…",
+        TextKey::UpdateReadyShort => "Sẵn sàng cập nhật",
+        TextKey::UpdateRestartToUpdate => "Khởi động lại để cập nhật",
+        TextKey::UpdateInstallMacAction => "Mở bộ cài đặt…",
+        TextKey::UpdateOpenAndQuitMac => "Mở bộ cài đặt & thoát Nexa",
+        TextKey::UpdateOpenOnlyMac => "Chỉ mở bộ cài đặt",
+        TextKey::UpdateReleaseNotesTitle => "Có gì mới trong phiên bản này",
+        TextKey::UpdateVerifiedBadge => "Đã xác minh SHA-256",
+        TextKey::UpdateBusyCannotRestart => {
+            "Không thể cài đặt và khởi động lại khi đang có tác vụ chạy. Hãy dừng tác vụ trước."
+        }
+        TextKey::UpdateCheckNow => "Kiểm tra cập nhật",
+        TextKey::UpdateRetry => "Thử lại",
+        TextKey::UpdateDismiss => "Ẩn thông báo cập nhật",
+        TextKey::UpdateDetailsBtn => "Xem chi tiết…",
+        TextKey::UpdateDownloadFailedShort => "Tải cập nhật thất bại",
 
         // Dialogs
         TextKey::DlgConfirmPushTitle => "Xác nhận gửi dữ liệu thật",

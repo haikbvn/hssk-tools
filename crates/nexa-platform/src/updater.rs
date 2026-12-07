@@ -42,6 +42,7 @@ const ALLOWED_HOSTS: &[&str] = &[
 ];
 const MAX_REDIRECTS: usize = 5;
 pub const MAX_UPDATE_BYTES: u64 = 512 * 1024 * 1024;
+pub const MAX_RELEASE_NOTES_BYTES: usize = 4096;
 
 /// Downloadable release asset metadata parsed from GitHub Releases JSON.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,6 +59,8 @@ pub struct ReleaseInfo {
     pub tag: String,
     pub html_url: String,
     pub assets: Vec<Asset>,
+    pub body: Option<String>,
+    pub published_at: Option<String>,
 }
 
 /// Typed errors produced by [`download_asset`].
@@ -178,7 +181,33 @@ fn extract_assets(raw: Option<&Value>) -> Vec<Asset> {
     assets
 }
 
-/// Parse tag, html_url, and assets from a GitHub Releases API JSON payload.
+fn parse_trimmed_non_empty(val: Option<&Value>) -> Option<String> {
+    let trimmed = val?.as_str()?.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn truncate_release_notes(raw: &str, max_bytes: usize) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.len() <= max_bytes {
+        return Some(trimmed.to_string());
+    }
+    let mut end = max_bytes;
+    while end > 0 && !trimmed.is_char_boundary(end) {
+        end -= 1;
+    }
+    let prefix = trimmed[..end].trim_end();
+    Some(format!("{prefix}…"))
+}
+
+/// Parse tag, html_url, assets, optional release notes, and published timestamp
+/// from a GitHub Releases API JSON payload.
 pub fn extract_release_info(data: &Value) -> Option<ReleaseInfo> {
     let obj = data.as_object()?;
     let tag = obj
@@ -190,10 +219,17 @@ pub fn extract_release_info(data: &Value) -> Option<ReleaseInfo> {
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .unwrap_or(RELEASES_PAGE_URL);
+    let body = obj
+        .get("body")
+        .and_then(Value::as_str)
+        .and_then(|raw| truncate_release_notes(raw, MAX_RELEASE_NOTES_BYTES));
+    let published_at = parse_trimmed_non_empty(obj.get("published_at"));
     Some(ReleaseInfo {
         tag: tag.to_string(),
         html_url: html_url.to_string(),
         assets: extract_assets(obj.get("assets")),
+        body,
+        published_at,
     })
 }
 
@@ -473,4 +509,63 @@ where
         clear_updates_dir(settings, Some(&final_path));
     }
     Ok(final_path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn extract_release_info_handles_optional_body_and_published_at() {
+        let minimal = json!({
+            "tag_name": "v2.1.0",
+            "assets": []
+        });
+        let info = extract_release_info(&minimal).expect("minimal release parses");
+        assert_eq!(info.tag, "v2.1.0");
+        assert_eq!(info.html_url, RELEASES_PAGE_URL);
+        assert_eq!(info.body, None);
+        assert_eq!(info.published_at, None);
+
+        let blank_fields = json!({
+            "tag_name": "v2.1.0",
+            "body": "   \n\t  ",
+            "published_at": "   ",
+            "assets": []
+        });
+        let info_blank = extract_release_info(&blank_fields).expect("blank optional fields parse");
+        assert_eq!(info_blank.body, None);
+        assert_eq!(info_blank.published_at, None);
+
+        let full = json!({
+            "tag_name": "v2.1.1",
+            "html_url": "https://github.com/haikbvn/hssk-tools/releases/tag/v2.1.1",
+            "body": "  - Improved updater\n- Bug fixes  ",
+            "published_at": " 2026-12-07T08:00:00Z ",
+            "assets": []
+        });
+        let info_full = extract_release_info(&full).expect("full release parses");
+        assert_eq!(
+            info_full.body.as_deref(),
+            Some("- Improved updater\n- Bug fixes")
+        );
+        assert_eq!(
+            info_full.published_at.as_deref(),
+            Some("2026-12-07T08:00:00Z")
+        );
+    }
+
+    #[test]
+    fn truncate_release_notes_respects_utf8_char_boundary() {
+        // 'ệ' is 3 bytes in UTF-8; 2000 repetitions = 6000 bytes (> 4096).
+        let long_vi = "ệ".repeat(2000);
+        let truncated = truncate_release_notes(&long_vi, MAX_RELEASE_NOTES_BYTES)
+            .expect("truncated notes present");
+        assert!(truncated.ends_with('…'));
+        let without_ellipsis = truncated.strip_suffix('…').unwrap();
+        assert!(without_ellipsis.len() <= MAX_RELEASE_NOTES_BYTES);
+        assert_eq!(without_ellipsis.len() % 3, 0);
+        assert_eq!(without_ellipsis.len(), (MAX_RELEASE_NOTES_BYTES / 3) * 3);
+    }
 }

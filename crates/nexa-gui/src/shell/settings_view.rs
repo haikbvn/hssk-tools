@@ -25,7 +25,9 @@ use nexa_platform::ui_settings::{
 use crate::i18n::{TextKey, tr};
 use crate::shared::components::PageHeader;
 use crate::shared::theme::{recessed_bg, surface_tint};
+use crate::shell::controllers::updater::{UpdateState, UpdaterController};
 use crate::shell::root::AppServices;
+use crate::shell::update_widget::format_version_tag;
 use crate::tools::NavTarget;
 
 /// Active sub-tab inside the inline [`SettingsView`].
@@ -53,6 +55,8 @@ pub enum SettingsEvent {
     OpenLegal(usize),
     OpenSponsor,
     OpenAbout,
+    CheckForUpdates,
+    OpenUpdateDetails,
     DiscardAndNavigate(NavTarget),
 }
 
@@ -135,6 +139,7 @@ enum PendingPrompt {
 /// Linear-for-macOS inline Settings view for Nexa (`General`, `Batch Defaults`, `Legal & Support`).
 pub struct SettingsView {
     services: AppServices,
+    updater: Entity<UpdaterController>,
     lang: Language,
     active_tab: SettingsTab,
 
@@ -158,7 +163,12 @@ pub struct SettingsView {
 impl EventEmitter<SettingsEvent> for SettingsView {}
 
 impl SettingsView {
-    pub fn new(services: AppServices, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        services: AppServices,
+        updater: Entity<UpdaterController>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let initial_ui = services
             .ui_settings
             .lock()
@@ -191,11 +201,13 @@ impl SettingsView {
                 cx.notify();
             }
         });
+        let obs_updater = cx.observe(&updater, |_, _, cx| cx.notify());
 
         let run_snapshot = RunPrefsSnapshot::from(&initial_ui);
 
         Self {
             services,
+            updater,
             lang,
             active_tab: SettingsTab::General,
             delay_input,
@@ -209,7 +221,7 @@ impl SettingsView {
             tracker: PreferencesDirtyTracker { run_snapshot },
             discard_guard: DiscardNavigationGuard::default(),
             pending_prompt: PendingPrompt::None,
-            _subs: vec![sub_delay, sub_limit],
+            _subs: vec![sub_delay, sub_limit, obs_updater],
         }
     }
 
@@ -418,6 +430,7 @@ impl SettingsView {
     }
 
     fn render_general_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let update_status_row = self.render_update_status_row(cx);
         let theme = cx.theme();
         let lang = self.lang;
         let days = self.services.settings.output_retention_days;
@@ -616,6 +629,7 @@ impl SettingsView {
                                         }
                                     })),
                             ))
+                            .child(update_status_row)
                             .child(setting_row(
                                 tr(lang, TextKey::ChkAutoPurge),
                                 tr(lang, TextKey::TipAutoPurge),
@@ -780,6 +794,163 @@ impl SettingsView {
                             )),
                     ),
             )
+    }
+
+    fn render_update_status_row(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let lang = self.lang;
+        let current_version = nexa_platform::crate_version();
+        let title = format!("Nexa v{current_version}");
+        let state = self.updater.read(cx).state().clone();
+        let can_retry = self.updater.read(cx).can_retry_download();
+
+        let status_desc = match &state {
+            UpdateState::Idle => match lang {
+                Language::Vi => "Kiểm tra bản phát hành mới trên GitHub.".to_string(),
+                Language::En => "Check GitHub Releases for a newer version.".to_string(),
+            },
+            UpdateState::Checking { .. } => tr(lang, TextKey::UpdateChecking).to_string(),
+            UpdateState::UpToDate { .. } => tr(lang, TextKey::UpdateUpToDate).to_string(),
+            UpdateState::CheckFailed => tr(lang, TextKey::UpdateCheckFailed).to_string(),
+            UpdateState::AvailableLink { version, .. }
+            | UpdateState::AvailableDownload { version, .. } => format!(
+                "{} · {}",
+                tr(lang, TextKey::UpdateAvailableShort),
+                format_version_tag(version)
+            ),
+            UpdateState::Downloading { version, pct, .. } => format!(
+                "{} {} ({pct}%)",
+                tr(lang, TextKey::UpdateDownloadingShort),
+                format_version_tag(version)
+            ),
+            UpdateState::ReadyToInstall { version, .. } => format!(
+                "{} · {}",
+                tr(lang, TextKey::UpdateReadyShort),
+                format_version_tag(version)
+            ),
+            UpdateState::DownloadFailed { verify_error, .. } => tr(
+                lang,
+                if *verify_error {
+                    TextKey::UpdateVerifyFailed
+                } else {
+                    TextKey::UpdateDownloadFailed
+                },
+            )
+            .to_string(),
+        };
+
+        let action_btn = match state {
+            UpdateState::Idle | UpdateState::UpToDate { .. } => {
+                Button::new("settings-check-updates-now")
+                    .secondary()
+                    .compact()
+                    .small()
+                    .icon(IconName::RefreshCw)
+                    .label(tr(lang, TextKey::UpdateCheckNow))
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        cx.emit(SettingsEvent::CheckForUpdates);
+                    }))
+            }
+            UpdateState::Checking { .. } => Button::new("settings-check-updates-now")
+                .secondary()
+                .compact()
+                .small()
+                .icon(IconName::RefreshCw)
+                .label(tr(lang, TextKey::UpdateChecking))
+                .disabled(true),
+            UpdateState::CheckFailed => Button::new("settings-check-updates-retry")
+                .secondary()
+                .compact()
+                .small()
+                .icon(IconName::RefreshCw)
+                .label(tr(lang, TextKey::UpdateRetry))
+                .on_click(cx.listener(|_, _, _, cx| {
+                    cx.emit(SettingsEvent::CheckForUpdates);
+                })),
+            UpdateState::AvailableDownload {
+                version,
+                asset,
+                html_url,
+                notes,
+            } => Button::new("settings-update-download")
+                .primary()
+                .compact()
+                .small()
+                .icon(IconName::Download)
+                .label(tr(lang, TextKey::UpdateLink))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.updater.update(cx, |u, cx| {
+                        u.start_download(
+                            version.clone(),
+                            asset.clone(),
+                            html_url.clone(),
+                            notes.clone(),
+                            cx,
+                        );
+                    });
+                })),
+            UpdateState::AvailableLink { .. } => Button::new("settings-update-details")
+                .primary()
+                .compact()
+                .small()
+                .icon(IconName::Info)
+                .label(tr(lang, TextKey::UpdateDetailsBtn))
+                .on_click(cx.listener(|_, _, _, cx| {
+                    cx.emit(SettingsEvent::OpenUpdateDetails);
+                })),
+            UpdateState::Downloading { .. } => Button::new("settings-update-cancel")
+                .secondary()
+                .compact()
+                .small()
+                .icon(IconName::X)
+                .label(tr(lang, TextKey::UpdateCancel))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.updater.update(cx, |u, cx| u.cancel_download(cx));
+                })),
+            UpdateState::ReadyToInstall { .. } => {
+                let label = if cfg!(target_os = "windows") {
+                    tr(lang, TextKey::UpdateRestartToUpdate)
+                } else {
+                    tr(lang, TextKey::UpdateInstallMacAction)
+                };
+                Button::new("settings-update-install")
+                    .primary()
+                    .compact()
+                    .small()
+                    .icon(IconName::RefreshCw)
+                    .label(label)
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        cx.emit(SettingsEvent::OpenUpdateDetails);
+                    }))
+            }
+            UpdateState::DownloadFailed { .. } => Button::new("settings-update-retry")
+                .secondary()
+                .compact()
+                .small()
+                .icon(IconName::RefreshCw)
+                .label(tr(lang, TextKey::UpdateRetry))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if can_retry {
+                        this.updater.update(cx, |u, cx| {
+                            if !u.retry_download(cx) {
+                                u.check_for_updates(nexa_platform::crate_version(), true, cx);
+                            }
+                        });
+                    } else {
+                        cx.emit(SettingsEvent::CheckForUpdates);
+                    }
+                })),
+        };
+
+        setting_row(
+            title,
+            status_desc,
+            true,
+            theme.foreground,
+            theme.muted_foreground,
+            theme.border,
+            action_btn,
+        )
     }
 
     fn render_batch_defaults_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -996,8 +1167,8 @@ fn section_heading(title: &'static str, color: gpui_kit::Hsla) -> impl IntoEleme
 }
 
 fn setting_row(
-    title: &str,
-    description: &str,
+    title: impl Into<String>,
+    description: impl Into<String>,
     with_bottom_border: bool,
     fg: gpui_kit::Hsla,
     muted_fg: gpui_kit::Hsla,
@@ -1023,14 +1194,14 @@ fn setting_row(
                         .text_xs()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(fg)
-                        .child(title.to_string()),
+                        .child(title.into()),
                 )
                 .child(
                     div()
                         .text_xs()
                         .line_height(relative(1.45))
                         .text_color(muted_fg)
-                        .child(description.to_string()),
+                        .child(description.into()),
                 ),
         )
         .child(div().flex_shrink_0().child(control))
