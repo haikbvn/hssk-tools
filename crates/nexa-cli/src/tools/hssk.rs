@@ -1,24 +1,26 @@
+use std::collections::HashMap;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use anyhow::Result;
-use clap::Subcommand;
+use clap::{ArgGroup, Args, Subcommand};
 use zeroize::{Zeroize, Zeroizing};
 
 use nexa_app::AppRuntime;
 use nexa_platform::CancellationToken;
 use nexa_platform::config::AppSettings;
 use nexa_platform::errors::AuthError;
-use nexa_platform::events::{Language, LogEvent, render_en, render_log_en};
+use nexa_platform::events::{Language, LogEvent, Msg, render_en, render_log_en};
 use nexa_platform::secrets::{Credentials, OtpCode, mask};
 use nexa_platform::ui_settings::UiSettings;
 use nexa_tool_hssk::{
     AutofillSummary, BatchMode, BatchRunRequest, Callbacks, CatalogSyncStatus, ClinicalModule,
     DEFAULT_MODULE_ID, ExecutionMode, FAILED_ROWS_FILENAME, HSSK_TOOL_ID, HsskUiSettings,
-    HsskValidationService, LiveConfirmation, ModuleCapabilities, ModuleRegistry, ProfileOutcome,
-    RowOutcome, SigninOutcome, TemplateCatalogOptions, TemplateMode, TemplateOptions, status_token,
+    HsskValidationService, LiveConfirmation, ModuleCapabilities, ModuleRegistry, PendingResolution,
+    PendingReviewItem, PortalCheckStatus, ProfileOutcome, RowOutcome, SigninOutcome,
+    TemplateCatalogOptions, TemplateMode, TemplateOptions, read_rows, status_token,
 };
 
 #[derive(Subcommand)]
@@ -98,6 +100,11 @@ pub enum HsskCommand {
         /// Clinical module identifier
         #[arg(long, value_name = "ID", default_value = DEFAULT_MODULE_ID)]
         module: String,
+    },
+    /// Review unconfirmed creates before allowing a retry
+    Pending {
+        #[command(subcommand)]
+        action: PendingCommand,
     },
     /// Run the create push (dry-run by default)
     Run {
@@ -180,6 +187,66 @@ pub enum HsskCommand {
     },
 }
 
+#[derive(Subcommand)]
+pub enum PendingCommand {
+    /// List pending entries, with an optional read-only portal check
+    List(PendingListArgs),
+    /// Resolve one pending entry in the local ledger
+    Resolve(PendingResolveArgs),
+}
+
+#[derive(Args)]
+pub struct PendingListArgs {
+    /// Check the portal for matching health-checkup records (read-only)
+    #[arg(long)]
+    verify_online: bool,
+    /// Optional workbook to match ledger entries to row numbers
+    #[arg(short, long, value_name = "XLSX")]
+    input: Option<PathBuf>,
+    /// Mapping for the optional workbook (defaults to the module mapping)
+    #[arg(short, long, value_name = "PATH", requires = "input")]
+    mapping: Option<PathBuf>,
+    /// Minimum seconds between portal requests
+    #[arg(long, value_name = "SECS")]
+    delay: Option<f64>,
+    #[arg(long, value_name = "ID", default_value = DEFAULT_MODULE_ID)]
+    module: String,
+}
+
+#[derive(Args)]
+#[command(group(ArgGroup::new("resolution").required(true).args(["mark_done", "allow_retry"])))]
+pub struct PendingResolveArgs {
+    /// Exact pending ledger key
+    #[arg(long, value_name = "KEY", allow_hyphen_values = true)]
+    key: String,
+    /// Treat the create as confirmed and skip it on subsequent runs
+    #[arg(long)]
+    mark_done: bool,
+    /// Portal record ID for offline autofill (optional)
+    #[arg(long, value_name = "ID", requires = "mark_done", conflicts_with = "allow_retry", value_parser = non_blank_portal_id)]
+    record_id: Option<String>,
+    /// Portal patient ID (optional)
+    #[arg(long, value_name = "ID", requires = "mark_done", conflicts_with = "allow_retry", value_parser = non_blank_portal_id)]
+    entity_id: Option<String>,
+    /// Clear the pending marker so a later normal run can attempt the create
+    #[arg(long)]
+    allow_retry: bool,
+    /// Confirm the local ledger change without an interactive prompt
+    #[arg(long)]
+    yes: bool,
+    #[arg(long, value_name = "ID", default_value = DEFAULT_MODULE_ID)]
+    module: String,
+}
+
+fn non_blank_portal_id(value: &str) -> Result<String, &'static str> {
+    let value = value.trim();
+    if value.is_empty() || value.chars().any(char::is_control) {
+        Err("ID must contain a value without control characters")
+    } else {
+        Ok(value.to_owned())
+    }
+}
+
 pub async fn dispatch(settings: &AppSettings, command: HsskCommand) -> Result<ExitCode> {
     match command {
         HsskCommand::Login { username } => cmd_login(settings, username).await,
@@ -237,6 +304,13 @@ pub async fn dispatch(settings: &AppSettings, command: HsskCommand) -> Result<Ex
             )
             .await
         }
+        HsskCommand::Pending { action } => match action {
+            PendingCommand::List(args) => cmd_pending_list(settings, args).await,
+            PendingCommand::Resolve(args) => {
+                let stdin = io::stdin();
+                cmd_pending_resolve(settings, args, stdin.is_terminal(), &mut stdin.lock())
+            }
+        },
         HsskCommand::Run {
             input,
             mapping,
@@ -745,6 +819,240 @@ async fn cmd_autofill(settings: &AppSettings, args: AutofillArgs) -> Result<Exit
     Ok(ExitCode::SUCCESS)
 }
 
+fn terminal_value(value: &str) -> String {
+    let mut display = String::with_capacity(value.len());
+    for ch in value.chars() {
+        if ch.is_control() {
+            display.extend(ch.escape_debug());
+        } else {
+            display.push(ch);
+        }
+    }
+    display
+}
+
+/// Quote one shell argument using the platform's interactive shell syntax.
+fn pending_shell_arg(value: &str) -> Option<String> {
+    if value.chars().any(char::is_control) {
+        return None;
+    }
+    let apostrophe = if cfg!(windows) { "''" } else { "'\"'\"'" };
+    Some(format!("'{}'", value.replace('\'', apostrophe)))
+}
+
+fn pending_resolve_hint(module: &str, item: &PendingReviewItem) -> Option<String> {
+    let key = pending_shell_arg(&item.entry.dedup_key)?;
+    let module = pending_shell_arg(module)?;
+    let command = format!("nexa hssk pending resolve --module={module} --key={key}");
+    match &item.portal_status {
+        PortalCheckStatus::FoundUnique {
+            patient_id,
+            record_id,
+            ..
+        } => {
+            let entity = pending_shell_arg(patient_id)?;
+            let record = match record_id {
+                Some(id) => format!(" --record-id={}", pending_shell_arg(id)?),
+                None => String::new(),
+            };
+            Some(format!(
+                "{command} --mark-done --entity-id={entity}{record}"
+            ))
+        }
+        PortalCheckStatus::NotFoundOnDate { .. } => Some(format!("{command} --allow-retry")),
+        _ => None,
+    }
+}
+
+fn pending_portal_verdict(status: &PortalCheckStatus) -> String {
+    match status {
+        PortalCheckStatus::Unchecked => "Unchecked".into(),
+        PortalCheckStatus::FoundUnique {
+            record_id,
+            exam_date_ymd,
+            ..
+        } => {
+            let record = record_id
+                .as_deref()
+                .map(terminal_value)
+                .unwrap_or_else(|| "unavailable".into());
+            format!("Found one checkup on {exam_date_ymd} (record ID {record}).")
+        }
+        PortalCheckStatus::NotFoundOnDate {
+            patient_id: None, ..
+        } => "No matching patient found. Portal records may take time to appear.".into(),
+        PortalCheckStatus::NotFoundOnDate {
+            exam_date_ymd,
+            total_records_checked,
+            ..
+        } => match exam_date_ymd {
+            Some(date) => {
+                format!("No checkup found on {date} (checked {total_records_checked} records).")
+            }
+            None => "The portal returned no records for this patient.".into(),
+        },
+        PortalCheckStatus::AmbiguousOrIncomplete { reason } => {
+            format!("Manual check needed. {reason}")
+        }
+        PortalCheckStatus::Error { message } => (*message).into(),
+    }
+}
+
+async fn cmd_pending_list(settings: &AppSettings, args: PendingListArgs) -> Result<ExitCode> {
+    let runtime = AppRuntime::open(settings)?;
+    let hssk = runtime.hssk();
+    let module = hssk.registry().resolve(&args.module)?;
+    ensure_mode_supported(&*module, BatchMode::Create)?;
+    let review = hssk.pending_review_service();
+    if args.verify_online {
+        validate_delay(args.delay)?;
+    }
+    let mut worksheet_rows: HashMap<_, Vec<_>> = HashMap::new();
+    if let Some(input) = args.input {
+        let mapping = hssk.mapping_service().load_for_mode(
+            &*module,
+            BatchMode::Create,
+            args.mapping.as_deref(),
+        )?;
+        let rows = read_rows::<fn(Msg)>(&input, &mapping, None)?;
+        let operation = module.make_batch_op(BatchMode::Create, mapping)?;
+        for row in rows {
+            worksheet_rows
+                .entry(operation.dedup_key(&row))
+                .or_default()
+                .push(row.row_index);
+        }
+    }
+    let (items, aborted) = if args.verify_online {
+        let cancel = CancellationToken::new();
+        let signal_cancel = cancel.clone();
+        let signal = tokio::spawn(async move {
+            if tokio::signal::ctrl_c().await.is_ok() {
+                signal_cancel.cancel();
+            }
+        });
+        let result = review
+            .verify_pending_online(module.id(), args.delay, cancel)
+            .await;
+        signal.abort();
+        let report = result?;
+        (report.items, report.aborted_reason)
+    } else {
+        (review.list_pending(module.id())?, None)
+    };
+
+    if items.is_empty() {
+        println!("No pending ledger entries for module '{}'.", module.id());
+        return Ok(ExitCode::SUCCESS);
+    }
+    if args.verify_online {
+        println!(
+            "Portal results are advisory. Check portal visibility and the facility before allowing a retry."
+        );
+    }
+    for item in items {
+        let entry = &item.entry;
+        println!(
+            "{}  updated_at={:.3}  diagnostic={}  run={}",
+            terminal_value(&entry.dedup_key),
+            entry.updated_at,
+            terminal_value(entry.last_error_code.as_deref().unwrap_or("–")),
+            terminal_value(entry.last_run_id.as_deref().unwrap_or("–")),
+        );
+        if let Some(rows) = worksheet_rows.get(&entry.dedup_key) {
+            println!("  Workbook rows: {rows:?}");
+        }
+        if args.verify_online {
+            println!("  {}", pending_portal_verdict(&item.portal_status));
+            if let Some(hint) = pending_resolve_hint(module.id(), &item) {
+                if cfg!(windows) {
+                    println!("  PowerShell: {hint}");
+                } else {
+                    println!("  {hint}");
+                }
+            }
+        }
+    }
+    if let Some(reason) = aborted {
+        eprintln!("{reason}");
+        return Ok(ExitCode::FAILURE);
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn confirm_pending_resolution(yes: bool, is_tty: bool, reader: &mut dyn BufRead) -> Result<bool> {
+    if yes {
+        return Ok(true);
+    }
+    if !is_tty {
+        println!("Aborted (no interactive input; pass --yes to confirm).");
+        return Ok(false);
+    }
+    print!("Apply this ledger change? [y/N]: ");
+    io::stdout().flush()?;
+    let mut answer = String::new();
+    let confirmed = reader.read_line(&mut answer)? != 0 && parse_confirm_answer(&answer);
+    if !confirmed {
+        println!("Aborted.");
+    }
+    Ok(confirmed)
+}
+
+fn cmd_pending_resolve(
+    settings: &AppSettings,
+    args: PendingResolveArgs,
+    is_tty: bool,
+    reader: &mut dyn BufRead,
+) -> Result<ExitCode> {
+    let runtime = AppRuntime::open(settings)?;
+    let hssk = runtime.hssk();
+    let module = hssk.registry().resolve(&args.module)?;
+    ensure_mode_supported(&*module, BatchMode::Create)?;
+    let batch = hssk.batch_service();
+    let Some(entry) = batch
+        .list_pending_ledger(module.id())?
+        .into_iter()
+        .find(|entry| entry.dedup_key == args.key)
+    else {
+        anyhow::bail!("The selected key is not pending. Run `nexa hssk pending list` to refresh.");
+    };
+    let action = if args.mark_done {
+        "Mark done and skip in future runs"
+    } else {
+        "Clear the pending entry to allow a future retry"
+    };
+    println!(
+        "{action}\n  {}  {}  updated_at={:.3}",
+        entry.namespace,
+        terminal_value(&entry.dedup_key),
+        entry.updated_at
+    );
+    if !confirm_pending_resolution(args.yes, is_tty, reader)? {
+        return Ok(ExitCode::FAILURE);
+    }
+    let missing_record_id = args.mark_done && args.record_id.is_none();
+    let resolution = if args.mark_done {
+        PendingResolution::MarkDone {
+            entity_id: args.entity_id,
+            record_id: args.record_id,
+        }
+    } else {
+        PendingResolution::AllowRetry
+    };
+    let report = batch.apply_pending_resolutions(module.id(), &[(entry, resolution)])?;
+    if let Some(error) = report.failure {
+        return Err(error.into());
+    }
+    if report.applied != 1 {
+        anyhow::bail!("The pending attempt changed. Run `nexa hssk pending list` to refresh.");
+    }
+    println!("Ledger entry updated.");
+    if missing_record_id {
+        println!("No record ID was saved. Use `nexa hssk autofill --online` to look it up.");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 struct BatchArgs {
     module: String,
     input: PathBuf,
@@ -891,6 +1199,12 @@ async fn cmd_batch(
         .load_for_mode(&*module, batch_mode, args.mapping.as_deref())?;
 
     let reset_ledger = reset_ledger && batch_mode == BatchMode::Create;
+    if batch_mode == BatchMode::Create && retry_pending {
+        let pending = hssk.batch_service().pending_ledger_count(&args.module)?;
+        println!(
+            "Module has {pending} pending ledger entries. Use `nexa hssk pending list` to review before retrying."
+        );
+    }
     let Some(execution_mode) = resolve_execution_mode(args.commit, args.yes, confirm_action)?
     else {
         return Ok(ExitCode::from(1));
@@ -1042,8 +1356,110 @@ fn format_auth_err(err: &AuthError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::Parser;
     use std::io::Cursor;
     use tempfile::TempDir;
+
+    #[test]
+    fn pending_cli_requires_one_resolution_and_limits_record_options_to_mark_done() {
+        let parse = |args: &[&str]| {
+            crate::Cli::try_parse_from(
+                ["nexa", "hssk", "pending"]
+                    .into_iter()
+                    .chain(args.iter().copied()),
+            )
+        };
+        assert!(parse(&["list"]).is_ok());
+        assert!(parse(&["list", "--input", "file.xlsx", "--mapping", "mapping.yaml"]).is_ok());
+        assert!(parse(&["resolve", "--key", "id|", "--mark-done"]).is_ok());
+        assert!(
+            parse(&[
+                "resolve",
+                "--key",
+                "id|",
+                "--mark-done",
+                "--record-id",
+                "007"
+            ])
+            .is_ok()
+        );
+        assert!(parse(&["resolve", "--key", "id|", "--allow-retry"]).is_ok());
+        for args in [
+            vec!["resolve", "--key", "id|"],
+            vec!["resolve", "--key", "id|", "--mark-done", "--allow-retry"],
+            vec![
+                "resolve",
+                "--key",
+                "id|",
+                "--allow-retry",
+                "--record-id",
+                "42",
+            ],
+            vec![
+                "resolve",
+                "--key",
+                "id|",
+                "--allow-retry",
+                "--entity-id",
+                "42",
+            ],
+            vec!["resolve", "--key", "id|", "--mark-done", "--record-id", " "],
+        ] {
+            assert!(parse(&args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn pending_resolution_checks_interactive_confirmation_and_fails_on_non_pending_key() {
+        let dir = TempDir::new().unwrap();
+        let settings = AppSettings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+        let runtime = AppRuntime::open(&settings).unwrap();
+        let ns = "hssk:health-checkup";
+        runtime.store().mark_pending(ns, "test|", 1.0).unwrap();
+        let args = |yes| PendingResolveArgs {
+            key: "test|".into(),
+            mark_done: true,
+            record_id: None,
+            entity_id: None,
+            allow_retry: false,
+            yes,
+            module: DEFAULT_MODULE_ID.into(),
+        };
+        for (tty, answer) in [(false, "yes\n"), (true, ""), (true, "n\n")] {
+            assert_eq!(
+                cmd_pending_resolve(&settings, args(false), tty, &mut Cursor::new(answer)).unwrap(),
+                ExitCode::FAILURE
+            );
+        }
+        assert_eq!(runtime.store().count_pending(ns).unwrap(), 1);
+        assert_eq!(
+            cmd_pending_resolve(&settings, args(false), true, &mut Cursor::new("y\n")).unwrap(),
+            ExitCode::SUCCESS
+        );
+        let err =
+            cmd_pending_resolve(&settings, args(true), false, &mut Cursor::new("")).unwrap_err();
+        assert!(err.to_string().contains("is not pending"));
+        assert_eq!(runtime.store().count_pending(ns).unwrap(), 0);
+        assert_eq!(runtime.store().lookup_record_id(ns, "test|").unwrap(), None);
+        assert!(confirm_pending_resolution(true, false, &mut Cursor::new("")).unwrap());
+    }
+
+    #[test]
+    fn pending_hint_quotes_shell_values_and_never_emits_control_characters() {
+        assert_eq!(pending_shell_arg("key|date").as_deref(), Some("'key|date'"));
+        let quoted = pending_shell_arg("o'ha|date").unwrap();
+        if cfg!(windows) {
+            assert_eq!(quoted, "'o''ha|date'");
+        } else {
+            assert_eq!(quoted, "'o'\"'\"'ha|date'");
+        }
+        assert_eq!(pending_shell_arg("key\x1b|"), None);
+        assert_eq!(terminal_value("a\x1b\n"), r"a\u{1b}\n");
+        assert_eq!(
+            terminal_value(r"key\|with'apostrophe|"),
+            r"key\|with'apostrophe|"
+        );
+    }
 
     #[test]
     fn confirm_production_with_reader_handles_tty_and_non_tty() {
