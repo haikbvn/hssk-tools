@@ -254,6 +254,8 @@ pub struct BatchJobController {
     limit: usize,
     reset_ledger: bool,
     safety: ContextSafetyState,
+    pending_count: usize,
+    pending_count_epoch: u64,
     validating_epoch: Option<u64>,
     validating_ctx: Option<ValidationCtxKey>,
     validation_indicator_visible: bool,
@@ -333,6 +335,8 @@ impl BatchJobController {
             limit,
             reset_ledger: false,
             safety: ContextSafetyState::new(dry_run),
+            pending_count: 0,
+            pending_count_epoch: 0,
             validating_epoch: None,
             validating_ctx: None,
             validation_indicator_visible: false,
@@ -471,6 +475,9 @@ impl BatchJobController {
             RunMode::Update => BatchMode::Update,
             RunMode::Delete => BatchMode::Delete,
         };
+        if self.module_id != mid {
+            self.pending_count = 0;
+        }
         self.module_id = mid;
         self.batch_mode = clamp_batch_mode(raw_bm, caps);
         self.input_path = hssk_ui
@@ -486,6 +493,7 @@ impl BatchJobController {
         self.safety = ContextSafetyState::new(ui.batch_defaults.dry_run);
         self.last_outcome = None;
         self.last_autofill = None;
+        self.refresh_pending_count(cx);
         cx.emit(BatchJobEvent::InputChanged);
         cx.notify();
     }
@@ -496,6 +504,7 @@ impl BatchJobController {
         }
         if let Some(module) = self.services.runtime.hssk().registry().get(&module_id) {
             self.module_id = module_id.clone();
+            self.pending_count = 0;
             let clamped = clamp_batch_mode(self.batch_mode, module.capabilities());
             let was_clamped = clamped != self.batch_mode;
             self.batch_mode = clamped;
@@ -514,6 +523,7 @@ impl BatchJobController {
                 let _ = ui.set_tool_settings(HSSK_TOOL_ID, &hssk_ui);
             }
             self.services.save_ui_settings();
+            self.refresh_pending_count(cx);
             cx.notify();
         }
     }
@@ -524,6 +534,9 @@ impl BatchJobController {
 
     pub fn set_batch_mode(&mut self, mode: BatchMode, cx: &mut Context<Self>) {
         if self.apply_batch_mode_change(mode) {
+            if mode == BatchMode::Create {
+                self.refresh_pending_count(cx);
+            }
             cx.notify();
         }
     }
@@ -614,7 +627,41 @@ impl BatchJobController {
     }
 
     pub fn has_pending_verify(&self) -> bool {
-        self.safety.has_pending_verify
+        self.pending_count > 0 || self.safety.has_pending_verify
+    }
+
+    pub fn pending_count(&self) -> usize {
+        self.pending_count
+    }
+
+    pub fn refresh_pending_count(&mut self, cx: &mut Context<Self>) {
+        self.pending_count_epoch = self.pending_count_epoch.wrapping_add(1);
+        let epoch = self.pending_count_epoch;
+        let module = self.module_id.clone();
+        let service = self.services.runtime.hssk().batch_service().clone();
+        spawn_tokio_once(
+            self.services.tokio_rt.clone(),
+            cx,
+            async move { service.pending_ledger_count(&module) },
+            move |controller, result, cx| {
+                if let Ok(count) = result
+                    && controller.apply_pending_count(epoch, count)
+                {
+                    cx.notify();
+                }
+            },
+        );
+    }
+
+    fn apply_pending_count(&mut self, epoch: u64, count: usize) -> bool {
+        if epoch != self.pending_count_epoch {
+            return false;
+        }
+        self.pending_count = count;
+        if count == 0 {
+            self.safety.has_pending_verify = false;
+        }
+        true
     }
 
     pub fn last_outcome(&self) -> Option<&RunOutcome> {
@@ -935,6 +982,7 @@ impl BatchJobController {
                                     cx.emit(BatchJobEvent::RunFailed(err));
                                 }
                             }
+                            ctrl.refresh_pending_count(cx);
                         }
                         cx.notify();
                     });
@@ -945,6 +993,7 @@ impl BatchJobController {
                         if ctrl.running {
                             ctrl.running = false;
                             ctrl.active_cancel = None;
+                            ctrl.refresh_pending_count(cx);
                             cx.notify();
                         }
                     });
@@ -1171,6 +1220,38 @@ mod tests {
         let tokio_rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
         let services = AppServices::with_runtime(runtime, UiSettings::default(), tokio_rt);
         BatchJobController::new(services)
+    }
+
+    #[test]
+    fn module_pending_count_survives_revalidation_and_rejects_older_refreshes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut controller = make_test_controller(&dir);
+        let namespace = "hssk:health-checkup";
+        let store = controller.services.runtime.store().clone();
+        store.mark_pending(namespace, "synthetic|", 1.0).unwrap();
+        let service = controller.services.runtime.hssk().batch_service().clone();
+        let count = service
+            .pending_ledger_count(controller.module_id())
+            .unwrap();
+        assert!(controller.apply_pending_count(0, count));
+        assert_eq!(controller.pending_count(), 1);
+        assert!(controller.apply_input_path_change(Some(dir.path().join("workbook.xlsx"))));
+        let (epoch, _, _) = controller.begin_validation(None).unwrap();
+        assert!(controller.try_begin_validation_finish(epoch));
+        assert!(controller.has_pending_verify());
+        assert_eq!(controller.pending_count(), 1);
+
+        service
+            .clear_pending_entry(controller.module_id(), "synthetic|")
+            .unwrap();
+        controller.pending_count_epoch += 1;
+        let count = service
+            .pending_ledger_count(controller.module_id())
+            .unwrap();
+        assert!(controller.apply_pending_count(1, count));
+        assert!(!controller.apply_pending_count(0, 1));
+        assert!(!controller.has_pending_verify());
+        assert_eq!(controller.pending_count(), 0);
     }
 
     #[test]

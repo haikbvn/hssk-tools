@@ -7,6 +7,7 @@ pub mod controllers;
 pub mod login_dialog;
 pub mod login_view;
 pub mod module_config_panel;
+mod pending_review_dialog;
 pub mod results_panel;
 
 use std::rc::Rc;

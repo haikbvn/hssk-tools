@@ -157,6 +157,69 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         TextKey::BtnStartUpdateLive => "Cập nhật dữ liệu thật",
         TextKey::BtnStartDeleteLive => "Xoá hồ sơ thật",
         TextKey::BtnStop => "Dừng",
+        TextKey::BtnReviewPending => "Xem xét dòng chờ…",
+        TextKey::PendingReviewButton => "Xem xét ({count})…",
+        TextKey::PendingReviewTitle => "Xem xét dòng chờ xác minh",
+        TextKey::PendingReviewSummary => "{count} dòng chờ · {module}",
+        TextKey::PendingReviewBanner => {
+            "Có {count} dòng chờ xác minh. Hãy xem xét trước khi gửi lại."
+        }
+        TextKey::PendingReviewAdvisory => {
+            "Việc kiểm tra cổng chỉ đọc dữ liệu. Hãy xác nhận quyết định để cập nhật sổ theo dõi trên máy."
+        }
+        TextKey::PendingReviewRetryCaution => {
+            "Hồ sơ có thể chưa hiển thị ngay trên cổng. Hãy xác minh cơ sở và hồ sơ trước khi cho phép gửi lại."
+        }
+        TextKey::BtnCheckPortalReadOnly => "Kiểm tra trên cổng (chỉ đọc)",
+        TextKey::BtnApplyConfirmed => "Áp dụng theo kết quả trên cổng ({count})…",
+        TextKey::PendingBtnMarkDone => "Đánh dấu đã gửi",
+        TextKey::PendingBtnAllowRetry => "Cho phép gửi lại",
+        TextKey::PendingConfirmDoneTitle => "Đánh dấu dòng này đã gửi?",
+        TextKey::PendingConfirmClearTitle => "Cho phép gửi lại dòng này?",
+        TextKey::PendingConfirmBulkTitle => "Áp dụng kết quả kiểm tra trên cổng?",
+        TextKey::PendingConfirmDoneBody => "Các lượt chạy sau sẽ bỏ qua dòng này.",
+        TextKey::PendingConfirmClearBody => "Một lượt gửi thật sau đó có thể tạo lại hồ sơ này.",
+        TextKey::PendingConfirmBulkBody => {
+            "{done} dòng được đánh dấu đã gửi · {retry} dòng được phép gửi lại"
+        }
+        TextKey::PendingApplyConfirm => "Áp dụng quyết định",
+        TextKey::PendingRecordIdLabel => "Mã hồ sơ (không bắt buộc)",
+        TextKey::PendingRecordIdOptionalNote => {
+            "Nếu để trống, có thể tra mã hồ sơ sau bằng tự điền trực tuyến."
+        }
+        TextKey::PendingStatusUnchecked => "Chưa kiểm tra",
+        TextKey::PendingStatusFound => "Khớp một hồ sơ",
+        TextKey::PendingStatusNotFound => "Chưa tìm thấy hồ sơ",
+        TextKey::PendingStatusPatientNotFound => "Chưa tìm thấy bệnh nhân",
+        TextKey::PendingStatusAmbiguous => "Cần xác minh thủ công",
+        TextKey::PendingStatusError => "Kiểm tra thất bại",
+        TextKey::PendingEmpty => "Quy trình này không có dòng chờ xác minh.",
+        TextKey::PendingLoading => "Đang đọc các dòng chờ…",
+        TextKey::PendingLoadError => "Không thể đọc các dòng chờ. Hãy thử lại.",
+        TextKey::PendingReloadList => "Tải lại các dòng chờ",
+        TextKey::PendingPortalChecking => "Đang kiểm tra các dòng chờ trên cổng…",
+        TextKey::PendingPortalStopped => {
+            "Đã dừng kiểm tra trên cổng. Kết quả đã kiểm tra hiển thị bên dưới."
+        }
+        TextKey::PendingPortalAuthExpired => {
+            "Phiên đăng nhập đã hết hạn. Hãy đăng nhập để kiểm tra lại trên cổng."
+        }
+        TextKey::PendingPortalRateLimited => "Cổng tạm thời không phản hồi. Hãy thử lại sau.",
+        TextKey::PendingPortalError => "Không thể kiểm tra trên cổng. Hãy thử lại.",
+        TextKey::PendingPortalOffline => "Đăng nhập để kiểm tra trên cổng.",
+        TextKey::PendingApplyBusy => "Đang cập nhật sổ theo dõi trên máy…",
+        TextKey::PendingApplyReport => {
+            "{applied} dòng đã cập nhật · {stale} dòng thay đổi sau khi xem xét"
+        }
+        TextKey::PendingApplyFailed => {
+            "Không thể áp dụng một số quyết định. Hãy xem xét các dòng còn lại."
+        }
+        TextKey::PendingLockBusy => {
+            "Đang có thao tác HSSK khác. Hãy thử lại khi thao tác đó hoàn tất."
+        }
+        TextKey::ConfirmPendingRetryCount => {
+            "Đang bật gửi lại dòng chờ xác minh. Quy trình có {count} dòng chờ. Hãy mở Xem xét dòng chờ để xác minh trên cổng trước khi gửi lại."
+        }
         TextKey::BannerProductionCreate => {
             "Đang ở chế độ GỬI THẬT — sẽ TẠO hồ sơ y tế trên hososuckhoe.com.vn"
         }

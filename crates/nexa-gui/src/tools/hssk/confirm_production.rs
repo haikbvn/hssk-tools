@@ -104,6 +104,7 @@ pub struct LiveConfirmContext {
     pub invalid_rows: usize,
     pub dry_run_passed: bool,
     pub retry_pending: bool,
+    pub pending_count: usize,
 }
 
 /// Action-specific dialog title naming the exact decision and object.
@@ -226,15 +227,9 @@ pub fn confirm_preflight_warnings(
     }
 
     if mode == BatchMode::Create && ctx.retry_pending {
-        let text = match lang {
-            Language::Vi => {
-                "Đang bật 'Gửi lại dòng chờ xác minh'. Hãy chắc chắn trên hososuckhoe.com.vn rằng các hồ sơ này chưa tồn tại để tránh tạo trùng."
-            }
-            Language::En => {
-                "'Retry pending verification' is enabled. Confirm on hososuckhoe.com.vn that those records do not already exist to avoid duplicates."
-            }
-        };
-        warnings.push((SemanticTone::Warning, text.to_string()));
+        let text = tr(lang, TextKey::ConfirmPendingRetryCount)
+            .replace("{count}", &ctx.pending_count.to_string());
+        warnings.push((SemanticTone::Warning, text));
     }
 
     warnings
@@ -647,6 +642,7 @@ mod tests {
             invalid_rows: 0,
             dry_run_passed: true,
             retry_pending: false,
+            pending_count: 0,
         };
         let vi_items = format_confirm_context_items(Language::Vi, &dry_run_ctx);
         assert_eq!(vi_items.len(), 4);
@@ -675,6 +671,7 @@ mod tests {
             invalid_rows: 0,
             dry_run_passed: false,
             retry_pending: false,
+            pending_count: 0,
         };
         let en_val = format_confirm_context_items(Language::En, &validated_only);
         assert_eq!(en_val[1].value.as_ref(), "1 row");
@@ -691,6 +688,7 @@ mod tests {
             invalid_rows: 0,
             dry_run_passed: false,
             retry_pending: false,
+            pending_count: 0,
         };
         let vi_unval = format_confirm_context_items(Language::Vi, &unvalidated);
         assert_eq!(vi_unval[0].value.as_ref(), "—");
@@ -714,6 +712,7 @@ mod tests {
             invalid_rows: 3,
             dry_run_passed: true,
             retry_pending: false,
+            pending_count: 0,
         };
         let vi_err = format_confirm_context_items(Language::Vi, &with_errors);
         assert!(vi_err[3].value.as_ref().contains("3"));
@@ -758,6 +757,7 @@ mod tests {
             invalid_rows: 0,
             dry_run_passed: true,
             retry_pending: false,
+            pending_count: 0,
         };
         assert_eq!(
             confirm_check_badge(Language::En, &clean_dry).1,
@@ -767,11 +767,13 @@ mod tests {
 
         let with_retry = LiveConfirmContext {
             retry_pending: true,
+            pending_count: 37,
             ..clean_dry.clone()
         };
         let create_warns = confirm_preflight_warnings(Language::Vi, BatchMode::Create, &with_retry);
         assert_eq!(create_warns.len(), 1);
         assert_eq!(create_warns[0].0, SemanticTone::Warning);
+        assert!(create_warns[0].1.contains("37"));
         assert!(
             confirm_preflight_warnings(Language::Vi, BatchMode::Update, &with_retry).is_empty()
         );

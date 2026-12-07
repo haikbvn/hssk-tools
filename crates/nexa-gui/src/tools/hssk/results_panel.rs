@@ -244,10 +244,10 @@ pub fn status_guidance_hint(key: StatusFilterKey, lang: Language) -> Option<&'st
             Some("Multiple patients matched; check the portal to confirm the unique identifier.")
         }
         (StatusFilterKey::Run(RowStatus::PendingVerify), Language::Vi) => Some(
-            "Bị gián đoạn giữa lúc gửi; hãy kiểm tra trên hososuckhoe.com.vn xem hồ sơ đã tồn tại chưa trước khi bật Gửi lại dòng chờ xác minh.",
+            "Chưa xác nhận được kết quả gửi. Mở Xem xét dòng chờ để kiểm tra hồ sơ trên cổng trước khi gửi lại.",
         ),
         (StatusFilterKey::Run(RowStatus::PendingVerify), Language::En) => Some(
-            "Interrupted mid-send; verify on hososuckhoe.com.vn whether the record already exists before enabling Retry pending verification.",
+            "The create result is unconfirmed. Open Review pending to check the portal before retrying.",
         ),
         (StatusFilterKey::Run(RowStatus::AuthExpired), Language::Vi) => Some(
             "Phiên đăng nhập đã hết hạn; hãy đăng nhập lại và chạy lại (các dòng đã gửi trước đó sẽ tự động được bỏ qua).",

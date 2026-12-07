@@ -11,7 +11,7 @@ use gpui_kit::component::separator::Separator;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -32,6 +32,7 @@ use zeroize::Zeroizing;
 
 use crate::i18n::{TextKey, format_mapping_error, render_log, tr};
 use crate::shared::actions::{StartAction, StopAction, ValidateAction, WORKSPACE_KEY_CONTEXT};
+use crate::shared::async_bridge::spawn_tokio_once_in;
 use crate::shared::components::{
     BannerAction, DropZone, ErrorBanner, ErrorBannerKind, KeyValueGrid, KeyValueItem, PageHeader,
     SafetyStep, SafetyStepper, SegmentedControl, SegmentedOption, render_guide_sections,
@@ -50,6 +51,7 @@ use crate::tools::hssk::controllers::{
 use crate::tools::hssk::module_config_panel::{
     ModuleConfigEvent, ModuleConfigPanel, PendingConfigDiscard,
 };
+use crate::tools::hssk::pending_review_dialog::open_pending_review_dialog;
 use crate::tools::hssk::results_panel::{
     CounterBadge, ResultsPanel, ResultsPanelEvent, ValidationProblem,
 };
@@ -368,6 +370,7 @@ pub struct BatchWorkspaceView {
     autofill_summary: Option<AutofillSummary>,
     advanced_open: bool,
     workflow_banner_dismissed: bool,
+    retry_count_loading: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -381,7 +384,11 @@ impl BatchWorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let batch = cx.new(|_| BatchJobController::new(services.clone()));
+        let batch = cx.new(|cx| {
+            let mut controller = BatchJobController::new(services.clone());
+            controller.refresh_pending_count(cx);
+            controller
+        });
         let initial_hssk_ui = services
             .ui_settings
             .lock()
@@ -626,6 +633,7 @@ impl BatchWorkspaceView {
             autofill_summary: None,
             advanced_open: false,
             workflow_banner_dismissed: false,
+            retry_count_loading: false,
             _subs: vec![
                 sub_delay,
                 sub_limit,
@@ -1169,7 +1177,19 @@ impl BatchWorkspaceView {
     }
 
     pub fn request_start_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.active_tab, WorkspaceTab::Mode(_)) {
+        self.request_start_run_with_pending_count(None, window, cx);
+    }
+
+    fn request_start_run_with_pending_count(
+        &mut self,
+        pending_count: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(self.active_tab, WorkspaceTab::Mode(_))
+            || self.retry_count_loading
+            || window.has_active_dialog(cx)
+        {
             return;
         }
         let readiness = self.actual_start_readiness(cx);
@@ -1212,6 +1232,43 @@ impl BatchWorkspaceView {
         let rows_to_process = total_rows.map(|total| effective_row_count(total, limit));
         let dry_run_passed = b.last_dry_run_passed();
         let retry_pending = mode == BatchMode::Create && b.retry_pending();
+        if !dry_run && retry_pending && pending_count.is_none() {
+            let module_id = b.module_id().to_owned();
+            let input = b.input_path().cloned();
+            let service = self.services.runtime.hssk().batch_service().clone();
+            let count_module = module_id.clone();
+            self.retry_count_loading = true;
+            spawn_tokio_once_in(
+                self.services.tokio_rt.clone(),
+                window,
+                cx,
+                async move { service.pending_ledger_count(&count_module) },
+                move |view, result, window, cx| {
+                    view.retry_count_loading = false;
+                    let batch = view.batch.read(cx);
+                    let still_current = batch.module_id() == module_id
+                        && batch.input_path() == input.as_ref()
+                        && batch.batch_mode() == BatchMode::Create
+                        && !batch.dry_run()
+                        && batch.retry_pending();
+                    if still_current {
+                        match result {
+                            Ok(count) => {
+                                view.request_start_run_with_pending_count(Some(count), window, cx)
+                            }
+                            Err(_) => view.set_notice(
+                                ErrorBannerKind::Error,
+                                tr(view.lang, TextKey::PendingLoadError),
+                                cx,
+                            ),
+                        }
+                    }
+                    cx.notify();
+                },
+            );
+            cx.notify();
+            return;
+        }
         let facility_label = self
             .session
             .read(cx)
@@ -1235,6 +1292,7 @@ impl BatchWorkspaceView {
                 invalid_rows,
                 dry_run_passed,
                 retry_pending,
+                pending_count: pending_count.unwrap_or_default(),
             };
             let ws = cx.entity().downgrade();
             open_confirm_production_dialog(
@@ -1252,6 +1310,24 @@ impl BatchWorkspaceView {
         } else {
             self.launch_batch_run(ExecutionMode::DryRun, cx);
         }
+    }
+
+    fn review_pending(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let batch = self.batch.read(cx);
+        if batch.batch_mode() != BatchMode::Create || batch.is_busy() {
+            return;
+        }
+        let workspace = cx.entity().downgrade();
+        open_pending_review_dialog(
+            self.services.clone(),
+            self.batch.clone(),
+            self.session.clone(),
+            move |cx| {
+                let _ = workspace.update(cx, |_, cx| cx.emit(BatchWorkspaceEvent::RequestSignIn));
+            },
+            window,
+            cx,
+        );
     }
 
     fn launch_batch_run(&mut self, execution_mode: ExecutionMode, cx: &mut Context<Self>) {
@@ -2121,6 +2197,7 @@ impl BatchWorkspaceView {
         let retry_pending = b.retry_pending();
         let show_retry_pending =
             mode == BatchMode::Create && (b.has_pending_verify() || retry_pending);
+        let pending_count = b.pending_count();
         let parsed_limit = self.parsed_limit(cx);
         let delay_secs = self.parsed_delay(cx);
         let adv_label = format_advanced_options_label_for_input(lang, parsed_limit, delay_secs);
@@ -2200,6 +2277,22 @@ impl BatchWorkspaceView {
                     .gap_2()
                     .child(safety_switch)
                     .child(adv_btn)
+                    .when(mode == BatchMode::Create && pending_count > 0, |this| {
+                        this.child(
+                            Button::new("ws-review-pending")
+                                .compact()
+                                .small()
+                                .outline()
+                                .label(
+                                    tr(lang, TextKey::PendingReviewButton)
+                                        .replace("{count}", &pending_count.to_string()),
+                                )
+                                .disabled(busy)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.review_pending(window, cx)
+                                })),
+                        )
+                    })
                     .when(show_retry_pending, |this| {
                         this.child(
                             Checkbox::new("ws-retry-pending")
@@ -2233,7 +2326,11 @@ impl BatchWorkspaceView {
                                 &StartAction,
                                 Some(WORKSPACE_KEY_CONTEXT),
                             )
-                            .disabled(visual_readiness != StartBlockReason::Ready)
+                            .loading(self.retry_count_loading)
+                            .disabled(
+                                visual_readiness != StartBlockReason::Ready
+                                    || self.retry_count_loading,
+                            )
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.request_start_run(window, cx);
                             })),
@@ -2375,6 +2472,22 @@ impl BatchWorkspaceView {
             && mode == BatchMode::Create
             && !self.has_facility_id_for_run(dry_run, cx);
         let ws = cx.entity().downgrade();
+        let pending_count = b.pending_count();
+        let can_review = mode == BatchMode::Create && pending_count > 0 && !b.is_busy();
+        let with_review_action = |banner: ErrorBanner| {
+            if !can_review {
+                return banner;
+            }
+            let view = ws.clone();
+            banner.action(BannerAction {
+                id: "bw-review-pending".into(),
+                label: tr(lang, TextKey::BtnReviewPending).into(),
+                icon: None,
+                on_click: Rc::new(move |window, cx| {
+                    let _ = view.update(cx, |view, cx| view.review_pending(window, cx));
+                }),
+            })
+        };
 
         let wrap_banner = |banner: ErrorBanner| {
             div()
@@ -2383,8 +2496,17 @@ impl BatchWorkspaceView {
                 .py_1p5()
                 .border_b_1()
                 .border_color(border_color)
-                .child(banner)
+                .child(with_review_action(banner))
                 .into_any_element()
+        };
+        let pending_banner = || {
+            can_review.then(|| {
+                wrap_banner(ErrorBanner::new(
+                    ErrorBannerKind::Warning,
+                    tr(lang, TextKey::PendingReviewBanner)
+                        .replace("{count}", &pending_count.to_string()),
+                ))
+            })
         };
 
         // 1) Explicit transient notice
@@ -2464,7 +2586,7 @@ impl BatchWorkspaceView {
         }
 
         if self.workflow_banner_dismissed {
-            return None;
+            return pending_banner();
         }
 
         // 5) Post-run summary banner
@@ -2609,7 +2731,7 @@ impl BatchWorkspaceView {
             }
         }
 
-        None
+        pending_banner()
     }
 }
 

@@ -165,6 +165,65 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::BtnStartUpdateLive => "Update live records",
         TextKey::BtnStartDeleteLive => "Delete live records",
         TextKey::BtnStop => "Stop",
+        TextKey::BtnReviewPending => "Review pending…",
+        TextKey::PendingReviewButton => "Review pending ({count})…",
+        TextKey::PendingReviewTitle => "Review pending creates",
+        TextKey::PendingReviewSummary => "{count} pending · {module}",
+        TextKey::PendingReviewBanner => {
+            "{count} creates are pending verification. Review them before retrying."
+        }
+        TextKey::PendingReviewAdvisory => {
+            "Checking the portal is read-only. Confirm a decision to update the local ledger."
+        }
+        TextKey::PendingReviewRetryCaution => {
+            "Portal records may take time to appear. Verify the facility and the record before allowing a retry."
+        }
+        TextKey::BtnCheckPortalReadOnly => "Check portal (read-only)",
+        TextKey::BtnApplyConfirmed => "Apply to portal-confirmed ({count})…",
+        TextKey::PendingBtnMarkDone => "Mark done",
+        TextKey::PendingBtnAllowRetry => "Allow retry",
+        TextKey::PendingConfirmDoneTitle => "Mark this entry done?",
+        TextKey::PendingConfirmClearTitle => "Allow this entry to be retried?",
+        TextKey::PendingConfirmBulkTitle => "Apply portal-check results?",
+        TextKey::PendingConfirmDoneBody => "Future runs will skip this entry.",
+        TextKey::PendingConfirmClearBody => "A later live run can try this create again.",
+        TextKey::PendingConfirmBulkBody => "{done} to mark done · {retry} to allow retry",
+        TextKey::PendingApplyConfirm => "Apply decisions",
+        TextKey::PendingRecordIdLabel => "Record ID (optional)",
+        TextKey::PendingRecordIdOptionalNote => {
+            "Leave this blank to look up the record ID later with online autofill."
+        }
+        TextKey::PendingStatusUnchecked => "Unchecked",
+        TextKey::PendingStatusFound => "One match",
+        TextKey::PendingStatusNotFound => "No match found",
+        TextKey::PendingStatusPatientNotFound => "Patient not found",
+        TextKey::PendingStatusAmbiguous => "Needs manual review",
+        TextKey::PendingStatusError => "Check failed",
+        TextKey::PendingEmpty => "No pending creates for this workflow.",
+        TextKey::PendingLoading => "Reading pending entries…",
+        TextKey::PendingLoadError => "Could not read pending entries. Try again.",
+        TextKey::PendingReloadList => "Reload pending entries",
+        TextKey::PendingPortalChecking => "Checking pending entries on the portal…",
+        TextKey::PendingPortalStopped => "Portal check stopped. Completed results are shown below.",
+        TextKey::PendingPortalAuthExpired => {
+            "Your session expired. Sign in to check the portal again."
+        }
+        TextKey::PendingPortalRateLimited => {
+            "The portal is temporarily unavailable. Try again later."
+        }
+        TextKey::PendingPortalError => "Could not check the portal. Try again.",
+        TextKey::PendingPortalOffline => "Sign in to check the portal.",
+        TextKey::PendingApplyBusy => "Updating the local ledger…",
+        TextKey::PendingApplyReport => "{applied} updated · {stale} changed since review",
+        TextKey::PendingApplyFailed => {
+            "Some decisions could not be applied. Review the remaining entries."
+        }
+        TextKey::PendingLockBusy => {
+            "Another HSSK operation is running. Try again when it finishes."
+        }
+        TextKey::ConfirmPendingRetryCount => {
+            "Retry pending verification is enabled. This workflow has {count} pending entries. Use Review pending to verify them on the portal before retrying."
+        }
         TextKey::BannerProductionCreate => {
             "Live mode — this will CREATE medical records on hososuckhoe.com.vn"
         }
