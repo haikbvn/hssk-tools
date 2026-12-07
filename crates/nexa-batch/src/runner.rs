@@ -19,7 +19,12 @@ use nexa_platform::errors::NexaError;
 use nexa_platform::events::{LogEvent, LogLevel, MessageCode, Msg, RowStatus, render_en};
 use nexa_platform::http::HttpThrottleConfig;
 use nexa_platform::lock::RunLock;
-use nexa_platform::storage::{LedgerState, RunRecord, StateStore, ledger_namespace};
+use nexa_platform::storage::{
+    LedgerState, PENDING_ERR_API_ERROR, PENDING_ERR_AUTH_EXPIRED, PENDING_ERR_CANCELLED,
+    PENDING_ERR_HTTP_4XX, PENDING_ERR_IN_FLIGHT, PENDING_ERR_RATE_LIMITED,
+    PENDING_ERR_UNCERTAIN_5XX, PENDING_ERR_UNCERTAIN_NON_JSON, PENDING_ERR_UNCERTAIN_TRANSPORT,
+    RunRecord, StateStore, ledger_namespace,
+};
 use nexa_tabular::excel::coerce::coerce_row;
 use nexa_tabular::excel::reader;
 use nexa_tabular::mapping::MappingConfig;
@@ -270,6 +275,30 @@ pub fn token_expiry_warning_from_exp(
             .with("needed", format!("{:.0}", needed / 60.0))
             .with("left", format!("{:.0}", remaining.max(0.0) / 60.0)),
     )
+}
+
+fn pending_error_code(error: &NexaError) -> &'static str {
+    match error {
+        NexaError::BatchCancelled => PENDING_ERR_CANCELLED,
+        NexaError::AuthExpired(_) => PENDING_ERR_AUTH_EXPIRED,
+        NexaError::RateLimited(_) => PENDING_ERR_RATE_LIMITED,
+        NexaError::UncertainOutcome { message, .. } if message.starts_with("HTTP 5") => {
+            PENDING_ERR_UNCERTAIN_5XX
+        }
+        NexaError::UncertainOutcome { message, .. }
+            if ["JSON", "HTML", "content-type"]
+                .iter()
+                .any(|marker| message.contains(marker)) =>
+        {
+            PENDING_ERR_UNCERTAIN_NON_JSON
+        }
+        NexaError::UncertainOutcome { .. } => PENDING_ERR_UNCERTAIN_TRANSPORT,
+        NexaError::ApiError {
+            status: Some(400..=499),
+            ..
+        } => PENDING_ERR_HTTP_4XX,
+        _ => PENDING_ERR_API_ERROR,
+    }
 }
 
 fn now_unix_secs() -> f64 {
@@ -657,13 +686,30 @@ impl BatchRunner {
                         } else {
                             prepared.dedup_key.clone()
                         };
-                        store.mark_pending(&namespace, &key, now_unix_secs())?;
+                        store.mark_pending_with_meta(
+                            &namespace,
+                            &key,
+                            Some(&run_id),
+                            Some(PENDING_ERR_IN_FLIGHT),
+                            now_unix_secs(),
+                        )?;
                         Some(key)
                     } else {
                         None
                     };
 
-                    let send_outcome = match op.execute_send(&prepared, transport).await {
+                    let send_result = op.execute_send(&prepared, transport).await;
+                    if let (Err(error), Some(key)) = (&send_result, &ledger_key) {
+                        // Pending was already committed before the send. Diagnostics are best effort.
+                        let _ = store.record_pending_outcome(
+                            &namespace,
+                            key,
+                            Some(&run_id),
+                            pending_error_code(error),
+                            now_unix_secs(),
+                        );
+                    }
+                    let send_outcome = match send_result {
                         Ok(outcome) => outcome,
                         Err(NexaError::BatchCancelled) => {
                             aborted = true;

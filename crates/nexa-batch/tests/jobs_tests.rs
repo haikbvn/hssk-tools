@@ -29,7 +29,10 @@ use nexa_platform::config::AppSettings;
 use nexa_platform::errors::NexaError;
 use nexa_platform::events::{Language, MessageCode, Msg, RowStatus};
 use nexa_platform::http::HttpThrottleConfig;
-use nexa_platform::storage::{LedgerState, RunFilter, SqliteStore, StateStore, ledger_namespace};
+use nexa_platform::storage::{
+    LedgerState, PENDING_ERR_CANCELLED, PENDING_ERR_UNCERTAIN_5XX, RunFilter, SqliteStore,
+    StateStore, ledger_namespace,
+};
 use nexa_tabular::excel::export_writer::ExportFormat;
 use nexa_tabular::excel::failed_rows::{ERROR_COLUMN_HEADER, FAILED_ROWS_FILENAME};
 use nexa_tabular::excel::reader::{self, RawRow};
@@ -722,6 +725,16 @@ async fn write_ahead_pending_survives_batch_cancelled_during_send() {
     assert_eq!(
         store.get_state(&ns, "ID_ABORT|17/06/2026").unwrap(),
         Some(LedgerState::Pending)
+    );
+    let pending = store.list_pending(&ns).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(
+        pending[0].last_run_id.as_deref(),
+        Some(outcome.run_id.as_str())
+    );
+    assert_eq!(
+        pending[0].last_error_code.as_deref(),
+        Some(PENDING_ERR_CANCELLED)
     );
 }
 
@@ -1652,6 +1665,13 @@ async fn send_uncertain_outcome_emits_pending_verify_and_keeps_ledger_pending() 
     assert_eq!(
         store.get_state(&ns, "ID-OK|01/06/2026").unwrap(),
         Some(LedgerState::Done)
+    );
+    let pending = store.list_pending(&ns).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].last_run_id.as_deref(), Some(out.run_id.as_str()));
+    assert_eq!(
+        pending[0].last_error_code.as_deref(),
+        Some(PENDING_ERR_UNCERTAIN_5XX)
     );
 }
 
