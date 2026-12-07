@@ -68,17 +68,24 @@ pub enum ToolsAction {
 
 pub fn dispatch(settings: &AppSettings, action: Option<ToolsAction>) -> Result<ExitCode> {
     let runtime = AppRuntime::open(settings)?;
+    dispatch_with_runtime(&runtime, action)
+}
+
+pub(crate) fn dispatch_with_runtime(
+    runtime: &AppRuntime,
+    action: Option<ToolsAction>,
+) -> Result<ExitCode> {
     let action = action.unwrap_or(ToolsAction::List {
         enabled: false,
         disabled: false,
     });
 
     match action {
-        ToolsAction::List { enabled, disabled } => cmd_list(&runtime, enabled, disabled),
-        ToolsAction::Info { id } => cmd_info(&runtime, &id),
-        ToolsAction::Enable { id } => cmd_set_enabled(&runtime, &id, true),
-        ToolsAction::Disable { id } => cmd_set_enabled(&runtime, &id, false),
-        ToolsAction::Pin { id, unpin } => cmd_set_pinned(&runtime, &id, !unpin),
+        ToolsAction::List { enabled, disabled } => cmd_list(runtime, enabled, disabled),
+        ToolsAction::Info { id } => cmd_info(runtime, &id),
+        ToolsAction::Enable { id } => cmd_set_enabled(runtime, &id, true),
+        ToolsAction::Disable { id } => cmd_set_enabled(runtime, &id, false),
+        ToolsAction::Pin { id, unpin } => cmd_set_pinned(runtime, &id, !unpin),
         ToolsAction::Reset {
             id,
             cache,
@@ -91,7 +98,7 @@ pub fn dispatch(settings: &AppSettings, action: Option<ToolsAction>) -> Result<E
             let stdin = io::stdin();
             let is_tty = stdin.is_terminal();
             let mut lock = stdin.lock();
-            cmd_reset_with_reader(&runtime, &id, scope, yes, is_tty, &mut lock)
+            cmd_reset_with_reader(runtime, &id, scope, yes, is_tty, &mut lock)
         }
     }
 }
@@ -626,7 +633,8 @@ mod tests {
     fn enable_disable_pin_and_ensure_enabled_roundtrip() {
         let dir = TempDir::new().unwrap();
         let settings = AppSettings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
-        let runtime = AppRuntime::open(&settings).unwrap();
+        let runtime =
+            AppRuntime::open_with_secrets(&settings, Arc::new(InMemorySecretStore::new())).unwrap();
 
         assert!(runtime.tool_manager().ensure_enabled("hssk").is_ok());
         assert_eq!(check_tool_enabled(&runtime, "hssk").unwrap(), None);

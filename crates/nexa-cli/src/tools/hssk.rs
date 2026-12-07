@@ -1005,6 +1005,15 @@ fn cmd_pending_resolve(
     reader: &mut dyn BufRead,
 ) -> Result<ExitCode> {
     let runtime = AppRuntime::open(settings)?;
+    cmd_pending_resolve_with_runtime(&runtime, args, is_tty, reader)
+}
+
+fn cmd_pending_resolve_with_runtime(
+    runtime: &AppRuntime,
+    args: PendingResolveArgs,
+    is_tty: bool,
+    reader: &mut dyn BufRead,
+) -> Result<ExitCode> {
     let hssk = runtime.hssk();
     let module = hssk.registry().resolve(&args.module)?;
     ensure_mode_supported(&*module, BatchMode::Create)?;
@@ -1357,6 +1366,7 @@ fn format_auth_err(err: &AuthError) -> String {
 mod tests {
     use super::*;
     use clap::Parser;
+    use nexa_platform::secrets::InMemorySecretStore;
     use std::io::Cursor;
     use tempfile::TempDir;
 
@@ -1413,7 +1423,8 @@ mod tests {
     fn pending_resolution_checks_interactive_confirmation_and_fails_on_non_pending_key() {
         let dir = TempDir::new().unwrap();
         let settings = AppSettings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
-        let runtime = AppRuntime::open(&settings).unwrap();
+        let runtime =
+            AppRuntime::open_with_secrets(&settings, Arc::new(InMemorySecretStore::new())).unwrap();
         let ns = "hssk:health-checkup";
         runtime.store().mark_pending(ns, "test|", 1.0).unwrap();
         let args = |yes| PendingResolveArgs {
@@ -1427,17 +1438,25 @@ mod tests {
         };
         for (tty, answer) in [(false, "yes\n"), (true, ""), (true, "n\n")] {
             assert_eq!(
-                cmd_pending_resolve(&settings, args(false), tty, &mut Cursor::new(answer)).unwrap(),
+                cmd_pending_resolve_with_runtime(
+                    &runtime,
+                    args(false),
+                    tty,
+                    &mut Cursor::new(answer)
+                )
+                .unwrap(),
                 ExitCode::FAILURE
             );
         }
         assert_eq!(runtime.store().count_pending(ns).unwrap(), 1);
         assert_eq!(
-            cmd_pending_resolve(&settings, args(false), true, &mut Cursor::new("y\n")).unwrap(),
+            cmd_pending_resolve_with_runtime(&runtime, args(false), true, &mut Cursor::new("y\n"))
+                .unwrap(),
             ExitCode::SUCCESS
         );
         let err =
-            cmd_pending_resolve(&settings, args(true), false, &mut Cursor::new("")).unwrap_err();
+            cmd_pending_resolve_with_runtime(&runtime, args(true), false, &mut Cursor::new(""))
+                .unwrap_err();
         assert!(err.to_string().contains("is not pending"));
         assert_eq!(runtime.store().count_pending(ns).unwrap(), 0);
         assert_eq!(runtime.store().lookup_record_id(ns, "test|").unwrap(), None);

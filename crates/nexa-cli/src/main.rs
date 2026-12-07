@@ -153,6 +153,15 @@ fn cmd_history(
     limit: Option<usize>,
 ) -> Result<ExitCode> {
     let runtime = AppRuntime::open(settings)?;
+    cmd_history_with_runtime(&runtime, tool, workflow, limit)
+}
+
+fn cmd_history_with_runtime(
+    runtime: &AppRuntime,
+    tool: Option<String>,
+    workflow: Option<String>,
+    limit: Option<usize>,
+) -> Result<ExitCode> {
     let filter = RunFilter {
         tool_id: tool,
         workflow_id: workflow,
@@ -168,9 +177,11 @@ fn cmd_history(
 mod tests {
     use super::*;
     use std::path::PathBuf;
+    use std::sync::Arc;
 
     use clap::CommandFactory;
     use nexa_platform::errors::NexaError;
+    use nexa_platform::secrets::InMemorySecretStore;
     use nexa_platform::storage::RunRecord;
     use nexa_tool_hssk::DEFAULT_MODULE_ID;
     use tempfile::TempDir;
@@ -434,9 +445,10 @@ mod tests {
     fn tools_dispatch_and_ensure_enabled_guard_roundtrip() {
         let dir = TempDir::new().unwrap();
         let settings = AppSettings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
-        let runtime = AppRuntime::open(&settings).unwrap();
+        let runtime =
+            AppRuntime::open_with_secrets(&settings, Arc::new(InMemorySecretStore::new())).unwrap();
 
-        let list_code = tools::manager::dispatch(&settings, None).unwrap();
+        let list_code = tools::manager::dispatch_with_runtime(&runtime, None).unwrap();
         assert_eq!(list_code, ExitCode::SUCCESS);
 
         assert!(runtime.tool_manager().ensure_enabled("hssk").is_ok());
@@ -468,7 +480,8 @@ mod tests {
         std::fs::write(run_dir.join("results.xlsx"), b"xlsx").unwrap();
 
         let settings = AppSettings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
-        let runtime = AppRuntime::open(&settings).unwrap();
+        let runtime =
+            AppRuntime::open_with_secrets(&settings, Arc::new(InMemorySecretStore::new())).unwrap();
         runtime
             .store()
             .record_run(&RunRecord {
@@ -504,8 +517,8 @@ mod tests {
         assert!(table.contains("results.xlsx"));
         assert!(table.contains("OK"));
 
-        let hist_code = cmd_history(
-            &settings,
+        let hist_code = cmd_history_with_runtime(
+            &runtime,
             Some("hssk".to_string()),
             Some("health-checkup".to_string()),
             Some(5),

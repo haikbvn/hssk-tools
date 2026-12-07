@@ -446,6 +446,62 @@ fn classify_keyring_error(err: &keyring_core::Error) -> SecretStoreError {
     }
 }
 
+/// Secret store backend representing an unavailable OS keyring (e.g. when
+/// `NEXA_DISABLE_OS_KEYRING` is enabled), forcing [`ProviderSecretVault`] to use
+/// `0o600` fallback secret files under `<secrets_dir>/<provider_id>/`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct UnavailableSecretStore;
+
+impl SecretStore for UnavailableSecretStore {
+    fn get_secret(&self, service: &str, user: &str) -> Result<Option<String>, String> {
+        self.get_secret_detailed(service, user)
+            .map_err(|err| err.message)
+    }
+
+    fn set_secret(&self, _service: &str, _user: &str, _secret: &str) -> Result<(), String> {
+        Err("OS keyring disabled via NEXA_DISABLE_OS_KEYRING".to_string())
+    }
+
+    fn delete_secret(&self, service: &str, user: &str) -> Result<(), String> {
+        self.delete_secret_detailed(service, user)
+            .map_err(|err| err.message)
+    }
+
+    fn get_secret_detailed(
+        &self,
+        _service: &str,
+        _user: &str,
+    ) -> Result<Option<String>, SecretStoreError> {
+        Err(SecretStoreError::unavailable(
+            "OS keyring disabled via NEXA_DISABLE_OS_KEYRING",
+        ))
+    }
+
+    fn delete_secret_detailed(&self, _service: &str, _user: &str) -> Result<(), SecretStoreError> {
+        Err(SecretStoreError::unavailable(
+            "OS keyring disabled via NEXA_DISABLE_OS_KEYRING",
+        ))
+    }
+}
+
+fn is_os_keyring_disabled(raw: Option<&str>) -> bool {
+    let Some(val) = raw else {
+        return false;
+    };
+    let trimmed = val.trim();
+    trimmed == "1" || trimmed.eq_ignore_ascii_case("true") || trimmed.eq_ignore_ascii_case("yes")
+}
+
+/// Select the default secret store, returning [`UnavailableSecretStore`] when
+/// `NEXA_DISABLE_OS_KEYRING` is set to `1`, `true`, or `yes` (case-insensitive).
+pub fn default_secret_store() -> Arc<dyn SecretStore> {
+    if is_os_keyring_disabled(std::env::var("NEXA_DISABLE_OS_KEYRING").ok().as_deref()) {
+        Arc::new(UnavailableSecretStore)
+    } else {
+        Arc::new(OsKeyringStore)
+    }
+}
+
 /// Production OS Keyring store backed by `keyring` + `keyring-core`.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct OsKeyringStore;
@@ -856,5 +912,48 @@ mod tests {
             Box::new(std::io::Error::other("errSecInteractionNotAllowed")),
         ));
         assert!(!platform_failure.unavailable);
+    }
+
+    #[test]
+    fn is_os_keyring_disabled_recognizes_truthy_values() {
+        assert!(!is_os_keyring_disabled(None));
+        assert!(!is_os_keyring_disabled(Some("")));
+        assert!(!is_os_keyring_disabled(Some("0")));
+        assert!(!is_os_keyring_disabled(Some("false")));
+        assert!(!is_os_keyring_disabled(Some("no")));
+        assert!(is_os_keyring_disabled(Some("1")));
+        assert!(is_os_keyring_disabled(Some("true")));
+        assert!(is_os_keyring_disabled(Some(" TRUE ")));
+        assert!(is_os_keyring_disabled(Some("yes")));
+        assert!(is_os_keyring_disabled(Some("Yes")));
+    }
+
+    #[test]
+    fn unavailable_secret_store_roundtrips_via_vault_fallback_files() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let settings = AppSettings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+        let vault = ProviderSecretVault::new(&settings, UnavailableSecretStore, "hssk");
+
+        let token = TokenData::from_token("tok_secret_1234567890", Some(2_000_000_000));
+        vault.save_json_secret("token", &token).unwrap();
+
+        let secret_file = settings
+            .provider_secrets_dir("hssk")
+            .unwrap()
+            .join("token.json");
+        assert!(secret_file.exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let file_mode = fs::metadata(&secret_file).unwrap().permissions().mode() & 0o777;
+            assert_eq!(file_mode, 0o600);
+        }
+
+        let loaded: Option<TokenData> = vault.load_json_secret("token");
+        assert_eq!(loaded, Some(token));
+
+        vault.clear_secret("token").unwrap();
+        assert!(!secret_file.exists());
+        assert_eq!(vault.load_json_secret::<TokenData>("token"), None);
     }
 }

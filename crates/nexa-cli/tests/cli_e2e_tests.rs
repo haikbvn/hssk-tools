@@ -53,6 +53,7 @@ impl CliTestEnv {
             .env("NEXA_DATA_DIR", &self.data_dir)
             .env("NEXA_CONFIG_DIR", &self.config_dir)
             .env("NEXA_SECRETS_DIR", &self.secrets_dir)
+            .env("NEXA_DISABLE_OS_KEYRING", "1")
             .env("NO_PROXY", "127.0.0.1,localhost")
             .env("NEXA_HSSK_BASE_URL", "http://127.0.0.1:1")
             .stdin(Stdio::null())

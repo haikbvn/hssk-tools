@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use nexa_platform::config::AppSettings;
 use nexa_platform::errors::NexaError;
-use nexa_platform::secrets::{OsKeyringStore, SecretStore};
+use nexa_platform::secrets::{SecretStore, default_secret_store};
 use nexa_platform::storage::{SqliteStore, StateStore};
 use nexa_sdk::ToolContext;
 use nexa_tool_hssk::{HsskConfig, HsskToolRuntime};
@@ -26,15 +26,25 @@ pub struct AppRuntime {
 }
 
 impl AppRuntime {
-    /// Open the default SQLite WAL store (`settings.db_file()`), OS keyring secret backend,
-    /// and environment-configured built-in tool runtimes.
+    /// Open the default SQLite WAL store (`settings.db_file()`), default secret backend
+    /// ([`default_secret_store()`]), and environment-configured built-in tool runtimes.
     ///
     /// Accepts either `AppSettings` or `&AppSettings`.
     pub fn open(settings: impl Borrow<AppSettings>) -> Result<Self, NexaError> {
+        Self::open_with_secrets(settings, default_secret_store())
+    }
+
+    /// Open the default SQLite WAL store (`settings.db_file()`) with an explicit
+    /// [`SecretStore`] backend and environment-configured built-in tool runtimes.
+    ///
+    /// Accepts either `AppSettings` or `&AppSettings`.
+    pub fn open_with_secrets(
+        settings: impl Borrow<AppSettings>,
+        secrets: Arc<dyn SecretStore>,
+    ) -> Result<Self, NexaError> {
         let settings = settings.borrow().clone();
         let db_path = settings.db_file()?;
         let store: Arc<dyn StateStore> = Arc::new(SqliteStore::open(&db_path)?);
-        let secrets: Arc<dyn SecretStore> = Arc::new(OsKeyringStore);
         let hssk_config = HsskConfig::from_env(&settings);
         Ok(Self::with_backends(settings, store, secrets, hssk_config))
     }
