@@ -1,7 +1,6 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use chrono::{DateTime, Local};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -483,12 +482,13 @@ impl PendingVerifyReviewView {
         let busy = self.busy();
         let key = item.entry.dedup_key.clone();
         let retry_key = key.clone();
-        let timestamp = DateTime::from_timestamp_millis((item.entry.updated_at * 1_000.0) as i64)
+        let timestamp = jiff::Timestamp::from_millisecond((item.entry.updated_at * 1_000.0) as i64)
+            .ok()
             .map_or_else(
                 || "—".to_owned(),
-                |date| {
-                    date.with_timezone(&Local)
-                        .format("%d/%m/%Y %H:%M")
+                |ts| {
+                    ts.to_zoned_datetime(jiff::tz::TimeZone::system())
+                        .strftime("%d/%m/%Y %H:%M")
                         .to_string()
                 },
             );

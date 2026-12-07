@@ -1189,7 +1189,7 @@ impl BatchWorkspaceView {
         let is_clean = report.invalid_rows == 0
             && report.warning_count == 0
             && report.header_warnings.is_empty();
-        let timestamp = chrono::Local::now().format("%H:%M:%S").to_string();
+        let timestamp = jiff::ZonedDateTime::now().strftime("%H:%M:%S").to_string();
         let status_text = format_validation_status(lang, report.total_rows, is_clean, &timestamp);
         let counters = vec![
             CounterBadge {

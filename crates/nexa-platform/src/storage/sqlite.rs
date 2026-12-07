@@ -359,11 +359,12 @@ impl StateStore for SqliteStore {
 
     fn count_pending(&self, namespace: &str) -> Result<usize, StorageError> {
         let conn = self.lock_conn()?;
-        Ok(conn.query_row(
+        let count: i64 = conn.query_row(
             "SELECT COUNT(*) FROM ledger_entries WHERE namespace = ?1 AND state = 'pending'",
             [namespace],
             |row| row.get(0),
-        )?)
+        )?;
+        Ok(count.max(0) as usize)
     }
 
     fn resolve_pending_done(
