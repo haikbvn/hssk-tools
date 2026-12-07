@@ -16,7 +16,9 @@ use serde_json::Value;
 use nexa_platform::errors::NexaError;
 use nexa_platform::events::{MessageCode, RowStatus, render_status_en};
 use nexa_tabular::excel::export_writer::escape_csv_formula;
-use nexa_tabular::excel::failed_rows::{FailedRowEntry, write_failed_rows_in_dir};
+use nexa_tabular::excel::failed_rows::{
+    FailedRowEntry, FailedRowsOptions, write_failed_rows_in_dir_with_options,
+};
 use nexa_tabular::excel::reader::RawRow;
 use nexa_tabular::excel::style::{
     BORDER_HAIRLINE, COLOR_OK, COLOR_WARN, FILL_ERR_SOFT, FILL_OK_SOFT, FILL_SKIP_SOFT,
@@ -689,7 +691,14 @@ impl ReportSink for FailedRowsSink {
             });
         }
 
-        write_failed_rows_in_dir(ctx.run_dir, &entries)?;
+        write_failed_rows_in_dir_with_options(
+            ctx.run_dir,
+            &entries,
+            FailedRowsOptions {
+                data_sheet_name: ctx.mapping.sheet.as_deref(),
+                header_row: ctx.mapping.header_row,
+            },
+        )?;
         Ok(())
     }
 }

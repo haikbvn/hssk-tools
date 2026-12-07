@@ -46,6 +46,13 @@ pub struct FailedRowEntry<'a> {
     pub diagnostic: String,
 }
 
+/// Options controlling sheet placement and header offset in `failed_rows.xlsx`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FailedRowsOptions<'a> {
+    pub data_sheet_name: Option<&'a str>,
+    pub header_row: usize,
+}
+
 fn collect_ordered_headers(entries: &[FailedRowEntry<'_>]) -> Vec<String> {
     let mut seen: HashSet<String> = HashSet::new();
     let mut headers: Vec<String> = Vec::new();
@@ -192,9 +199,12 @@ fn build_error_summary_sheet(
     failed_rows: &[FailedRowEntry<'_>],
     sorted_indices: &[usize],
     orig_col_count: usize,
+    data_sheet_name: &str,
+    summary_sheet_name: &str,
+    first_data_excel_row: usize,
 ) -> Result<(), XlsxError> {
     let ws = wb.add_worksheet();
-    ws.set_name("Tóm tắt lỗi")?;
+    ws.set_name(summary_sheet_name)?;
     configure_summary_sheet_page(ws, TAB_GUIDE);
 
     for (col, width) in [3.0_f64, 14.0, 22.0, 48.0, 18.0].into_iter().enumerate() {
@@ -290,13 +300,13 @@ fn build_error_summary_sheet(
         .enumerate()
     {
         let entry = &failed_rows[entry_idx];
-        let excel_row = 2 + idx;
+        let excel_row = first_data_excel_row + idx;
         let ident = extract_identifier_label(entry.raw_row);
         let url = internal_sheet_url(
-            "Dữ liệu",
+            data_sheet_name,
             &format!("A{excel_row}"),
             &format!("Dòng {excel_row} →"),
-            "Mở dòng lỗi tương ứng trong sheet Dữ liệu",
+            &format!("Mở dòng lỗi tương ứng trong sheet {data_sheet_name}"),
         );
 
         ws.set_row_height(row, wrapped_row_height(&entry.diagnostic, 45))?;
@@ -318,7 +328,9 @@ fn build_error_summary_sheet(
             1,
             row,
             4,
-            &format!("… và {remaining} dòng lỗi khác (xem đầy đủ trong sheet \"Dữ liệu\")."),
+            &format!(
+                "… và {remaining} dòng lỗi khác (xem đầy đủ trong sheet \"{data_sheet_name}\")."
+            ),
             &fmt_note,
         )?;
     }
@@ -332,6 +344,17 @@ fn build_error_summary_sheet(
 pub fn write_failed_rows(
     out_path: &Path,
     failed_rows: &[FailedRowEntry<'_>],
+) -> Result<Option<PathBuf>, NexaError> {
+    write_failed_rows_with_options(out_path, failed_rows, FailedRowsOptions::default())
+}
+
+/// Write `failed_rows.xlsx` directly to `out_path` with custom sheet/header-row options.
+///
+/// Returns `Ok(None)` without creating a file when `failed_rows` is empty.
+pub fn write_failed_rows_with_options(
+    out_path: &Path,
+    failed_rows: &[FailedRowEntry<'_>],
+    options: FailedRowsOptions<'_>,
 ) -> Result<Option<PathBuf>, NexaError> {
     if failed_rows.is_empty() {
         return Ok(None);
@@ -347,14 +370,36 @@ pub fn write_failed_rows(
     let mut sorted_indices: Vec<usize> = (0..failed_rows.len()).collect();
     sorted_indices.sort_by_key(|&i| failed_rows[i].raw_row.row_index);
 
+    let header_row_1based = options.header_row.clamp(1, 64);
+    let hdr_row = (header_row_1based - 1) as u32;
+    let first_data_excel_row = header_row_1based + 1;
+
     let mut wb = Workbook::new();
     let default_fmt = Format::new().set_font_name(FONT_NAME).set_font_size(10.0);
     wb.set_default_format(&default_fmt, 20, 64)
         .map_err(|e| NexaError::Excel(format!("Failed to set default workbook format: {e}")))?;
     let ws = wb.add_worksheet();
-    ws.set_name("Dữ liệu")
-        .map_err(|e| NexaError::Excel(format!("Failed to name failed_rows sheet: {e}")))?;
-    configure_data_sheet_page(ws, TAB_ERROR, 0, 0)
+    let requested_sheet = options
+        .data_sheet_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let actual_data_sheet = match requested_sheet {
+        Some(name) if ws.set_name(name).is_ok() => name,
+        _ => {
+            ws.set_name("Dữ liệu")
+                .map_err(|e| NexaError::Excel(format!("Failed to name failed_rows sheet: {e}")))?;
+            "Dữ liệu"
+        }
+    };
+    let summary_sheet_name = if actual_data_sheet.eq_ignore_ascii_case("Tóm tắt lỗi")
+        || actual_data_sheet.to_lowercase() == "tóm tắt lỗi"
+    {
+        "Tóm tắt lỗi (2)"
+    } else {
+        "Tóm tắt lỗi"
+    };
+
+    configure_data_sheet_page(ws, TAB_ERROR, hdr_row, hdr_row)
         .map_err(|e| NexaError::Excel(format!("Failed to configure failed_rows page: {e}")))?;
 
     let fmt_data_hdr = table_header_format(GUIDE_TBL_HDR_BG, TEXT_PRIMARY, HERO_BG);
@@ -377,18 +422,22 @@ pub fn write_failed_rows(
     let mut col_widths: Vec<usize> = headers.iter().map(|h| h.chars().count() + 4).collect();
     let mut err_col_width = ERROR_COLUMN_HEADER.chars().count() + 4;
 
-    ws.set_row_height(0, 28.0)
+    // Leave leading rows 0..hdr_row genuinely empty: `reader::row_at_1based` offsets
+    // by `range.start()`, and keeping those rows empty prevents `resolve_headers_at_row`
+    // from treating them as section/subgroup headers when `header_row >= 3`.
+
+    ws.set_row_height(hdr_row, 28.0)
         .map_err(|e| NexaError::Excel(format!("Failed to set header row height: {e}")))?;
     for (c_idx, h) in headers.iter().enumerate() {
-        ws.write_string_with_format(0, c_idx as u16, h, &fmt_data_hdr)
+        ws.write_string_with_format(hdr_row, c_idx as u16, h, &fmt_data_hdr)
             .map_err(|e| NexaError::Excel(format!("Failed to write header: {e}")))?;
     }
     let err_col = headers.len() as u16;
-    ws.write_string_with_format(0, err_col, ERROR_COLUMN_HEADER, &fmt_err_hdr)
+    ws.write_string_with_format(hdr_row, err_col, ERROR_COLUMN_HEADER, &fmt_err_hdr)
         .map_err(|e| NexaError::Excel(format!("Failed to write error column header: {e}")))?;
 
     for (row_offset, &entry_idx) in sorted_indices.iter().enumerate() {
-        let row = (row_offset + 1) as u32;
+        let row = hdr_row + 1 + row_offset as u32;
         let entry = &failed_rows[entry_idx];
         ws.set_row_height(row, wrapped_row_height(&entry.diagnostic, 55))
             .map_err(|e| NexaError::Excel(format!("Failed to set failed row height: {e}")))?;
@@ -412,13 +461,21 @@ pub fn write_failed_rows(
         .map_err(|e| NexaError::Excel(format!("Failed to set error column width: {e}")))?;
 
     let freeze_col = if headers.len() >= 2 { 1 } else { 0 };
-    ws.set_freeze_panes(1, freeze_col)
+    ws.set_freeze_panes(hdr_row + 1, freeze_col)
         .map_err(|e| NexaError::Excel(format!("Failed to freeze panes: {e}")))?;
-    ws.autofilter(0, 0, 0, err_col)
+    ws.autofilter(hdr_row, 0, hdr_row, err_col)
         .map_err(|e| NexaError::Excel(format!("Failed to enable autofilter: {e}")))?;
 
-    build_error_summary_sheet(&mut wb, failed_rows, &sorted_indices, headers.len())
-        .map_err(|e| NexaError::Excel(format!("Failed to build error summary sheet: {e}")))?;
+    build_error_summary_sheet(
+        &mut wb,
+        failed_rows,
+        &sorted_indices,
+        headers.len(),
+        actual_data_sheet,
+        summary_sheet_name,
+        first_data_excel_row,
+    )
+    .map_err(|e| NexaError::Excel(format!("Failed to build error summary sheet: {e}")))?;
 
     wb.save(out_path).map_err(|e| {
         NexaError::Excel(format!(
@@ -437,7 +494,18 @@ pub fn write_failed_rows_in_dir(
     run_dir: &Path,
     failed_rows: &[FailedRowEntry<'_>],
 ) -> Result<Option<PathBuf>, NexaError> {
-    write_failed_rows(&run_dir.join(FAILED_ROWS_FILENAME), failed_rows)
+    write_failed_rows_in_dir_with_options(run_dir, failed_rows, FailedRowsOptions::default())
+}
+
+/// Write `<run_dir>/failed_rows.xlsx` with custom sheet/header-row options.
+///
+/// Returns `Ok(None)` without creating a file when `failed_rows` is empty.
+pub fn write_failed_rows_in_dir_with_options(
+    run_dir: &Path,
+    failed_rows: &[FailedRowEntry<'_>],
+    options: FailedRowsOptions<'_>,
+) -> Result<Option<PathBuf>, NexaError> {
+    write_failed_rows_with_options(&run_dir.join(FAILED_ROWS_FILENAME), failed_rows, options)
 }
 
 #[cfg(test)]
@@ -511,5 +579,170 @@ mod tests {
             })
             .unwrap();
         assert!(parse_row.contains(&Data::Float(2.0)));
+    }
+
+    fn test_mapping(sheet: Option<&str>, header_row: usize) -> crate::mapping::MappingConfig {
+        use crate::mapping::{ColumnSpec, ColumnType, IdentifierSpec, MappingConfig};
+
+        let mut columns = IndexMap::new();
+        columns.insert(
+            "Mã định danh".to_string(),
+            ColumnSpec {
+                target: "medicalIdentifierCode".to_string(),
+                col_type: ColumnType::Str,
+                required: true,
+                out_format: "%d/%m/%Y %H:%M:%S".to_string(),
+                default_time: None,
+                options: Vec::new(),
+                strict: None,
+            },
+        );
+        columns.insert(
+            "Mạch".to_string(),
+            ColumnSpec {
+                target: "pulse".to_string(),
+                col_type: ColumnType::Int,
+                required: false,
+                out_format: "%d/%m/%Y %H:%M:%S".to_string(),
+                default_time: None,
+                options: Vec::new(),
+                strict: None,
+            },
+        );
+        MappingConfig {
+            sheet: sheet.map(str::to_string),
+            header_row,
+            identifier: IdentifierSpec {
+                column: "Mã định danh".to_string(),
+            },
+            columns,
+            computed: Default::default(),
+            search: Default::default(),
+            defaults: Default::default(),
+        }
+    }
+
+    #[test]
+    fn failed_rows_preserves_custom_sheet_and_header_row_and_reloads_cleanly() {
+        let dir = tempdir().unwrap();
+        let headers = vec!["Mã định danh".to_string(), "Mạch".to_string()];
+
+        let mut r5 = IndexMap::new();
+        r5.insert("Mã định danh".into(), CellValue::String("001".into()));
+        r5.insert("Mạch".into(), CellValue::String("bad".into()));
+        let raw5 = RawRow::new(5, headers.clone(), r5);
+
+        let mut r7 = IndexMap::new();
+        r7.insert("Mã định danh".into(), CellValue::String("002".into()));
+        r7.insert("Mạch".into(), CellValue::Int(80));
+        let raw7 = RawRow::new(7, headers, r7);
+
+        let entries = vec![
+            FailedRowEntry {
+                raw_row: &raw5,
+                diagnostic: "Lỗi 1".to_string(),
+            },
+            FailedRowEntry {
+                raw_row: &raw7,
+                diagnostic: "Lỗi 2".to_string(),
+            },
+        ];
+
+        let out_path = dir.path().join("failed_rows.xlsx");
+        write_failed_rows_with_options(
+            &out_path,
+            &entries,
+            FailedRowsOptions {
+                data_sheet_name: Some("Danh sách KSK"),
+                header_row: 3,
+            },
+        )
+        .unwrap()
+        .unwrap();
+
+        let mut wb = open_workbook_auto(&out_path).unwrap();
+        assert_eq!(
+            wb.sheet_names(),
+            &["Danh sách KSK".to_string(), "Tóm tắt lỗi".to_string()]
+        );
+        let data_range = wb.worksheet_range("Danh sách KSK").unwrap();
+        assert_eq!(data_range.start(), Some((2, 0)));
+
+        let summary = wb.worksheet_range("Tóm tắt lỗi").unwrap();
+        let text: Vec<String> = summary
+            .rows()
+            .flat_map(|r| r.iter().map(|c| c.to_string()))
+            .collect();
+        assert!(text.iter().any(|s| s == "Dòng 4 →"));
+        assert!(text.iter().any(|s| s == "Dòng 5 →"));
+
+        for header_row in [3, 1] {
+            let mapping = test_mapping(Some("Danh sách KSK"), header_row);
+            let reloaded =
+                crate::excel::reader::read_rows::<fn(_)>(&out_path, &mapping, None).unwrap();
+            assert_eq!(reloaded.len(), 2, "header_row={header_row}");
+            assert_eq!(reloaded[0].row_index, 4);
+            assert_eq!(reloaded[0].cell_str("Mã định danh"), Some("001"));
+            assert_eq!(reloaded[0].cell_str("Mạch"), Some("bad"));
+            assert_eq!(reloaded[0].cell_str(ERROR_COLUMN_HEADER), Some("Lỗi 1"));
+            assert_eq!(reloaded[1].row_index, 5);
+            assert_eq!(reloaded[1].cell_str("Mã định danh"), Some("002"));
+            assert_eq!(reloaded[1].cell_str("Mạch"), Some("80"));
+        }
+    }
+
+    #[test]
+    fn failed_rows_handles_summary_sheet_name_collision_and_invalid_sheet_fallback() {
+        let dir = tempdir().unwrap();
+        let headers = vec!["Mã định danh".to_string(), "Mạch".to_string()];
+
+        let mut r2 = IndexMap::new();
+        r2.insert("Mã định danh".into(), CellValue::String("001".into()));
+        r2.insert("Mạch".into(), CellValue::Int(75));
+        let raw2 = RawRow::new(2, headers, r2);
+        let entries = vec![FailedRowEntry {
+            raw_row: &raw2,
+            diagnostic: "Lỗi".to_string(),
+        }];
+
+        let collision_path = dir.path().join("collision.xlsx");
+        write_failed_rows_with_options(
+            &collision_path,
+            &entries,
+            FailedRowsOptions {
+                data_sheet_name: Some("Tóm tắt lỗi"),
+                header_row: 1,
+            },
+        )
+        .unwrap()
+        .unwrap();
+        let wb = open_workbook_auto(&collision_path).unwrap();
+        assert_eq!(
+            wb.sheet_names(),
+            &["Tóm tắt lỗi".to_string(), "Tóm tắt lỗi (2)".to_string()]
+        );
+
+        let mapping = test_mapping(Some("Tóm tắt lỗi"), 1);
+        let reloaded =
+            crate::excel::reader::read_rows::<fn(_)>(&collision_path, &mapping, None).unwrap();
+        assert_eq!(reloaded.len(), 1);
+        assert_eq!(reloaded[0].cell_str("Mã định danh"), Some("001"));
+
+        let fallback_path = dir.path().join("fallback.xlsx");
+        write_failed_rows_with_options(
+            &fallback_path,
+            &entries,
+            FailedRowsOptions {
+                data_sheet_name: Some("Bad:Sheet*Name"),
+                header_row: 1,
+            },
+        )
+        .unwrap()
+        .unwrap();
+        let wb_fallback = open_workbook_auto(&fallback_path).unwrap();
+        assert_eq!(
+            wb_fallback.sheet_names(),
+            &["Dữ liệu".to_string(), "Tóm tắt lỗi".to_string()]
+        );
     }
 }
