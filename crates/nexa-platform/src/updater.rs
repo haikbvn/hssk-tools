@@ -273,11 +273,13 @@ pub async fn fetch_release_info(client_override_url: Option<&str>) -> Option<Rel
         headers.insert(USER_AGENT, ua_val);
     }
 
-    let client = Client::builder()
+    let mut builder = Client::builder()
         .default_headers(headers)
-        .timeout(Duration::from_secs(5))
-        .build()
-        .ok()?;
+        .timeout(Duration::from_secs(5));
+    if crate::http::is_loopback_base_url(url) {
+        builder = builder.no_proxy();
+    }
+    let client = builder.build().ok()?;
     let resp = client.get(url).send().await.ok()?;
     if resp.status().as_u16() != 200 {
         return None;
@@ -403,14 +405,18 @@ where
         if ok { attempt.follow() } else { attempt.stop() }
     });
 
-    let client = Client::builder()
+    let mut builder = Client::builder()
         .redirect(redirect_policy)
         .connect_timeout(Duration::from_secs_f64(
             settings.default_http.connect_timeout.max(1.0),
         ))
         .read_timeout(Duration::from_secs_f64(
             settings.default_http.read_timeout.max(30.0),
-        ))
+        ));
+    if initial_loopback {
+        builder = builder.no_proxy();
+    }
+    let client = builder
         .build()
         .map_err(|e| UpdateDownloadError::Http(e.to_string()))?;
 

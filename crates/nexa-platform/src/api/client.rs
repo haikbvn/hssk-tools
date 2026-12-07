@@ -20,7 +20,7 @@ use zeroize::Zeroizing;
 use crate::api::transport::ApiTransport;
 use crate::errors::NexaError;
 use crate::events::{LogEvent, MessageCode, Msg};
-use crate::http::{HttpThrottleConfig, build_http_client, parse_retry_after};
+use crate::http::{HttpThrottleConfig, build_http_client_for_url, parse_retry_after};
 
 /// Callback invoked for client log events (such as retry backoff notifications).
 pub type LogCallback = Arc<dyn Fn(LogEvent) + Send + Sync>;
@@ -124,14 +124,15 @@ impl ThrottledApiClient {
         cancel: CancellationToken,
         on_log: Option<LogCallback>,
     ) -> Result<Self, NexaError> {
-        let http = build_http_client(
+        let base_url = base_url.as_ref().trim().trim_end_matches('/').to_string();
+
+        let http = build_http_client_for_url(
+            Some(&base_url),
             Some(default_headers),
             throttle.connect_timeout,
             throttle.read_timeout,
         )
         .map_err(|e| NexaError::Http(e.to_string()))?;
-
-        let base_url = base_url.as_ref().trim().trim_end_matches('/').to_string();
 
         Ok(Self {
             http,

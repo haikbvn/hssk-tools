@@ -11,7 +11,7 @@ use zeroize::Zeroizing;
 
 use nexa_platform::errors::AuthError;
 use nexa_platform::http::{
-    HeaderProfile, build_http_client, insert_browser_fingerprint_headers,
+    HeaderProfile, build_http_client_for_url, insert_browser_fingerprint_headers,
     insert_origin_and_referer, parse_retry_after_secs,
 };
 use nexa_platform::secrets::{
@@ -160,8 +160,13 @@ pub struct HsskAuthClient {
 impl HsskAuthClient {
     pub fn new(config: HsskConfig) -> Result<Self, AuthError> {
         let base_url = validate_portal_base_url(&config.base_url)?;
-        let http = build_http_client(None, config.http.connect_timeout, config.http.read_timeout)
-            .map_err(|err| AuthError::Network {
+        let http = build_http_client_for_url(
+            Some(&base_url),
+            None,
+            config.http.connect_timeout,
+            config.http.read_timeout,
+        )
+        .map_err(|err| AuthError::Network {
             detail: err.to_string(),
         })?;
 

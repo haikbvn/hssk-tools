@@ -1,11 +1,12 @@
 //! Shared HTTP client construction, throttling config, header profiles, and `Retry-After` parsing.
 
+use std::net::IpAddr;
 use std::time::{Duration, SystemTime};
 
 use reqwest::header::{
     HeaderMap, HeaderName, HeaderValue, ORIGIN, REFERER, RETRY_AFTER, USER_AGENT,
 };
-use reqwest::{Client, redirect};
+use reqwest::{Client, Url, redirect};
 
 use crate::config::{env_non_empty, env_parse};
 
@@ -123,8 +124,43 @@ fn sanitize_timeout_secs(raw: f64, default_secs: f64) -> Duration {
     Duration::try_from_secs_f64(secs).unwrap_or_else(|_| Duration::from_secs_f64(default_secs))
 }
 
+/// Return `true` when `url_str` parses as a URL whose host is a loopback address
+/// (`localhost`, `127.0.0.0/8`, or `::1`).
+pub fn is_loopback_base_url(url_str: &str) -> bool {
+    let Ok(url) = Url::parse(url_str.trim()) else {
+        return false;
+    };
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host);
+    bare.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
 /// Build a redirect-disabled HTTP client with explicit connect and request timeouts.
 pub fn build_http_client(
+    default_headers: Option<HeaderMap>,
+    connect_timeout_secs: f64,
+    read_timeout_secs: f64,
+) -> Result<Client, reqwest::Error> {
+    build_http_client_for_url(
+        None,
+        default_headers,
+        connect_timeout_secs,
+        read_timeout_secs,
+    )
+}
+
+/// Build a redirect-disabled HTTP client with explicit connect and request timeouts, bypassing
+/// system/environment proxies strictly when `target_url` resolves to a loopback host.
+pub fn build_http_client_for_url(
+    target_url: Option<&str>,
     default_headers: Option<HeaderMap>,
     connect_timeout_secs: f64,
     read_timeout_secs: f64,
@@ -137,6 +173,10 @@ pub fn build_http_client(
         .redirect(redirect::Policy::none())
         .connect_timeout(connect_timeout)
         .timeout(read_timeout);
+
+    if target_url.is_some_and(is_loopback_base_url) {
+        builder = builder.no_proxy();
+    }
 
     if let Some(headers) = default_headers {
         builder = builder.default_headers(headers);
@@ -221,4 +261,41 @@ pub fn parse_retry_after(headers: &HeaderMap) -> Option<f64> {
 /// Parse `Retry-After` as whole seconds rounded up via ceiling.
 pub fn parse_retry_after_secs(headers: &HeaderMap) -> Option<u64> {
     parse_retry_after(headers).map(|s| s.ceil() as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_loopback_base_url_detects_loopback_hosts() {
+        assert!(is_loopback_base_url("http://127.0.0.1:8080"));
+        assert!(is_loopback_base_url("https://127.0.0.2/api"));
+        assert!(is_loopback_base_url("http://localhost:3000"));
+        assert!(is_loopback_base_url("https://LOCALHOST:8443"));
+        assert!(is_loopback_base_url("http://[::1]:8080"));
+        assert!(is_loopback_base_url("  http://127.0.0.1:9000/v1  "));
+    }
+
+    #[test]
+    fn is_loopback_base_url_rejects_non_loopback_and_invalid_urls() {
+        assert!(!is_loopback_base_url("https://api.hososuckhoe.com.vn"));
+        assert!(!is_loopback_base_url(
+            "https://github.com/haikbvn/hssk-tools"
+        ));
+        assert!(!is_loopback_base_url("https://localhost.evil.com"));
+        assert!(!is_loopback_base_url("http://127.0.0.1.evil.com"));
+        assert!(!is_loopback_base_url("not-a-url"));
+        assert!(!is_loopback_base_url(""));
+    }
+
+    #[test]
+    fn build_http_client_for_url_succeeds_for_loopback_and_remote_urls() {
+        assert!(build_http_client_for_url(Some("http://127.0.0.1:8080"), None, 2.0, 5.0).is_ok());
+        assert!(
+            build_http_client_for_url(Some("https://api.hososuckhoe.com.vn"), None, 2.0, 5.0)
+                .is_ok()
+        );
+        assert!(build_http_client_for_url(None, None, 2.0, 5.0).is_ok());
+    }
 }

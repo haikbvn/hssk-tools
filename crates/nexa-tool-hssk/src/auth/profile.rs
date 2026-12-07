@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use nexa_platform::config::AppSettings;
 use nexa_platform::errors::AuthError;
-use nexa_platform::http::build_http_client;
+use nexa_platform::http::build_http_client_for_url;
 use nexa_platform::secrets::{OsKeyringStore, ProviderSecretVault};
 
 use crate::auth::HSSK_PROFILE_METADATA_KEY;
@@ -178,10 +178,15 @@ pub async fn fetch_profile(
     let client = match client_override {
         Some(c) => c,
         None => {
-            owned_client = build_http_client(None, config.http.connect_timeout.max(1.0), 10.0)
-                .map_err(|e| AuthError::Network {
-                    detail: e.to_string(),
-                })?;
+            owned_client = build_http_client_for_url(
+                Some(&base),
+                None,
+                config.http.connect_timeout.max(1.0),
+                10.0,
+            )
+            .map_err(|e| AuthError::Network {
+                detail: e.to_string(),
+            })?;
             &owned_client
         }
     };
