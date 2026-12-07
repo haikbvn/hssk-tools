@@ -218,6 +218,7 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         TextKey::PendingLockBusy => {
             "Đang có thao tác HSSK khác. Hãy thử lại khi thao tác đó hoàn tất."
         }
+        TextKey::PendingInvalidRecordId => "Mã hồ sơ không được chứa ký tự điều khiển.",
         TextKey::ConfirmPendingRetryCount => {
             "Đang bật gửi lại dòng chờ xác minh. Quy trình có {count} dòng chờ. Hãy mở Xem xét dòng chờ để xác minh trên cổng trước khi gửi lại."
         }

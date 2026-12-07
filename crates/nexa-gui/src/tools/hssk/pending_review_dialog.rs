@@ -52,6 +52,14 @@ fn has_portal_resolution(item: &PendingReviewItem) -> bool {
     )
 }
 
+fn parse_optional_record_id(raw: &str) -> Result<Option<String>, ()> {
+    let trimmed = raw.trim();
+    if trimmed.chars().any(char::is_control) {
+        return Err(());
+    }
+    Ok((!trimmed.is_empty()).then(|| trimmed.to_owned()))
+}
+
 enum ReviewTask {
     Idle,
     Loading,
@@ -411,12 +419,21 @@ impl PendingVerifyReviewView {
                 record_id,
             } => {
                 let value = record_id.read(cx).value();
-                let record_id = value.trim();
+                let Ok(record_id) = parse_optional_record_id(&value) else {
+                    self.previous_focus
+                        .take()
+                        .as_ref()
+                        .unwrap_or(&self.close_focus)
+                        .focus(window, cx);
+                    self.set_notice(SemanticTone::Danger, TextKey::PendingInvalidRecordId);
+                    cx.notify();
+                    return;
+                };
                 vec![(
                     item.entry,
                     PendingResolution::MarkDone {
                         entity_id,
-                        record_id: (!record_id.is_empty()).then(|| record_id.to_owned()),
+                        record_id,
                     },
                 )]
             }
@@ -922,5 +939,18 @@ mod tests {
         assert_eq!(policy.initial_focus, ConfirmAction::Cancel);
         assert_eq!(policy.on_stray_enter(), ConfirmAction::Cancel);
         assert_eq!(policy.on_escape(), ConfirmAction::Cancel);
+    }
+
+    #[test]
+    fn parse_optional_record_id_trims_and_rejects_control_characters() {
+        assert_eq!(parse_optional_record_id(""), Ok(None));
+        assert_eq!(parse_optional_record_id("   "), Ok(None));
+        assert_eq!(
+            parse_optional_record_id("  REC-123  "),
+            Ok(Some("REC-123".to_owned()))
+        );
+        assert!(parse_optional_record_id("REC\n123").is_err());
+        assert!(parse_optional_record_id("REC\x1b123").is_err());
+        assert!(parse_optional_record_id("\x07").is_err());
     }
 }

@@ -222,6 +222,7 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::PendingLockBusy => {
             "Another HSSK operation is running. Try again when it finishes."
         }
+        TextKey::PendingInvalidRecordId => "Record ID cannot contain control characters.",
         TextKey::ConfirmPendingRetryCount => {
             "Retry pending verification is enabled. This workflow has {count} pending entries. Use Review pending to verify them on the portal before retrying."
         }

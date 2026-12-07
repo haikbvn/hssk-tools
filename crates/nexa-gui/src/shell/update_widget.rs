@@ -223,7 +223,7 @@ pub fn render_sidebar_update_footer(
                         .justify_between()
                         .gap_1()
                         .child(
-                            div().flex_1().min_w_0().child(
+                            div().flex_1().min_w_0().overflow_hidden().child(
                                 Button::new("sidebar-upd-avail-details")
                                     .ghost()
                                     .compact()
@@ -302,7 +302,7 @@ pub fn render_sidebar_update_footer(
                         .justify_between()
                         .gap_1()
                         .child(
-                            div().flex_1().min_w_0().child(
+                            div().flex_1().min_w_0().overflow_hidden().child(
                                 Button::new("sidebar-upd-link-details")
                                     .ghost()
                                     .compact()
@@ -367,7 +367,7 @@ pub fn render_sidebar_update_footer(
                         .justify_between()
                         .gap_1()
                         .child(
-                            div().flex_1().min_w_0().child(
+                            div().flex_1().min_w_0().overflow_hidden().child(
                                 Button::new("sidebar-upd-dl-details")
                                     .ghost()
                                     .compact()
@@ -441,7 +441,7 @@ pub fn render_sidebar_update_footer(
                         .justify_between()
                         .gap_1()
                         .child(
-                            div().flex_1().min_w_0().child(
+                            div().flex_1().min_w_0().overflow_hidden().child(
                                 Button::new("sidebar-upd-ready-details")
                                     .ghost()
                                     .compact()
@@ -535,7 +535,7 @@ pub fn render_sidebar_update_footer(
                                         .text_color(theme.warning),
                                 )
                                 .child(
-                                    div().flex_1().min_w_0().child(
+                                    div().flex_1().min_w_0().overflow_hidden().child(
                                         Button::new("sidebar-upd-failed-details")
                                             .ghost()
                                             .compact()
@@ -657,7 +657,7 @@ pub fn open_update_details_dialog(
                     Some(version.clone()),
                     html_url.clone(),
                     notes.clone(),
-                    true,
+                    false,
                     None,
                 ),
                 UpdateState::AvailableLink {
@@ -682,7 +682,7 @@ pub fn open_update_details_dialog(
                     Some(version.clone()),
                     html_url.clone(),
                     notes.clone(),
-                    true,
+                    false,
                     Some(format!(
                         "{} ({pct}%)",
                         tr(lang, TextKey::UpdateDownloadingShort)

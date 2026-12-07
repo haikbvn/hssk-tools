@@ -2543,16 +2543,16 @@ impl BatchWorkspaceView {
                 .py_1p5()
                 .border_b_1()
                 .border_color(border_color)
-                .child(with_review_action(banner))
+                .child(banner)
                 .into_any_element()
         };
         let pending_banner = || {
             can_review.then(|| {
-                wrap_banner(ErrorBanner::new(
+                wrap_banner(with_review_action(ErrorBanner::new(
                     ErrorBannerKind::Warning,
                     tr(lang, TextKey::PendingReviewBanner)
                         .replace("{count}", &pending_count.to_string()),
-                ))
+                )))
             })
         };
 
@@ -2669,7 +2669,7 @@ impl BatchWorkspaceView {
                     ),
                 };
                 let ws_live = ws.clone();
-                return Some(wrap_banner(
+                return Some(wrap_banner(with_review_action(
                     ErrorBanner::new(ErrorBannerKind::Success, msg)
                         .action(BannerAction {
                             id: gpui_kit::ElementId::Name("bw-switch-to-live".into()),
@@ -2688,7 +2688,7 @@ impl BatchWorkspaceView {
                                 cx.notify();
                             });
                         }),
-                ));
+                )));
             }
 
             if failed_count > 0 {
@@ -2705,14 +2705,13 @@ impl BatchWorkspaceView {
                         "{failed_count} row(s) failed ({ok_count} succeeded, {skipped_count} skipped). Edit failed_rows.xlsx and reload it to retry."
                     ),
                 };
-                return Some(wrap_banner(ErrorBanner::new(kind, msg).on_dismiss(
-                    "bw-workflow-dismiss",
-                    move |_, cx| {
+                return Some(wrap_banner(with_review_action(
+                    ErrorBanner::new(kind, msg).on_dismiss("bw-workflow-dismiss", move |_, cx| {
                         let _ = ws_dismiss.update(cx, |v, cx| {
                             v.workflow_banner_dismissed = true;
                             cx.notify();
                         });
-                    },
+                    }),
                 )));
             }
 
@@ -2725,7 +2724,7 @@ impl BatchWorkspaceView {
                         "Live run completed: {ok_count} succeeded ({skipped_count} already-sent skipped)."
                     ),
                 };
-                return Some(wrap_banner(
+                return Some(wrap_banner(with_review_action(
                     ErrorBanner::new(ErrorBannerKind::Success, msg).on_dismiss(
                         "bw-workflow-dismiss",
                         move |_, cx| {
@@ -2735,7 +2734,7 @@ impl BatchWorkspaceView {
                             });
                         },
                     ),
-                ));
+                )));
             }
         }
 
