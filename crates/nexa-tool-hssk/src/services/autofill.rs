@@ -599,8 +599,11 @@ async fn fetch_all_patient_records(
     let mut collected: Vec<Map<String, Value>> = Vec::new();
     let mut seen_ids: HashSet<String> = HashSet::new();
     let mut observed_total_elements: Option<usize> = None;
+    let mut one_based = false;
+    let mut page = 0usize;
+    let mut pages_fetched = 0usize;
 
-    for page in 0..max_pages {
+    while pages_fetched < max_pages {
         if transport.is_cancelled() {
             return Err(NexaError::BatchCancelled);
         }
@@ -611,6 +614,7 @@ async fn fetch_all_patient_records(
                 &json!({ "patientId": patient_id, "page": page, "size": page_size }),
             )
             .await?;
+        pages_fetched += 1;
 
         let meta = extract_pagination_meta(&resp);
         if let Some(total) = meta.total_elements {
@@ -634,7 +638,42 @@ async fn fetch_all_patient_records(
         }
 
         let missing_total = observed_total_elements.is_some_and(|total| total > collected.len());
-        if page_len == 0 || new_unique == 0 {
+
+        // Strict 1-based servers return empty on page=0; probe page=1 before concluding empty.
+        if page == 0 && page_len == 0 {
+            if meta.total_elements == Some(0)
+                || meta.total_pages == Some(0)
+                || meta.last == Some(true)
+            {
+                return Ok(RecordsFetch::Complete(collected));
+            }
+            if pages_fetched >= max_pages {
+                return Ok(RecordsFetch::Incomplete);
+            }
+            one_based = true;
+            page += 1;
+            continue;
+        }
+
+        // 1-based servers that clamp page=0 to page=1 repeat page 1 records when page=1 is fetched;
+        // switch to 1-based indexing and advance to page=2 when more pages may exist.
+        if page == 1 && !one_based && new_unique == 0 && page_len > 0 {
+            one_based = true;
+            let may_have_more = missing_total
+                || meta.last == Some(false)
+                || meta.total_pages.is_some_and(|tp| tp > 1)
+                || (page_len >= page_size && observed_total_elements.is_none());
+            if may_have_more {
+                if pages_fetched >= max_pages {
+                    return Ok(RecordsFetch::Incomplete);
+                }
+                page += 1;
+                continue;
+            }
+            return Ok(RecordsFetch::Complete(collected));
+        }
+
+        if page_len == 0 {
             return Ok(if missing_total {
                 RecordsFetch::Incomplete
             } else {
@@ -642,7 +681,19 @@ async fn fetch_all_patient_records(
             });
         }
 
-        if meta.last == Some(true) || meta.total_pages.is_some_and(|tp| page + 1 >= tp) {
+        if new_unique == 0 {
+            // Fail closed when repeated full pages appear with unknown total.
+            return Ok(
+                if missing_total || (page_len >= page_size && observed_total_elements.is_none()) {
+                    RecordsFetch::Incomplete
+                } else {
+                    RecordsFetch::Complete(collected)
+                },
+            );
+        }
+
+        let current_page_1based = if one_based { page } else { page + 1 };
+        if meta.last == Some(true) || meta.total_pages.is_some_and(|tp| current_page_1based >= tp) {
             return Ok(if missing_total {
                 RecordsFetch::Incomplete
             } else {
@@ -651,7 +702,7 @@ async fn fetch_all_patient_records(
         }
 
         let more_by_meta =
-            meta.last == Some(false) || meta.total_pages.is_some_and(|tp| page + 1 < tp);
+            meta.last == Some(false) || meta.total_pages.is_some_and(|tp| current_page_1based < tp);
         let need_next_page = missing_total
             || more_by_meta
             || (page_len >= page_size && observed_total_elements.is_none());
@@ -659,9 +710,10 @@ async fn fetch_all_patient_records(
         if !need_next_page {
             return Ok(RecordsFetch::Complete(collected));
         }
-        if page + 1 >= max_pages {
+        if pages_fetched >= max_pages {
             return Ok(RecordsFetch::Incomplete);
         }
+        page += 1;
     }
 
     Ok(RecordsFetch::Incomplete)

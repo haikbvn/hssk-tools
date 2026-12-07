@@ -2593,3 +2593,385 @@ async fn autofill_online_respects_run_lock() {
         .unwrap_err();
     assert!(matches!(err, NexaError::AlreadyRunning));
 }
+
+#[tokio::test]
+async fn autofill_online_handles_one_based_clamping_server_with_and_without_total_elements() {
+    use wiremock::matchers::body_string_contains;
+
+    struct OneBasedClampingResponder {
+        page1: Vec<serde_json::Value>,
+        page2: Vec<serde_json::Value>,
+        include_meta: bool,
+    }
+
+    impl Respond for OneBasedClampingResponder {
+        fn respond(&self, request: &Request) -> ResponseTemplate {
+            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+            let page = body["page"].as_u64().unwrap_or(0) as usize;
+            let (content, last) = match page {
+                0 | 1 => (self.page1.clone(), false),
+                2 => (self.page2.clone(), true),
+                _ => (Vec::new(), true),
+            };
+            if self.include_meta {
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "data": {
+                        "content": content,
+                        "totalElements": self.page1.len() + self.page2.len(),
+                        "totalPages": 2,
+                        "last": last,
+                    }
+                }))
+            } else {
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "data": {
+                        "content": content,
+                    }
+                }))
+            }
+        }
+    }
+
+    let server = MockServer::start().await;
+    let dir = tempdir().unwrap();
+    let settings = AppSettings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+    let config = make_fast_config(&server.uri());
+    let mapping_svc = HsskMappingService::new(settings).with_workspace_config_dir(None);
+    let module = HealthCheckupModule;
+    let upd_mapping = mapping_svc
+        .load_for_mode(&module, BatchMode::Update, None)
+        .unwrap();
+    let store = Arc::new(SqliteStore::open_in_memory().unwrap());
+
+    // Patient 901 (with totalElements/totalPages): duplicate 20/06/2026 spans page 1 and page 2.
+    let mut pa_page1: Vec<serde_json::Value> = (0..49)
+        .map(|i| {
+            json!({
+                "medicalRecordId": 90000 + i,
+                "examinationDate": format!("{:02}-05-2026", (i % 28) + 1),
+            })
+        })
+        .collect();
+    pa_page1.push(json!({
+        "medicalRecordId": 90049,
+        "examinationDate": "20-06-2026",
+    }));
+    let pa_page2 = vec![
+        json!({
+            "medicalRecordId": 90050,
+            "examinationDate": "20-06-2026",
+        }),
+        json!({
+            "medicalRecordId": 90051,
+            "examinationDate": "21-06-2026",
+        }),
+    ];
+
+    // Patient 902 (without pagination metadata): unique match on 25/06/2026 lives on page 2.
+    let pb_page1: Vec<serde_json::Value> = (0..50)
+        .map(|i| {
+            json!({
+                "medicalRecordId": 91000 + i,
+                "examinationDate": format!("{:02}-05-2026", (i % 28) + 1),
+            })
+        })
+        .collect();
+    let pb_page2 = vec![
+        json!({
+            "medicalRecordId": 91050,
+            "examinationDate": "24-06-2026",
+        }),
+        json!({
+            "medicalRecordId": 91051,
+            "examinationDate": "25-06-2026",
+        }),
+    ];
+
+    Mock::given(method("POST"))
+        .and(path(SEARCH_PATH))
+        .and(body_string_contains("079090006001"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {"content": [{"patientId": 901, "citizenIdentification": "079090006001"}]}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(SEARCH_PATH))
+        .and(body_string_contains("079090006002"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {"content": [{"patientId": 902, "citizenIdentification": "079090006002"}]}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path(MEDICAL_RECORDS_GET_ALL_PATH))
+        .and(body_string_contains("\"patientId\":901"))
+        .respond_with(OneBasedClampingResponder {
+            page1: pa_page1,
+            page2: pa_page2,
+            include_meta: true,
+        })
+        .expect(3)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(MEDICAL_RECORDS_GET_ALL_PATH))
+        .and(body_string_contains("\"patientId\":902"))
+        .respond_with(OneBasedClampingResponder {
+            page1: pb_page1,
+            page2: pb_page2,
+            include_meta: false,
+        })
+        .expect(3)
+        .mount(&server)
+        .await;
+
+    let input_path = dir.path().join("one_based_clamping.xlsx");
+    write_autofill_xlsx(
+        &input_path,
+        &[
+            ("079090006001", "20/06/2026", Some(72), None),
+            ("079090006002", "25/06/2026", Some(74), None),
+        ],
+    );
+
+    let autofill = HsskAutofillService::new(store, mapping_svc, config.clone());
+    let mut client =
+        HsskApiClient::new("test-token", config, CancellationToken::new(), None).unwrap();
+    let summary = autofill
+        .autofill_with_mapping_online(&module, &input_path, None, &upd_mapping, &mut client)
+        .await
+        .unwrap();
+
+    assert_eq!(summary.total_rows, 2);
+    assert_eq!(summary.matched, 1);
+    assert_eq!(summary.matched_online, 1);
+    assert_eq!(summary.unmatched, 1);
+
+    let mut out_wb = open_workbook_auto(&summary.output_path).unwrap();
+    let rows: Vec<Vec<Data>> = out_wb
+        .worksheet_range("Dữ liệu")
+        .unwrap()
+        .rows()
+        .map(|r| r.to_vec())
+        .collect();
+    assert_eq!(rows[1][3], Data::Empty);
+    assert_eq!(rows[2][3], Data::Float(91051.0));
+}
+
+#[tokio::test]
+async fn autofill_online_handles_strict_one_based_empty_page0() {
+    use wiremock::matchers::body_string_contains;
+
+    struct StrictOneBasedResponder {
+        page1: Vec<serde_json::Value>,
+        page2: Vec<serde_json::Value>,
+    }
+
+    impl Respond for StrictOneBasedResponder {
+        fn respond(&self, request: &Request) -> ResponseTemplate {
+            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+            let page = body["page"].as_u64().unwrap_or(0) as usize;
+            let content = match page {
+                1 => self.page1.clone(),
+                2 => self.page2.clone(),
+                _ => Vec::new(),
+            };
+            ResponseTemplate::new(200).set_body_json(json!({
+                "data": {
+                    "content": content,
+                }
+            }))
+        }
+    }
+
+    let server = MockServer::start().await;
+    let dir = tempdir().unwrap();
+    let settings = AppSettings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+    let config = make_fast_config(&server.uri());
+    let mapping_svc = HsskMappingService::new(settings).with_workspace_config_dir(None);
+    let module = HealthCheckupModule;
+    let upd_mapping = mapping_svc
+        .load_for_mode(&module, BatchMode::Update, None)
+        .unwrap();
+    let store = Arc::new(SqliteStore::open_in_memory().unwrap());
+
+    let pa_page1: Vec<serde_json::Value> = (0..50)
+        .map(|i| {
+            json!({
+                "medicalRecordId": 92000 + i,
+                "examinationDate": format!("{:02}-05-2026", (i % 28) + 1),
+            })
+        })
+        .collect();
+    let pa_page2 = vec![
+        json!({
+            "medicalRecordId": 92050,
+            "examinationDate": "24-06-2026",
+        }),
+        json!({
+            "medicalRecordId": 92051,
+            "examinationDate": "25-06-2026",
+        }),
+    ];
+
+    Mock::given(method("POST"))
+        .and(path(SEARCH_PATH))
+        .and(body_string_contains("079090007001"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {"content": [{"patientId": 911, "citizenIdentification": "079090007001"}]}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(SEARCH_PATH))
+        .and(body_string_contains("079090007002"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {"content": [{"patientId": 912, "citizenIdentification": "079090007002"}]}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path(MEDICAL_RECORDS_GET_ALL_PATH))
+        .and(body_string_contains("\"patientId\":911"))
+        .respond_with(StrictOneBasedResponder {
+            page1: pa_page1,
+            page2: pa_page2,
+        })
+        .expect(3)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(MEDICAL_RECORDS_GET_ALL_PATH))
+        .and(body_string_contains("\"patientId\":912"))
+        .respond_with(StrictOneBasedResponder {
+            page1: Vec::new(),
+            page2: Vec::new(),
+        })
+        .expect(2)
+        .mount(&server)
+        .await;
+
+    let input_path = dir.path().join("strict_one_based.xlsx");
+    write_autofill_xlsx(
+        &input_path,
+        &[
+            ("079090007001", "25/06/2026", Some(72), None),
+            ("079090007002", "26/06/2026", Some(74), None),
+        ],
+    );
+
+    let autofill = HsskAutofillService::new(store, mapping_svc, config.clone());
+    let mut client =
+        HsskApiClient::new("test-token", config, CancellationToken::new(), None).unwrap();
+    let summary = autofill
+        .autofill_with_mapping_online(&module, &input_path, None, &upd_mapping, &mut client)
+        .await
+        .unwrap();
+
+    assert_eq!(summary.total_rows, 2);
+    assert_eq!(summary.matched, 1);
+    assert_eq!(summary.matched_online, 1);
+    assert_eq!(summary.unmatched, 1);
+
+    let mut out_wb = open_workbook_auto(&summary.output_path).unwrap();
+    let rows: Vec<Vec<Data>> = out_wb
+        .worksheet_range("Dữ liệu")
+        .unwrap()
+        .rows()
+        .map(|r| r.to_vec())
+        .collect();
+    assert_eq!(rows[1][3], Data::Float(92051.0));
+    assert_eq!(rows[2][3], Data::Empty);
+}
+
+#[tokio::test]
+async fn autofill_online_fails_closed_on_repeated_full_pages_without_total_elements() {
+    use wiremock::matchers::body_string_contains;
+
+    struct RepeatedFullPageResponder;
+
+    impl Respond for RepeatedFullPageResponder {
+        fn respond(&self, _request: &Request) -> ResponseTemplate {
+            let mut content: Vec<serde_json::Value> = (0..49)
+                .map(|i| {
+                    json!({
+                        "medicalRecordId": 93000 + i,
+                        "examinationDate": format!("{:02}-05-2026", (i % 28) + 1),
+                    })
+                })
+                .collect();
+            content.push(json!({
+                "medicalRecordId": 93049,
+                "examinationDate": "17-06-2026",
+            }));
+            ResponseTemplate::new(200).set_body_json(json!({
+                "data": {
+                    "content": content,
+                }
+            }))
+        }
+    }
+
+    let server = MockServer::start().await;
+    let dir = tempdir().unwrap();
+    let settings = AppSettings::with_dirs(dir.path().join("data"), dir.path().join("cfg"));
+    let config = make_fast_config(&server.uri());
+    let mapping_svc = HsskMappingService::new(settings).with_workspace_config_dir(None);
+    let module = HealthCheckupModule;
+    let upd_mapping = mapping_svc
+        .load_for_mode(&module, BatchMode::Update, None)
+        .unwrap();
+    let store = Arc::new(SqliteStore::open_in_memory().unwrap());
+
+    Mock::given(method("POST"))
+        .and(path(SEARCH_PATH))
+        .and(body_string_contains("079090008001"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {"content": [{"patientId": 921, "citizenIdentification": "079090008001"}]}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(MEDICAL_RECORDS_GET_ALL_PATH))
+        .and(body_string_contains("\"patientId\":921"))
+        .respond_with(RepeatedFullPageResponder)
+        .expect(3)
+        .mount(&server)
+        .await;
+
+    let input_path = dir.path().join("repeated_full_pages.xlsx");
+    write_autofill_xlsx(
+        &input_path,
+        &[("079090008001", "17/06/2026", Some(70), None)],
+    );
+
+    let autofill = HsskAutofillService::new(store, mapping_svc, config.clone());
+    let mut client =
+        HsskApiClient::new("test-token", config, CancellationToken::new(), None).unwrap();
+    let summary = autofill
+        .autofill_with_mapping_online(&module, &input_path, None, &upd_mapping, &mut client)
+        .await
+        .unwrap();
+
+    assert_eq!(summary.total_rows, 1);
+    assert_eq!(summary.matched, 0);
+    assert_eq!(summary.matched_online, 0);
+    assert_eq!(summary.unmatched, 1);
+
+    let mut out_wb = open_workbook_auto(&summary.output_path).unwrap();
+    let rows: Vec<Vec<Data>> = out_wb
+        .worksheet_range("Dữ liệu")
+        .unwrap()
+        .rows()
+        .map(|r| r.to_vec())
+        .collect();
+    assert_eq!(rows[1][3], Data::Empty);
+}
