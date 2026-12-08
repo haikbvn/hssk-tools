@@ -177,7 +177,9 @@ boundaries and contributor workflows.
 
 ## Packaging (macOS DMG + Windows Installer)
 
-Native 3-target builds run in GitHub Actions ([`.github/workflows/build.yml`](.github/workflows/build.yml)):
+Native 3-target builds run in GitHub Actions ([`.github/workflows/release.yml`](.github/workflows/release.yml)),
+with PR/`main` lint, security audit, and cross-platform tests in
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml):
 Windows (`x86_64-pc-windows-msvc`), macOS Apple Silicon (`aarch64-apple-darwin`), and macOS Intel
 (`x86_64-apple-darwin`). Installers are attached to tagged releases.
 

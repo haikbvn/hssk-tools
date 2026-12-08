@@ -48,11 +48,13 @@ cargo test --workspace --locked
 Also verify the GUI shell isolation boundary (the portal-agnostic shell must never reference HSSK):
 
 ```bash
-! grep -rn "nexa_tool_hssk\|hososuckhoe" crates/nexa-gui/src/shell/
+! grep -rniE "nexa_tool_hssk|hososuckhoe" crates/nexa-gui/src/shell/
 ```
 
-GitHub Actions ([`.github/workflows/build.yml`](.github/workflows/build.yml)) runs formatting,
-clippy, tests, and native release packaging on Linux, macOS (Apple Silicon + Intel), and Windows.
+GitHub Actions runs formatting, clippy, `cargo-deny`, and tests on Linux, macOS Apple Silicon, and
+Windows ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)), plus 3-target release verification
+and native packaging on `v*` tags and manual dispatch
+([`.github/workflows/release.yml`](.github/workflows/release.yml)).
 
 ## 8-Crate Architecture & Dependency Boundaries
 

@@ -268,20 +268,18 @@ reader::read_rows          # Excel -> raw rows, validates mapped columns exist +
 
 ## Packaging & CI
 
-3-target release matrix in [`.github/workflows/build.yml`](.github/workflows/build.yml):
+CI and 3-target release packaging are split across two workflows:
 
-- **Linux lint (`lint`)**: runs `cargo fmt --all -- --check` and
-  `cargo clippy --workspace --exclude nexa-gui --locked --all-targets -- -D warnings`.
-- **macOS (`macos-arm64`, `macos-intel`)**: runs full `cargo clippy --workspace --locked --all-targets -- -D warnings`,
-  `cargo test --workspace --locked`, and release build; `packaging/macos/make_app.sh` assembles and
-  ad-hoc signs `dist/Nexa.app` (`Info.plist.in` with `CFBundleIdentifier = com.haikbvn.nexa`,
-  `nexa-gui` + `nexa` binaries, `icon.icns`, full `config/` tree, `momo.png`), verifies binary arch
-  via `lipo -archs`, and `packaging/make_dmg.sh` builds `out/Nexa-<ver>-<arch>.dmg`
-  (`apple-silicon` / `intel`, `--volname "Nexa"`).
-- **Windows (`windows`)**: `crates/nexa-gui/build.rs` embeds `packaging/assets/icon.ico` and Nexa
-  version metadata via `winresource`; CI runs full `clippy` + `cargo test --workspace --locked`,
-  stages `nexa-gui.exe` + `nexa.exe` into `dist\nexa-gui\`, and compiles `packaging/nexa_gui.iss`
-  (`AppId={{8C4E9A21-5F3B-4D72-A19E-3E6B0C4F8D12}`) into `out/Nexa-Setup-<ver>.exe`.
+- **CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml))**: triggered on code pushes to `main` (path-filtered), pull requests, `workflow_dispatch`, and a weekly Monday schedule (with PR concurrency cancellation):
+  - `lint` (`ubuntu-latest`): `cargo fmt --all -- --check`, case-insensitive shell isolation check, `bash -n` on macOS packaging scripts, non-GUI `cargo clippy --workspace --exclude nexa-gui --locked --all-targets -- -D warnings`, and `cargo nextest` + doc-tests.
+  - `security-audit` (`ubuntu-latest`): `cargo-deny` check (`deny.toml`, also runs on the weekly schedule).
+  - `test` (`windows-latest`, `macos-15` `macos-arm64`): full `cargo clippy --workspace --locked --all-targets -- -D warnings` and `cargo nextest run --workspace --locked`.
+- **Release ([`.github/workflows/release.yml`](.github/workflows/release.yml))**: triggered on `v*` tag pushes and `workflow_dispatch`:
+  - `preflight` (`ubuntu-latest`): verifies `Cargo.toml` `[workspace.package].version` matches `v*` tag, runs `cargo fmt`, shell isolation check, `bash -n`, and `cargo-deny`.
+  - `build` (gated on `preflight`):
+    - **macOS (`macos-15` `macos-arm64` + `macos-intel`)**: `macos-arm64` runs full `clippy` + `cargo nextest`; `macos-intel` cross-compiles natively for `x86_64-apple-darwin` and executes test binaries under Rosetta 2 via `CARGO_TARGET_X86_64_APPLE_DARWIN_RUNNER`. `packaging/macos/make_app.sh` assembles and ad-hoc signs `dist/Nexa.app` (`Info.plist.in` with `CFBundleIdentifier = com.haikbvn.nexa`, `nexa-gui` + `nexa` binaries, `icon.icns`, full `config/` tree, `momo.png`), verifies binary arch via `lipo -archs`, and `packaging/make_dmg.sh` builds `out/Nexa-<ver>-<arch>.dmg` (`apple-silicon` / `intel`, `--volname "Nexa"`).
+    - **Windows (`windows-latest`)**: `crates/nexa-gui/build.rs` embeds `packaging/assets/icon.ico` and Nexa version metadata via `winresource`; runs full `clippy` + `cargo nextest`, stages `nexa-gui.exe` + `nexa.exe` into `dist\nexa-gui\`, and compiles `packaging/nexa_gui.iss` (`AppId={{8C4E9A21-5F3B-4D72-A19E-3E6B0C4F8D12}`) into `out/Nexa-Setup-<ver>.exe`.
+  - `publish` (gated on `[preflight, build]`, `v*` tags only): creates the GitHub Release and attaches `.dmg` and `.exe` installers.
 
 ## Notes
 

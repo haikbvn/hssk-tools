@@ -1,0 +1,129 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "deny.toml"
+      - "rust-toolchain.toml"
+      - "config/**"
+      - "assets/**"
+      - "packaging/**"
+      - ".github/workflows/ci.yml"
+      - "tests/**"
+  pull_request:
+    paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "deny.toml"
+      - "rust-toolchain.toml"
+      - "config/**"
+      - "assets/**"
+      - "packaging/**"
+      - ".github/workflows/ci.yml"
+      - "tests/**"
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  NEXA_DISABLE_OS_KEYRING: "1"
+
+jobs:
+  lint:
+    name: rust lint
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: linux-ci
+          cache-on-failure: "true"
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+
+      - name: Rustfmt check
+        run: cargo fmt --all -- --check
+
+      - name: Shell isolation check
+        run: "! grep -rniE \"nexa_tool_hssk|hososuckhoe\" crates/nexa-gui/src/shell/"
+
+      - name: Packaging script syntax check
+        run: bash -n packaging/macos/make_app.sh && bash -n packaging/make_dmg.sh
+
+      - name: Clippy check (workspace excluding gui)
+        run: cargo clippy --workspace --exclude nexa-gui --locked --all-targets -- -D warnings
+
+      - name: Test (workspace excluding gui)
+        run: |
+          cargo nextest run --workspace --exclude nexa-gui --locked --no-fail-fast
+          cargo test --doc --workspace --exclude nexa-gui --locked
+
+  security-audit:
+    name: security & license audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa  # v2.1.5
+        with:
+          command: check
+
+  test:
+    name: test (${{ matrix.label }})
+    if: github.event_name != 'schedule'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            label: windows
+          - os: macos-15
+            label: macos-arm64
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ${{ matrix.label }}-ci
+          cache-on-failure: "true"
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+
+      - name: Clippy check
+        run: cargo clippy --workspace --locked --all-targets -- -D warnings
+
+      - name: Run tests
+        run: cargo nextest run --workspace --locked --no-fail-fast

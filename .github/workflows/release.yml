@@ -1,0 +1,216 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  NEXA_DISABLE_OS_KEYRING: "1"
+
+jobs:
+  preflight:
+    name: preflight & security audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Extract version & verify release tag
+        id: ver
+        shell: bash
+        run: |
+          VER="$(awk '
+            /^\[workspace\.package\]/ { in_ws=1; next }
+            /^\[/ { in_ws=0 }
+            in_ws && /^version[[:space:]]*=/ {
+              split($0, parts, "\"")
+              print parts[2]
+              exit
+            }
+          ' Cargo.toml)"
+          if [[ -z "$VER" ]]; then
+            echo "::error::Could not extract [workspace.package] version from Cargo.toml"
+            exit 1
+          fi
+          if [[ "${GITHUB_REF:-}" == refs/tags/* ]]; then
+            TAG_VER="${GITHUB_REF_NAME#v}"
+            if [[ "$TAG_VER" != "$VER" ]]; then
+              echo "::error::Release tag '${GITHUB_REF_NAME}' (${TAG_VER}) does not match Cargo.toml version (${VER})"
+              exit 1
+            fi
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          components: rustfmt
+
+      - name: Rustfmt check
+        run: cargo fmt --all -- --check
+
+      - name: Shell isolation check
+        run: "! grep -rniE \"nexa_tool_hssk|hososuckhoe\" crates/nexa-gui/src/shell/"
+
+      - name: Packaging script syntax check
+        run: bash -n packaging/macos/make_app.sh && bash -n packaging/make_dmg.sh
+
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa  # v2.1.5
+        with:
+          command: check
+
+  build:
+    name: build (${{ matrix.label }})
+    needs: preflight
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # Intel (x86_64) macOS is cross-compiled natively on the macos-15 ARM64 runner
+        # and test binaries execute under Rosetta 2 via CARGO_TARGET_X86_64_APPLE_DARWIN_RUNNER.
+        include:
+          - os: windows-latest
+            label: windows
+            components: clippy
+            extra_target: ""
+            cargo_target: ""
+            dmg_arch: ""
+          - os: macos-15
+            label: macos-arm64
+            components: clippy
+            extra_target: ""
+            cargo_target: ""
+            dmg_arch: apple-silicon
+          - os: macos-15
+            label: macos-intel
+            components: ""
+            extra_target: x86_64-apple-darwin
+            cargo_target: x86_64-apple-darwin
+            dmg_arch: intel
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          components: ${{ matrix.components }}
+          targets: ${{ matrix.extra_target }}
+
+      - name: Ensure Rosetta 2 (Intel cross-build)
+        if: matrix.label == 'macos-intel'
+        run: |
+          if [[ ! -f /Library/Apple/usr/share/rosetta/rosetta ]]; then
+            softwareupdate --install-rosetta --agree-to-license || true
+          fi
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ${{ matrix.label }}-release
+          cache-on-failure: "true"
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+
+      # --- Clippy & Tests ---
+      - name: Clippy & tests (native targets)
+        if: matrix.label != 'macos-intel'
+        run: |
+          cargo clippy --workspace --locked --all-targets -- -D warnings
+          cargo nextest run --workspace --locked --no-fail-fast
+
+      - name: Run tests (macOS Intel via Rosetta)
+        if: matrix.label == 'macos-intel'
+        env:
+          CARGO_TARGET_X86_64_APPLE_DARWIN_RUNNER: arch -x86_64
+        run: cargo nextest run --workspace --locked --target x86_64-apple-darwin --no-fail-fast
+
+      # --- Release Build ---
+      - name: Build release binaries
+        shell: bash
+        run: |
+          if [[ -n "${{ matrix.cargo_target }}" ]]; then
+            cargo build --release --locked --workspace --target "${{ matrix.cargo_target }}"
+          else
+            cargo build --release --locked --workspace
+          fi
+
+      # --- Windows Packaging ---
+      - name: Stage binaries & build installer (Windows)
+        if: matrix.label == 'windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist\nexa-gui | Out-Null
+          Copy-Item target\release\nexa-gui.exe, target\release\nexa.exe dist\nexa-gui\ -Force
+
+          $iscc = Get-Command iscc.exe -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source
+          if (-not $iscc) {
+            $defaultIscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            if (Test-Path $defaultIscc) {
+              $iscc = $defaultIscc
+            } else {
+              choco install innosetup -y --no-progress
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              $iscc = $defaultIscc
+            }
+          }
+          & $iscc "/DMyAppVersion=${{ needs.preflight.outputs.version }}" packaging\nexa_gui.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # --- macOS Packaging ---
+      - name: Bundle .app & build DMG (macOS)
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
+        run: |
+          VER="${{ needs.preflight.outputs.version }}"
+          if [[ -n "${{ matrix.cargo_target }}" ]]; then
+            bash packaging/macos/make_app.sh "$VER" "${{ matrix.cargo_target }}"
+          else
+            bash packaging/macos/make_app.sh "$VER"
+          fi
+          if ! command -v create-dmg >/dev/null 2>&1; then
+            brew install create-dmg
+          fi
+          bash packaging/make_dmg.sh "$VER" "${{ matrix.dmg_arch }}"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nexa-gui-${{ matrix.label }}
+          path: out/*
+          retention-days: 14
+
+  publish:
+    name: publish release
+    needs: [preflight, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: startsWith(github.ref, 'refs/tags/')
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+
+      - uses: softprops/action-gh-release@718ea10b132b3b2eba29c1007bb80653f286566b  # v3.0.1
+        with:
+          generate_release_notes: true
+          files: |
+            artifacts/**/*.dmg
+            artifacts/**/*.exe
