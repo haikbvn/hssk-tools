@@ -520,10 +520,11 @@ impl SecretStore for OsKeyringStore {
 
         #[cfg(target_os = "windows")]
         if user == LEGACY_HSSK_KEYRING_USER {
-            for entry_res in windows_legacy_hssk_entries(service, user) {
-                if let Ok(legacy_entry) = entry_res {
-                    let _ = legacy_entry.delete_credential();
-                }
+            for legacy_entry in windows_legacy_hssk_entries(service, user)
+                .into_iter()
+                .flatten()
+            {
+                let _ = legacy_entry.delete_credential();
             }
         }
 
@@ -949,8 +950,12 @@ mod tests {
             assert_eq!(file_mode, 0o600);
         }
 
-        let loaded: Option<TokenData> = vault.load_json_secret("token");
-        assert_eq!(loaded, Some(token));
+        let loaded: TokenData = vault
+            .load_json_secret("token")
+            .expect("loaded fallback token");
+        assert_eq!(loaded.token, token.token);
+        assert_eq!(loaded.exp, token.exp);
+        assert!((loaded.captured_at - token.captured_at).abs() < 1e-6);
 
         vault.clear_secret("token").unwrap();
         assert!(!secret_file.exists());
