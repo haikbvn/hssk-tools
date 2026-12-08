@@ -394,6 +394,7 @@ fn template_four_row_and_failed_rows_one_row_round_trip_cleanly() {
             mode: TemplateMode::Create,
             examples: true,
             protect: false,
+            brand_label: Some("HSSK"),
         },
     )
     .unwrap();

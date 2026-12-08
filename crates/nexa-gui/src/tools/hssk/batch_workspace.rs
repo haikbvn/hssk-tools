@@ -1058,6 +1058,7 @@ impl BatchWorkspaceView {
                             mode: tpl_mode,
                             examples: true,
                             protect: true,
+                            brand_label: Some("HSSK"),
                         },
                         TemplateCatalogOptions::default(),
                         active_token.as_deref().map(|z| z.as_str()),

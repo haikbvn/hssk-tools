@@ -697,6 +697,7 @@ impl ReportSink for FailedRowsSink {
             FailedRowsOptions {
                 data_sheet_name: ctx.mapping.sheet.as_deref(),
                 header_row: ctx.mapping.header_row,
+                brand_label: (!ctx.tool_id.trim().is_empty()).then_some(ctx.tool_id),
             },
         )?;
         Ok(())

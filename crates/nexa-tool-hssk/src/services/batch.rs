@@ -184,6 +184,7 @@ impl HsskBatchService {
             mode,
             examples,
             protect,
+            brand_label: Some("HSSK"),
         };
         let catalog_data =
             if mode == TemplateMode::Create && !module.template_catalog_keys().is_empty() {
@@ -275,6 +276,10 @@ impl HsskBatchService {
         catalog_opts: TemplateCatalogOptions,
         transport_res: Result<Option<DynTransport<'_>>, NexaError>,
     ) -> Result<TemplateGenerationResult, NexaError> {
+        let mut options = options;
+        if options.brand_label.is_none() {
+            options.brand_label = Some("HSSK");
+        }
         let module = self.registry.resolve(module_id)?;
         ensure_template_mode_supported(&*module, options.mode)?;
 

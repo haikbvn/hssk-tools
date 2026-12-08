@@ -51,6 +51,7 @@ pub struct FailedRowEntry<'a> {
 pub struct FailedRowsOptions<'a> {
     pub data_sheet_name: Option<&'a str>,
     pub header_row: usize,
+    pub brand_label: Option<&'a str>,
 }
 
 fn collect_ordered_headers(entries: &[FailedRowEntry<'_>]) -> Vec<String> {
@@ -194,15 +195,27 @@ fn extract_identifier_label(raw_row: &RawRow) -> String {
     format!("Dòng gốc {}", raw_row.row_index)
 }
 
+struct ErrorSummaryContext<'a> {
+    failed_rows: &'a [FailedRowEntry<'a>],
+    sorted_indices: &'a [usize],
+    orig_col_count: usize,
+    data_sheet_name: &'a str,
+    summary_sheet_name: &'a str,
+    first_data_excel_row: usize,
+    brand_label: Option<&'a str>,
+}
+
 fn build_error_summary_sheet(
     wb: &mut Workbook,
-    failed_rows: &[FailedRowEntry<'_>],
-    sorted_indices: &[usize],
-    orig_col_count: usize,
-    data_sheet_name: &str,
-    summary_sheet_name: &str,
-    first_data_excel_row: usize,
+    ctx: &ErrorSummaryContext<'_>,
 ) -> Result<(), XlsxError> {
+    let failed_rows = ctx.failed_rows;
+    let sorted_indices = ctx.sorted_indices;
+    let orig_col_count = ctx.orig_col_count;
+    let data_sheet_name = ctx.data_sheet_name;
+    let summary_sheet_name = ctx.summary_sheet_name;
+    let first_data_excel_row = ctx.first_data_excel_row;
+    let brand_label = ctx.brand_label;
     let ws = wb.add_worksheet();
     ws.set_name(summary_sheet_name)?;
     configure_summary_sheet_page(ws, TAB_GUIDE);
@@ -218,7 +231,11 @@ fn build_error_summary_sheet(
     ws.set_row_height(2, 22.0)?;
     let fmt_hero = hero_title_format(TAB_ERROR);
     let fmt_sub = hero_subtitle_format();
-    ws.merge_range(1, 1, 1, 4, "TỔNG HỢP DÒNG LỖI — HSSK", &fmt_hero)?;
+    let hero_title = match brand_label.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(label) => format!("TỔNG HỢP DÒNG LỖI — {}", label.to_uppercase()),
+        None => "TỔNG HỢP DÒNG LỖI".to_string(),
+    };
+    ws.merge_range(1, 1, 1, 4, &hero_title, &fmt_hero)?;
     ws.merge_range(
         2,
         1,
@@ -468,12 +485,15 @@ pub fn write_failed_rows_with_options(
 
     build_error_summary_sheet(
         &mut wb,
-        failed_rows,
-        &sorted_indices,
-        headers.len(),
-        actual_data_sheet,
-        summary_sheet_name,
-        first_data_excel_row,
+        &ErrorSummaryContext {
+            failed_rows,
+            sorted_indices: &sorted_indices,
+            orig_col_count: headers.len(),
+            data_sheet_name: actual_data_sheet,
+            summary_sheet_name,
+            first_data_excel_row,
+            brand_label: options.brand_label,
+        },
     )
     .map_err(|e| NexaError::Excel(format!("Failed to build error summary sheet: {e}")))?;
 
@@ -564,7 +584,7 @@ mod tests {
             .rows()
             .flat_map(|r| r.iter().map(|c| c.to_string()))
             .collect();
-        assert!(text.iter().any(|s| s == "TỔNG HỢP DÒNG LỖI — HSSK"));
+        assert!(text.iter().any(|s| s == "TỔNG HỢP DÒNG LỖI"));
         assert!(text.iter().any(|s| s.contains("Tổng số dòng lỗi: 3")));
         assert!(text.iter().any(|s| s == "Lỗi parse"));
         assert!(text.iter().any(|s| s == "Dòng 2 →"));
@@ -655,6 +675,7 @@ mod tests {
             FailedRowsOptions {
                 data_sheet_name: Some("Danh sách KSK"),
                 header_row: 3,
+                brand_label: None,
             },
         )
         .unwrap()
@@ -712,6 +733,7 @@ mod tests {
             FailedRowsOptions {
                 data_sheet_name: Some("Tóm tắt lỗi"),
                 header_row: 1,
+                brand_label: None,
             },
         )
         .unwrap()
@@ -735,6 +757,7 @@ mod tests {
             FailedRowsOptions {
                 data_sheet_name: Some("Bad:Sheet*Name"),
                 header_row: 1,
+                brand_label: None,
             },
         )
         .unwrap()
@@ -744,5 +767,41 @@ mod tests {
             wb_fallback.sheet_names(),
             &["Dữ liệu".to_string(), "Tóm tắt lỗi".to_string()]
         );
+    }
+
+    #[test]
+    fn failed_rows_summary_title_renders_explicit_brand_label() {
+        let dir = tempdir().unwrap();
+        let headers = vec!["Mã định danh".to_string(), "Mạch".to_string()];
+
+        let mut r2 = IndexMap::new();
+        r2.insert("Mã định danh".into(), CellValue::String("001".into()));
+        r2.insert("Mạch".into(), CellValue::String("bad".into()));
+        let raw2 = RawRow::new(2, headers, r2);
+        let entries = vec![FailedRowEntry {
+            raw_row: &raw2,
+            diagnostic: "Lỗi parse".to_string(),
+        }];
+
+        let out_path = dir.path().join("branded_failed_rows.xlsx");
+        write_failed_rows_with_options(
+            &out_path,
+            &entries,
+            FailedRowsOptions {
+                data_sheet_name: None,
+                header_row: 1,
+                brand_label: Some("DEMO"),
+            },
+        )
+        .unwrap()
+        .unwrap();
+
+        let mut wb = open_workbook_auto(&out_path).unwrap();
+        let summary = wb.worksheet_range("Tóm tắt lỗi").unwrap();
+        let text: Vec<String> = summary
+            .rows()
+            .flat_map(|r| r.iter().map(|c| c.to_string()))
+            .collect();
+        assert!(text.iter().any(|s| s == "TỔNG HỢP DÒNG LỖI — DEMO"));
     }
 }

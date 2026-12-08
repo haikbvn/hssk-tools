@@ -103,6 +103,7 @@ pub struct TemplateOptions {
     pub mode: TemplateMode,
     pub examples: bool,
     pub protect: bool,
+    pub brand_label: Option<&'static str>,
 }
 
 impl Default for TemplateOptions {
@@ -111,6 +112,7 @@ impl Default for TemplateOptions {
             mode: TemplateMode::Create,
             examples: true,
             protect: true,
+            brand_label: None,
         }
     }
 }
@@ -882,6 +884,7 @@ struct GuideContext<'a> {
     id_col_letter: &'a str,
     has_freeze_two_cols: bool,
     examples: bool,
+    brand_label: Option<&'a str>,
 }
 
 fn build_guide_sheet(wb: &mut Workbook, ctx: &GuideContext<'_>) -> Result<(), XlsxError> {
@@ -929,24 +932,25 @@ fn build_guide_sheet(wb: &mut Workbook, ctx: &GuideContext<'_>) -> Result<(), Xl
         .set_align(FormatAlign::Right)
         .set_align(FormatAlign::VerticalCenter);
 
-    let (hero_title, mode_subtitle) = match mode {
+    let (base_hero_title, mode_subtitle) = match mode {
         TemplateMode::Create => (
-            "HƯỚNG DẪN SỬ DỤNG — MẪU NHẬP LIỆU HSSK",
+            "HƯỚNG DẪN SỬ DỤNG — MẪU NHẬP LIỆU",
             "Tạo mới hồ sơ (Create)",
         ),
         TemplateMode::Update => (
-            "HƯỚNG DẪN SỬ DỤNG — MẪU CẬP NHẬT HỒ SƠ HSSK",
+            "HƯỚNG DẪN SỬ DỤNG — MẪU CẬP NHẬT HỒ SƠ",
             "Cập nhật hồ sơ (Update)",
         ),
-        TemplateMode::Delete => (
-            "HƯỚNG DẪN SỬ DỤNG — MẪU XOÁ HỒ SƠ HSSK",
-            "Xoá hồ sơ (Delete)",
-        ),
+        TemplateMode::Delete => ("HƯỚNG DẪN SỬ DỤNG — MẪU XOÁ HỒ SƠ", "Xoá hồ sơ (Delete)"),
+    };
+    let hero_title = match ctx.brand_label.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(label) => format!("{base_hero_title} {label}"),
+        None => base_hero_title.to_string(),
     };
 
     guide.set_row_height(1, 27.75)?;
     guide.set_row_height(2, 21.75)?;
-    guide.merge_range(1, 1, 1, 5, hero_title, &fmt_hero_title)?;
+    guide.merge_range(1, 1, 1, 5, &hero_title, &fmt_hero_title)?;
     guide.merge_range(
         2,
         1,
@@ -1214,6 +1218,7 @@ fn build_workbook(
     mode: TemplateMode,
     examples: bool,
     protect: bool,
+    brand_label: Option<&str>,
 ) -> Result<Workbook, XlsxError> {
     let mut wb = Workbook::new();
     let default_fmt = Format::new().set_font_name(FONT_NAME).set_font_size(10.0);
@@ -1444,6 +1449,7 @@ fn build_workbook(
             id_col_letter: &id_col_letter,
             has_freeze_two_cols,
             examples,
+            brand_label,
         },
     )?;
 
@@ -2679,6 +2685,7 @@ pub fn make_template_with_catalogs(
             options.mode,
             options.examples,
             options.protect,
+            options.brand_label,
         )
     }
     .map_err(|e| NexaError::Config(format!("Failed to build Excel template: {e}")))?;
@@ -2711,6 +2718,7 @@ pub fn make_template(
             mode,
             examples,
             protect,
+            brand_label: None,
         },
     )
 }
@@ -2890,5 +2898,186 @@ mod tests {
             let joined: String = runs.iter().map(|(s, _)| *s).collect();
             assert_eq!(joined, input, "non-lossless split for {input:?}");
         }
+    }
+
+    #[test]
+    fn guide_sheet_hero_title_is_neutral_by_default_and_appends_brand_label() {
+        use std::collections::HashSet;
+
+        use calamine::{Reader, open_workbook_auto};
+        use indexmap::IndexMap;
+        use serde_json::Value;
+        use tempfile::tempdir;
+
+        use crate::mapping::IdentifierSpec;
+        use crate::schema::{
+            field_by_id_from_fields, patient_detail_targets_from_fields,
+            record_info_targets_from_fields, validate_payload_against_schema,
+        };
+
+        static FIELDS: [FieldMeta; 2] = [
+            FieldMeta {
+                id: "identifier.medicalIdentifierCode",
+                api_path: "medicalIdentifierCode",
+                section: FieldSection::Identifier,
+                group: FieldGroup::PatientId,
+                kind: FieldKind::String,
+                default_value: FieldDefault::None,
+                is_desc: false,
+                is_money: false,
+                soft_range: None,
+                export_source: ExportSource::ListSummary,
+                label_vi: "Mã định danh",
+                label_en: "Identifier",
+                hint_vi: "",
+                range_label_vi: "",
+                examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+            },
+            FieldMeta {
+                id: "recordInfo.medicalRecordId",
+                api_path: "medicalRecordId",
+                section: FieldSection::RecordInfo,
+                group: FieldGroup::PatientId,
+                kind: FieldKind::Integer,
+                default_value: FieldDefault::None,
+                is_desc: false,
+                is_money: false,
+                soft_range: None,
+                export_source: ExportSource::ListSummary,
+                label_vi: "Mã hồ sơ",
+                label_en: "Record ID",
+                hint_vi: "",
+                range_label_vi: "",
+                examples: [ExampleVal::EMPTY, ExampleVal::EMPTY],
+            },
+        ];
+
+        struct MinimalSchema;
+        impl RecordSchema for MinimalSchema {
+            fn module_id(&self) -> &'static str {
+                "minimal-test"
+            }
+            fn fields(&self) -> &'static [FieldMeta] {
+                &FIELDS
+            }
+            fn record_info_targets(&self) -> HashSet<&'static str> {
+                record_info_targets_from_fields(&FIELDS)
+            }
+            fn patient_detail_targets(&self) -> HashSet<&'static str> {
+                patient_detail_targets_from_fields(&FIELDS)
+            }
+            fn field_by_id(&self, id: &str) -> Option<&'static FieldMeta> {
+                field_by_id_from_fields(&FIELDS, id)
+            }
+            fn validate_payload(&self, payload: &Value) -> Result<(), NexaError> {
+                validate_payload_against_schema(self, payload)
+            }
+        }
+
+        let mut columns = IndexMap::new();
+        columns.insert(
+            "Mã định danh".to_string(),
+            ColumnSpec {
+                target: "medicalIdentifierCode".to_string(),
+                col_type: ColumnType::Str,
+                required: true,
+                out_format: "%d/%m/%Y %H:%M:%S".to_string(),
+                default_time: None,
+                options: Vec::new(),
+                strict: None,
+            },
+        );
+        columns.insert(
+            "Mã hồ sơ".to_string(),
+            ColumnSpec {
+                target: "medicalRecordId".to_string(),
+                col_type: ColumnType::Int,
+                required: false,
+                out_format: "%d/%m/%Y %H:%M:%S".to_string(),
+                default_time: None,
+                options: Vec::new(),
+                strict: None,
+            },
+        );
+        let mapping = MappingConfig {
+            sheet: None,
+            header_row: 2,
+            identifier: IdentifierSpec {
+                column: "Mã định danh".to_string(),
+            },
+            columns,
+            computed: Default::default(),
+            search: Default::default(),
+            defaults: Default::default(),
+        };
+
+        let dir = tempdir().unwrap();
+        let read_guide_texts = |path: &Path| -> Vec<String> {
+            let mut wb = open_workbook_auto(path).unwrap();
+            let guide = wb.worksheet_range("Hướng dẫn").unwrap();
+            guide
+                .rows()
+                .flat_map(|r| r.iter().map(|c| c.to_string()))
+                .collect()
+        };
+
+        // 1. Default (`brand_label: None`) renders neutral title
+        let neutral_path = dir.path().join("neutral.xlsx");
+        make_template_with_catalogs(
+            &neutral_path,
+            &mapping,
+            &MinimalSchema,
+            None,
+            TemplateOptions::default(),
+        )
+        .unwrap();
+        let neutral_text = read_guide_texts(&neutral_path);
+        assert!(
+            neutral_text
+                .iter()
+                .any(|s| s == "HƯỚNG DẪN SỬ DỤNG — MẪU NHẬP LIỆU")
+        );
+
+        // 2. Whitespace-only `brand_label` also renders neutral title
+        let blank_path = dir.path().join("blank.xlsx");
+        make_template_with_catalogs(
+            &blank_path,
+            &mapping,
+            &MinimalSchema,
+            None,
+            TemplateOptions {
+                brand_label: Some("   "),
+                ..TemplateOptions::default()
+            },
+        )
+        .unwrap();
+        let blank_text = read_guide_texts(&blank_path);
+        assert!(
+            blank_text
+                .iter()
+                .any(|s| s == "HƯỚNG DẪN SỬ DỤNG — MẪU NHẬP LIỆU")
+        );
+
+        // 3. Explicit `brand_label: Some("DEMO")` appends ` DEMO`
+        let demo_path = dir.path().join("demo.xlsx");
+        make_template_with_catalogs(
+            &demo_path,
+            &mapping,
+            &MinimalSchema,
+            None,
+            TemplateOptions {
+                mode: TemplateMode::Create,
+                examples: false,
+                protect: false,
+                brand_label: Some("DEMO"),
+            },
+        )
+        .unwrap();
+        let demo_text = read_guide_texts(&demo_path);
+        assert!(
+            demo_text
+                .iter()
+                .any(|s| s == "HƯỚNG DẪN SỬ DỤNG — MẪU NHẬP LIỆU DEMO")
+        );
     }
 }

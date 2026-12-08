@@ -663,6 +663,7 @@ async fn cmd_template(
                 mode: template_mode,
                 examples: !no_examples,
                 protect: !no_protect,
+                brand_label: Some("HSSK"),
             },
             TemplateCatalogOptions {
                 refresh_catalogs,

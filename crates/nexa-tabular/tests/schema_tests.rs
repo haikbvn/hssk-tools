@@ -2461,6 +2461,7 @@ columns:
             mode: TemplateMode::Create,
             examples: true,
             protect: true,
+            brand_label: None,
         },
     )
     .unwrap();
@@ -2615,6 +2616,7 @@ columns:
             mode: TemplateMode::Delete,
             examples: true,
             protect: true,
+            brand_label: None,
         },
     )
     .unwrap();
@@ -2647,6 +2649,7 @@ columns:
             mode: TemplateMode::Create,
             examples: true,
             protect: false,
+            brand_label: None,
         },
     )
     .unwrap();
@@ -2985,6 +2988,7 @@ columns:
             mode: TemplateMode::Create,
             examples: true,
             protect: true,
+            brand_label: None,
         },
     )
     .unwrap();
@@ -3435,6 +3439,7 @@ columns:
             mode: TemplateMode::Create,
             examples: true,
             protect: true,
+            brand_label: None,
         },
     )
     .unwrap();
@@ -3917,6 +3922,7 @@ columns:
             mode: TemplateMode::Create,
             examples: true,
             protect: false,
+            brand_label: None,
         },
     )
     .unwrap();

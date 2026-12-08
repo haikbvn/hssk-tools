@@ -1723,6 +1723,7 @@ async fn generate_template_async_syncs_caches_refreshes_and_falls_back_gracefull
                 mode: TemplateMode::Delete,
                 examples: false,
                 protect: false,
+                brand_label: Some("HSSK"),
             },
             TemplateCatalogOptions::default(),
             Some("tok"),
