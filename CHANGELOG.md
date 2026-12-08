@@ -1,6 +1,6 @@
 # Changelog
 
-## v2.0.0 — Unreleased
+## v2.0.0 — 2026-12-08
 
 ### Nexa: Multi-tool Rust & GPUI desktop rewrite
 
@@ -34,6 +34,11 @@
   tracking, live Vietnamese/English language switching (no restart required), UI zoom,
   drag-and-drop Excel loading, a GUI *Retry pending* (`--retry-pending`) toggle, and refreshed
   Preferences, User Guide, Legal, Support Bundle, Sponsor, and About dialogs.
+- **`PENDING_VERIFY` operator review (`nexa hssk pending` + GUI review dialog)** — inspect
+  uncertain write-ahead create attempts against read-only portal evidence before marking them done
+  or resetting them for retry.
+- **Refreshed in-app updater** — compact sidebar update card, release-notes details modal,
+  menu-bar Check for Updates action, and fail-closed SHA-256 verified GitHub Releases downloads.
 - **Removed Polar licensing** — Nexa is free to run without a Polar license key or online license
   check.
 
