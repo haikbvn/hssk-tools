@@ -33,7 +33,7 @@ use nexa_platform::secrets::{
     Credentials, InMemorySecretStore, KR_SERVICE, OtpCode, ProviderSecretVault, SecretStore,
     TokenData, decode_exp, mask,
 };
-use nexa_platform::support_bundle::{build_support_bundle, sanitize_support_yaml};
+use nexa_platform::support_bundle::build_support_bundle;
 use nexa_platform::ui_settings::{
     BatchUiDefaults, Language, ThemePreference, UiSettings, clamp_ui_zoom,
 };
@@ -1515,6 +1515,8 @@ fn rotating_redacting_writer_redacts_tokens_and_rotates_backups() {
 #[test]
 fn maintenance_and_support_bundle_skip_symlinks_and_redact_defaults_and_events() {
     use std::os::unix::fs::symlink;
+
+    use nexa_platform::support_bundle::sanitize_support_yaml;
 
     let dir = tempdir().unwrap();
     let outside = dir.path().join("outside");
