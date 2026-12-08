@@ -221,7 +221,7 @@ impl WorkspaceShellView {
                     }
                     cx.notify();
                 }
-                SettingsEvent::TabChanged(_) => {
+                SettingsEvent::TabChanged => {
                     cx.notify();
                 }
                 SettingsEvent::OpenReportsRoot => {

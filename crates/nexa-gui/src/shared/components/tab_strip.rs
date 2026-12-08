@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
@@ -154,12 +152,6 @@ impl<T: Clone + PartialEq> WorkspaceTabState<T> {
         true
     }
 
-    /// Convenience helper to close the currently active tab (e.g. for `Cmd+W` / `Ctrl+W`).
-    pub fn close_active(&mut self) -> bool {
-        let active = self.active.clone();
-        self.close(&active)
-    }
-
     pub fn can_go_back(&self) -> bool {
         self.cursor > 0
     }
@@ -263,7 +255,7 @@ struct NavHistoryConfig {
 }
 
 /// Linear-for-macOS 38px frameless titlebar hosting traffic-light padding, window drag,
-/// sidebar toggle, Back/Forward buttons, rounded 26px workspace tabs, and optional `+` / trailing slots.
+/// sidebar toggle, Back/Forward buttons, rounded 26px workspace tabs, and an optional `+` slot.
 #[derive(IntoElement)]
 pub struct TitlebarTabStrip {
     leading_zone_width: Option<DefiniteLength>,
@@ -272,7 +264,6 @@ pub struct TitlebarTabStrip {
     tabs: Vec<WorkspaceTabItem>,
     center_title: Option<SharedString>,
     plus_slot: Option<AnyElement>,
-    trailing: Option<AnyElement>,
 }
 
 impl Default for TitlebarTabStrip {
@@ -290,7 +281,6 @@ impl TitlebarTabStrip {
             tabs: Vec::new(),
             center_title: None,
             plus_slot: None,
-            trailing: None,
         }
     }
 
@@ -350,12 +340,6 @@ impl TitlebarTabStrip {
     /// Optional `+` button or dropdown menu placed immediately after the tab strip.
     pub fn plus_slot(mut self, slot: impl IntoElement) -> Self {
         self.plus_slot = Some(slot.into_any_element());
-        self
-    }
-
-    /// Optional right-aligned accessory placed at the trailing edge of the titlebar.
-    pub fn trailing(mut self, trailing: impl IntoElement) -> Self {
-        self.trailing = Some(trailing.into_any_element());
         self
     }
 }
@@ -674,7 +658,6 @@ impl RenderOnce for TitlebarTabStrip {
                         .window_control_area(WindowControlArea::Drag),
                 )
             })
-            .when_some(self.trailing, |this, trailing| this.child(trailing))
     }
 }
 
@@ -765,7 +748,6 @@ mod tests {
 
         // Last remaining tab cannot be closed.
         assert!(!state.close(&"settings"));
-        assert!(!state.close_active());
         assert_eq!(state.open_tabs(), &["settings"]);
 
         // Closing an unknown tab returns false.

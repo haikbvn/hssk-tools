@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -47,7 +45,7 @@ pub enum SettingsEvent {
         theme_changed: bool,
         zoom_changed: bool,
     },
-    TabChanged(SettingsTab),
+    TabChanged,
     OpenReportsRoot,
     PurgeOldReports,
     ExportSupportBundle,
@@ -261,14 +259,6 @@ impl SettingsView {
             self.tracker.run_snapshot = snap;
         }
         cx.notify();
-    }
-
-    pub fn active_tab(&self) -> SettingsTab {
-        self.active_tab
-    }
-
-    pub fn active_tab_label(&self) -> &'static str {
-        tab_label(self.lang, self.active_tab)
     }
 
     pub fn is_dirty(&self, cx: &App) -> bool {
@@ -1233,7 +1223,7 @@ impl Render for SettingsView {
                 };
                 if this.active_tab != next {
                     this.active_tab = next;
-                    cx.emit(SettingsEvent::TabChanged(next));
+                    cx.emit(SettingsEvent::TabChanged);
                     cx.notify();
                 }
             }))

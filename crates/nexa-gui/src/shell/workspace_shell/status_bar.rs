@@ -10,7 +10,7 @@ use nexa_platform::ui_settings::ThemePreference;
 
 use crate::i18n::{TextKey, tr};
 use crate::shared::dialogs::sponsor::open_sponsor_dialog;
-use crate::shell::controllers::UpdateBannerState as UpdateState;
+use crate::shell::controllers::UpdateState;
 use crate::shell::update_widget::{
     format_version_tag, open_update_details_dialog, render_sidebar_update_footer,
 };

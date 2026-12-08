@@ -2,4 +2,4 @@ pub mod history;
 pub mod updater;
 
 pub use history::{HistoryController, HistoryEvent};
-pub use updater::{UpdateBannerState, UpdaterController, UpdaterEvent};
+pub use updater::{UpdateState, UpdaterController, UpdaterEvent};

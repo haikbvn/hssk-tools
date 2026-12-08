@@ -2,7 +2,6 @@ use crate::i18n::keys::TextKey;
 
 pub fn tr_vi(key: TextKey) -> &'static str {
     match key {
-        TextKey::AppTitle => "Nexa",
         TextKey::AppSubtitle => "Bộ công cụ máy tính để bàn dạng mô-đun",
         TextKey::LangSwitchLabel => "EN",
 
@@ -31,7 +30,6 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         TextKey::TermsDecline => "Không đồng ý (Thoát)",
 
         // Login
-        TextKey::LoginTitle => "Đăng nhập cổng HSSK",
         TextKey::LoginSubtitle => "Xác thực trực tiếp hai bước với hệ thống Hồ sơ sức khỏe.",
         TextKey::StepCredentials => "1. Tài khoản",
         TextKey::StepOtp => "2. Mã OTP",
@@ -41,7 +39,6 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         TextKey::PasswordPlaceholder => "Nhập mật khẩu cổng HSSK",
         TextKey::SignInCta => "Tiếp tục nhận mã OTP",
         TextKey::SigningInCta => "Đang xác thực tài khoản…",
-        TextKey::OtpTitle => "Nhập mã xác thực OTP",
         TextKey::OtpSentHintPrefix => "Mã OTP đã được gửi tới số:",
         TextKey::OtpLabel => "Mã OTP (giữ nguyên số 0 ở đầu nếu có)",
         TextKey::OtpPlaceholder => "Nhập mã 6 chữ số",
@@ -50,7 +47,6 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         TextKey::VerifyingOtpCta => "Đang kiểm tra OTP…",
         TextKey::BackCta => "Quay lại",
         TextKey::ResendOtpCta => "Gửi lại OTP",
-        TextKey::ContinueOfflineCta => "Tiếp tục ngoại tuyến (Kiểm tra / Tạo file mẫu)",
         TextKey::CancelSwitchCta => "Hủy, quay lại phiên hiện tại",
         TextKey::AuthErrTitle => "Không thể hoàn tất đăng nhập",
         TextKey::HsskSignInCta => "Đăng nhập HSSK…",
@@ -58,7 +54,6 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         TextKey::HsskSwitchAccountDialogTitle => "Đổi tài khoản HSSK",
 
         // Grouped Navigation Rail & Tool Categories
-        TextKey::NavGroupClinical => "Hồ sơ lâm sàng",
         TextKey::NavGroupTools => "Công cụ",
         TextKey::NavCategoryPortalIntegrations => "Cổng tích hợp",
         TextKey::NavCategoryLocalUtilities => "Tiện ích ngoại tuyến",
@@ -69,10 +64,6 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         TextKey::NavSettings => "Cài đặt",
 
         // Tool Manager placeholder
-        TextKey::ToolManagerPlaceholderTitle => "Quản lý công cụ",
-        TextKey::ToolManagerPlaceholderDesc => {
-            "Trình quản lý bật/tắt, ghim và sắp xếp công cụ sẽ có sẵn trong bước hoàn thiện Quản lý công cụ."
-        }
 
         // Workspace header & safety stepper
         TextKey::GuiAlreadyRunning => "Nexa đang chạy. Vui lòng dùng cửa sổ đang mở.",
@@ -89,15 +80,12 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         TextKey::RetryProfileCta => "Thử tải hồ sơ",
         TextKey::SwitchAccountCta => "Đổi tài khoản…",
         TextKey::SignOutCta => "Đăng xuất",
-        TextKey::SignInHeaderCta => "Đăng nhập",
         TextKey::DryRunSafetyPill => "Chạy thử an toàn",
         TextKey::LiveModeSafetyPill => "Chế độ gửi thật",
 
         // Menus & toolbar
         TextKey::MenuFile => "Tệp",
         TextKey::MenuOpenFile => "Mở tệp…",
-        TextKey::MenuOpenExcel => "Chọn file Excel…",
-        TextKey::MenuOpenRecent => "Mở gần đây",
         TextKey::MenuRecentEmpty => "(chưa có file nào)",
         TextKey::MenuOpenReportsRoot => "Mở thư mục báo cáo (tất cả các lần chạy)",
         TextKey::MenuPurgeReports => "Xoá báo cáo cũ…",
@@ -116,15 +104,11 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         TextKey::FooterSponsor => "Ủng hộ nhà phát triển…",
 
         // Data & Run control cards
-        TextKey::GroupData => "1 · Dữ liệu Excel",
-        TextKey::GroupRun => "2 · Thiết lập & Chạy",
         TextKey::BtnChooseExcel => "Chọn file Excel…",
         TextKey::LblNoFile => "Chưa chọn file — kéo thả file .xlsx vào đây",
-        TextKey::DropZonePrompt => "Kéo thả file Excel (.xlsx / .xlsm) vào đây hoặc bấm Chọn file",
         TextKey::BtnRecentFiles => "Gần đây",
         TextKey::BtnTemplate => "Mẫu Excel…",
         TextKey::BtnOpenMapping => "Mở file mapping",
-        TextKey::BtnValidate => "Kiểm tra",
         TextKey::BtnAutofillRecordId => "Tự điền Mã hồ sơ",
         TextKey::TipAutofillRecordId => {
             "Đối chiếu ngoại tuyến với lịch sử các lần tạo hồ sơ trước đây để điền sẵn cột Mã hồ sơ vào bản sao mới."
@@ -142,13 +126,11 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         }
         TextKey::BtnOpenAutofilled => "Mở file đã điền",
         TextKey::DropInvalidFile => "Chỉ hỗ trợ file bảng tính Excel (.xlsx hoặc .xlsm).",
-        TextKey::LblMode => "Chế độ:",
         TextKey::ModeCreate => "Tạo mới",
         TextKey::ModeUpdate => "Cập nhật",
         TextKey::ModeDelete => "Xoá",
         TextKey::LblDelay => "Độ trễ (s):",
         TextKey::LblLimit => "Giới hạn (0 = tất cả):",
-        TextKey::ChkDryRun => "Chạy thử (không gửi)",
         TextKey::ChkRetryPending => "Gửi lại dòng chờ xác minh",
         TextKey::TipRetryPending => {
             "Chỉ bật sau khi bạn đã kiểm tra trên website hososuckhoe.com.vn và chắc chắn các hồ sơ ở trạng thái 'Cần kiểm tra lại' chưa tồn tại — nếu đã tồn tại, gửi lại sẽ tạo trùng!"
@@ -231,9 +213,6 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         TextKey::BannerProductionDelete => {
             "Đang ở chế độ GỬI THẬT — sẽ XOÁ VĨNH VIỄN hồ sơ y tế trên hososuckhoe.com.vn"
         }
-        TextKey::TipMode => {
-            "Tạo hồ sơ mới, Cập nhật hoặc Xoá hồ sơ có sẵn (Cập nhật/Xoá cần cột Mã hồ sơ)."
-        }
         TextKey::TipDelay => {
             "Số giây chờ giữa các dòng (0.2–10.0s). Tăng lên nếu máy chủ giới hạn tốc độ."
         }
@@ -241,7 +220,6 @@ pub fn tr_vi(key: TextKey) -> &'static str {
             "Chỉ xử lý tối đa số dòng này (0 = tất cả). Tiện cho lần chạy thử nhanh."
         }
         TextKey::TipDryRun => "Khi bật, không gửi gì cả — chỉ dựng và ghi dữ liệu để kiểm tra.",
-        TextKey::TipChooseExcel => "Chọn file Excel cần tải lên.",
         TextKey::TipValidate => "Kiểm tra file ngoại tuyến — không gọi mạng.",
         TextKey::TipStop => "Dừng sau dòng đang xử lý.",
         TextKey::TipStartReady => "Bắt đầu xử lý file đã chọn.",
@@ -289,9 +267,6 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         TextKey::BtnExportCsv => "Xuất CSV…",
         TextKey::BtnOpenResults => "Mở bảng kết quả",
         TextKey::BtnOpenFailedRows => "Mở file dòng lỗi",
-        TextKey::TipOpenFailedRows => {
-            "Mở bảng tính failed_rows.xlsx chỉ gồm các dòng gặp lỗi kèm cột lý do."
-        }
         TextKey::BtnOpenReport => "Mở thư mục báo cáo",
         TextKey::CtxCopyCell => "Sao chép ô",
         TextKey::CtxCopyRow => "Sao chép dòng",
@@ -310,14 +285,9 @@ pub fn tr_vi(key: TextKey) -> &'static str {
             "Máy chủ đang bận hoặc tạm thời không thể kết nối. Chờ vài phút và nhấn Bắt đầu lại — các hàng đã gửi sẽ được tự động bỏ qua."
         }
         TextKey::MsgRunCancelled => "Đã hủy chạy.",
-        TextKey::LogTokenLow => "⚠ Token đăng nhập sắp hết hạn — đăng nhập lại nếu lô dữ liệu lớn.",
-        TextKey::LogTokenExpired => "⛔ Token đăng nhập đã hết hạn — vui lòng đăng nhập lại.",
 
         // Run History view
         TextKey::HistoryTitle => "Lịch sử chạy",
-        TextKey::HistorySubtitle => {
-            "Tra cứu các lần chạy thử và thực thi đã lưu trong cơ sở dữ liệu cục bộ (nexa.db)."
-        }
         TextKey::HistoryRefresh => "Làm mới",
         TextKey::HistoryFilterAll => "Tất cả",
         TextKey::HistoryFilterDryRun => "Chạy thử",
@@ -333,8 +303,6 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         TextKey::HistoryEmptyDesc => "Chạy thử hoặc thực thi một công cụ để lưu lịch sử tại đây.",
         TextKey::HistoryColTime => "Thời gian",
         TextKey::HistoryColTool => "Công cụ",
-        TextKey::HistoryColModule => "Phân hệ",
-        TextKey::HistoryColMode => "Chế độ",
         TextKey::HistoryColCounts => "Kết quả (OK / Lỗi / Bỏ qua)",
         TextKey::HistoryColActions => "Tệp kết quả",
         TextKey::HistoryBadgeAborted => "Đã dừng giữa chừng",
@@ -354,7 +322,6 @@ pub fn tr_vi(key: TextKey) -> &'static str {
             "Chế độ xoá cần cột Mã hồ sơ trong cấu hình cập nhật (mapping.update.yaml)."
         }
         TextKey::UpdateLink => "Tải về",
-        TextKey::UpdateDownloadInstall => "Tải về & Cài đặt",
         TextKey::UpdateDownloaded => "Đã tải và xác minh xong bản cập nhật.",
         TextKey::UpdateVerifyFailed => {
             "Bản cập nhật tải về không xác minh được — hãy thử lại hoặc tải thủ công."
@@ -364,7 +331,6 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         }
         TextKey::UpdateOpenInBrowser => "Mở trong trình duyệt",
         TextKey::UpdateCancel => "Hủy tải",
-        TextKey::UpdateInstallWinTitle => "Cài đặt bản cập nhật",
         TextKey::UpdateInstallWinConfirm => {
             "Trình cài đặt sẽ mở và ứng dụng này sẽ đóng để hoàn tất cập nhật.\n\nTiếp tục?"
         }
@@ -393,7 +359,6 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         TextKey::UpdateDownloadFailedShort => "Tải cập nhật thất bại",
 
         // Dialogs
-        TextKey::DlgConfirmPushTitle => "Xác nhận gửi dữ liệu thật",
         TextKey::MsgConfirmPushCreate => {
             "Thao tác này sẽ TẠO hồ sơ y tế THẬT trên hososuckhoe.com.vn.\n\nTiếp tục?"
         }
@@ -404,19 +369,12 @@ pub fn tr_vi(key: TextKey) -> &'static str {
             "Thao tác này sẽ XOÁ VĨNH VIỄN hồ sơ y tế trên hososuckhoe.com.vn.\n\nTiếp tục?"
         }
         TextKey::MsgNotValidatedWarn => "⚠ File này chưa được kiểm tra.\n\n",
-        TextKey::BtnConfirmPush => "Xác nhận",
         TextKey::BtnCancel => "Hủy",
         TextKey::BtnOk => "OK",
-        TextKey::BtnApply => "Áp dụng",
         TextKey::BtnClose => "Đóng",
-        TextKey::BtnYes => "Có",
-        TextKey::BtnNo => "Không",
 
-        TextKey::DlgPrefsTitle => "Cài đặt",
         TextKey::TabGeneral => "Chung",
-        TextKey::TabRecordDefaults => "Cài đặt hồ sơ",
         TextKey::GrpRunDefaults => "Cài đặt chạy mặc định (nạp khi khởi động)",
-        TextKey::GrpAppSettings => "Ứng dụng",
         TextKey::LblDelayRows => "Độ trễ giữa các hàng (s):",
         TextKey::LblRowLimit => "Giới hạn hàng (0 = tất cả):",
         TextKey::ChkDryRunDefault => "Chạy thử mặc định (không gửi)",
@@ -437,17 +395,14 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         TextKey::GrpRecordDefaults => "Giá trị mặc định của hồ sơ",
         TextKey::TipFacilityLocked => "Gắn theo tài khoản đang đăng nhập — không thể sửa tại đây.",
         TextKey::PhNotLoggedIn => "(chưa đăng nhập)",
-        TextKey::BtnRestoreRunDefaults => "Khôi phục cài đặt chạy",
         TextKey::BtnRestoreRecordDefaults => "Khôi phục cài đặt hồ sơ",
         TextKey::MsgPrefsApplied => "Đã lưu cài đặt.",
-        TextKey::DlgDiscardTitle => "Thay đổi chưa lưu",
         TextKey::MsgDiscardChanges => {
             "Bạn có thay đổi chưa lưu trong Cài đặt.\nBỏ các thay đổi này?"
         }
         TextKey::BtnDiscard => "Bỏ thay đổi",
         TextKey::BtnKeepEditing => "Tiếp tục chỉnh sửa",
 
-        TextKey::GuideTitle => "Nexa — Hướng dẫn sử dụng",
         TextKey::LegalInfoTitle => "Nexa — Pháp lý & Bảo mật",
         TextKey::TabTerms => "Điều khoản sử dụng",
         TextKey::TabPrivacy => "Chính sách bảo mật",
@@ -489,7 +444,6 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         TextKey::TooltipForward => "Đi tới",
         TextKey::TooltipNewTab => "Mở thẻ",
         TextKey::NavGroupHelp => "Hỗ trợ & Pháp lý",
-        TextKey::LblValidatedBadge => "Đã kiểm tra",
         TextKey::BtnLoadAutofilled => "Dùng file đã điền & Kiểm tra",
 
         // Safety switch & results
@@ -500,7 +454,6 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         TextKey::TooltipSplitView => "Chế độ chia đôi Nhật ký / Bảng",
         TextKey::TooltipToggleInspector => "Ẩn/hiện chi tiết dòng",
         TextKey::InspectorTitle => "Chi tiết hàng",
-        TextKey::InspectorNoSelection => "Chọn một hàng trong bảng để xem thông báo đầy đủ.",
         TextKey::InspectorDetailHeading => "Thông báo chi tiết",
         TextKey::InspectorCopyMessage => "Sao chép ghi chú",
         TextKey::InspectorCopyRow => "Sao chép dòng",
@@ -512,7 +465,6 @@ pub fn tr_vi(key: TextKey) -> &'static str {
 
         // Inline Settings
         TextKey::SettingsTitle => "Cài đặt",
-        TextKey::SettingsSubtitle => "Tuỳ chỉnh giao diện, mặc định chạy lô và thông tin pháp lý.",
         TextKey::TabBatchDefaults => "Mặc định chạy lô",
         TextKey::TabLegalSupport => "Pháp lý & Hỗ trợ",
         TextKey::GrpAppearance => "Giao diện & Ngôn ngữ",
@@ -532,19 +484,16 @@ pub fn tr_vi(key: TextKey) -> &'static str {
 
         // Module config, per-tool guide & unified Guide view
         TextKey::TabModuleConfig => "Cấu hình",
-        TextKey::TooltipModuleGuide => "Hướng dẫn công cụ này",
         TextKey::NavGuide => "Hướng dẫn",
         TextKey::GuideTabCore => "Tổng quan & An toàn",
         TextKey::GuideSubtitle => "Tài liệu sử dụng chung và hướng dẫn chi tiết cho từng công cụ",
         TextKey::GuideEmptyTool => "Công cụ này chưa có hướng dẫn riêng.",
         TextKey::BtnOpenUpdateMapping => "Mở mapping cập nhật",
-        TextKey::GrpMappingFiles => "Tệp cấu hình ánh xạ cột",
         TextKey::NoteMappingFiles => {
             "Mở trực tiếp file YAML của công cụ này để chỉnh tên cột Excel, hoặc tải lại sau khi sửa."
         }
 
         // Auth page refinements
-        TextKey::LoginSwitchTitle => "Đổi tài khoản HSSK",
         TextKey::LoginErrEmptyUsername => "Nhập tên đăng nhập.",
         TextKey::LoginErrEmptyPassword => "Nhập mật khẩu.",
         TextKey::LoginErrEmptyOtp => "Nhập mã OTP từ tin nhắn SMS.",
@@ -555,7 +504,6 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         TextKey::BtnConfirmPushDelete => "Xoá hồ sơ thật",
         TextKey::BtnPurgeConfirm => "Xoá báo cáo",
         TextKey::BtnEnableAutoPurge => "Bật tự động xoá",
-        TextKey::BtnInstallAndRestart => "Cài đặt & khởi động lại",
         TextKey::BtnLater => "Để sau",
         TextKey::MenuView => "Hiển thị",
         TextKey::MenuZoomIn => "Phóng to",
@@ -585,7 +533,6 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         }
         TextKey::BtnSignInNow => "Đăng nhập…",
         TextKey::BtnSwitchToLive => "Chuyển sang Gửi thật…",
-        TextKey::BtnLoadFailedRowsRetry => "Nạp file dòng lỗi để chạy lại",
         TextKey::HistoryLoadFailedRows => "Nạp dòng lỗi",
         TextKey::BtnOpenConfig => "Mở cấu hình",
         TextKey::ReadyValidationTitle => "Kiểm tra hợp lệ — sẵn sàng chạy thử",
@@ -597,7 +544,6 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         TextKey::ConfirmLblFacility => "Cơ sở y tế",
         TextKey::ConfirmLblCheck => "Trạng thái kiểm tra",
         TextKey::ConfirmValDryRunPassed => "Đã chạy thử đạt",
-        TextKey::ConfirmValValidatedOk => "Đã kiểm tra hợp lệ",
         TextKey::ConfirmValNotValidated => "Chưa kiểm tra",
         TextKey::InspectorGuidanceHeading => "Hướng dẫn xử lý",
         TextKey::GrpAdvancedYaml => "Cấu hình nâng cao (YAML)",
@@ -643,8 +589,6 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         TextKey::ToolMgrValOfflineAndNetwork => "Ngoại tuyến & Trực tuyến",
         TextKey::ToolMgrLblCli => "Lệnh CLI",
         TextKey::ToolMgrTipCopyCli => "Sao chép lệnh CLI",
-        TextKey::ToolMgrCopiedCli => "Đã sao chép lệnh CLI.",
-        TextKey::ToolMgrLblWorkflows => "Quy trình",
         TextKey::ToolMgrNoWorkflows => "Công cụ đơn quy trình",
         TextKey::ToolMgrSecAuth => "Xác thực",
         TextKey::ToolMgrLblProvider => "Nhà cung cấp",
@@ -697,7 +641,6 @@ pub fn tr_vi(key: TextKey) -> &'static str {
         }
         TextKey::SettingsBtnViewDocuments => "Xem tài liệu…",
         TextKey::SettingsBtnVersionInfo => "Thông tin phiên bản…",
-        TextKey::SettingsDefaultsRestored => "Đã khôi phục cài đặt chung mặc định.",
         TextKey::HsskOpenPortal => "Mở hososuckhoe.com.vn",
         TextKey::CfgMappingReloaded => "Đã tải lại cấu hình ánh xạ từ đĩa.",
         TextKey::ResultsExportCsvTitle => "Xuất kết quả ra CSV",

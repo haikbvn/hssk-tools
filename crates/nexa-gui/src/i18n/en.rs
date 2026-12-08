@@ -2,7 +2,6 @@ use crate::i18n::keys::TextKey;
 
 pub fn tr_en(key: TextKey) -> &'static str {
     match key {
-        TextKey::AppTitle => "Nexa",
         TextKey::AppSubtitle => "Modular Desktop Toolkit",
         TextKey::LangSwitchLabel => "VI",
 
@@ -33,7 +32,6 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::TermsDecline => "Decline & exit",
 
         // Login
-        TextKey::LoginTitle => "Sign in to HSSK Portal",
         TextKey::LoginSubtitle => {
             "Direct two-step portal authentication via API and SMS verification."
         }
@@ -45,7 +43,6 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::PasswordPlaceholder => "Enter portal password",
         TextKey::SignInCta => "Continue & send OTP",
         TextKey::SigningInCta => "Verifying credentials…",
-        TextKey::OtpTitle => "Enter verification code",
         TextKey::OtpSentHintPrefix => "Verification code sent to:",
         TextKey::OtpLabel => "OTP code (leading zeros preserved)",
         TextKey::OtpPlaceholder => "6-digit verification code",
@@ -54,7 +51,6 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::VerifyingOtpCta => "Verifying OTP…",
         TextKey::BackCta => "Back",
         TextKey::ResendOtpCta => "Resend OTP",
-        TextKey::ContinueOfflineCta => "Continue offline (Validate / Template)",
         TextKey::CancelSwitchCta => "Cancel & return to session",
         TextKey::AuthErrTitle => "Sign-in did not complete",
         TextKey::HsskSignInCta => "Sign in to HSSK…",
@@ -62,7 +58,6 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::HsskSwitchAccountDialogTitle => "Switch HSSK account",
 
         // Grouped Navigation Rail & Tool Categories
-        TextKey::NavGroupClinical => "Clinical Workflows",
         TextKey::NavGroupTools => "Tools",
         TextKey::NavCategoryPortalIntegrations => "Portal Integrations",
         TextKey::NavCategoryLocalUtilities => "Local Utilities",
@@ -73,10 +68,6 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::NavSettings => "Settings",
 
         // Tool Manager placeholder
-        TextKey::ToolManagerPlaceholderTitle => "Manage Tools",
-        TextKey::ToolManagerPlaceholderDesc => {
-            "Enabling, pinning, reordering, and resetting tools will be wired in the Tool Manager view."
-        }
 
         // Workspace header & safety stepper
         TextKey::GuiAlreadyRunning => {
@@ -95,15 +86,12 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::RetryProfileCta => "Retry profile",
         TextKey::SwitchAccountCta => "Switch account…",
         TextKey::SignOutCta => "Sign out",
-        TextKey::SignInHeaderCta => "Sign in",
         TextKey::DryRunSafetyPill => "Safe Dry-Run",
         TextKey::LiveModeSafetyPill => "Live mode",
 
         // Menus & toolbar
         TextKey::MenuFile => "File",
         TextKey::MenuOpenFile => "Open File…",
-        TextKey::MenuOpenExcel => "Choose Excel…",
-        TextKey::MenuOpenRecent => "Open recent",
         TextKey::MenuRecentEmpty => "(no recent files)",
         TextKey::MenuOpenReportsRoot => "Open reports folder (all runs)",
         TextKey::MenuPurgeReports => "Purge old reports…",
@@ -122,17 +110,11 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::FooterSponsor => "Support the developer…",
 
         // Data & Run control cards
-        TextKey::GroupData => "1 · Excel Data",
-        TextKey::GroupRun => "2 · Run Controls",
         TextKey::BtnChooseExcel => "Choose Excel…",
         TextKey::LblNoFile => "No file selected — drag & drop an .xlsx here",
-        TextKey::DropZonePrompt => {
-            "Drag & drop an Excel workbook (.xlsx / .xlsm) here or click Choose Excel"
-        }
         TextKey::BtnRecentFiles => "Recent",
         TextKey::BtnTemplate => "Template…",
         TextKey::BtnOpenMapping => "Open mapping",
-        TextKey::BtnValidate => "Validate",
         TextKey::BtnAutofillRecordId => "Autofill Record IDs",
         TextKey::TipAutofillRecordId => {
             "Offline-match against past Create runs to fill blank medicalRecordId cells into a new workbook copy."
@@ -150,13 +132,11 @@ pub fn tr_en(key: TextKey) -> &'static str {
         }
         TextKey::BtnOpenAutofilled => "Open autofilled file",
         TextKey::DropInvalidFile => "Only Excel workbooks (.xlsx or .xlsm) are supported.",
-        TextKey::LblMode => "Mode:",
         TextKey::ModeCreate => "Create",
         TextKey::ModeUpdate => "Update",
         TextKey::ModeDelete => "Delete",
         TextKey::LblDelay => "Delay (s):",
         TextKey::LblLimit => "Limit (0 = all):",
-        TextKey::ChkDryRun => "Dry-run (don't send)",
         TextKey::ChkRetryPending => "Retry pending verification",
         TextKey::TipRetryPending => {
             "Only enable after checking hososuckhoe.com.vn to confirm 'Needs verification' rows do not already exist — otherwise re-sending will create duplicates!"
@@ -235,9 +215,6 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::BannerProductionDelete => {
             "Live mode — this will PERMANENTLY DELETE medical records on hososuckhoe.com.vn"
         }
-        TextKey::TipMode => {
-            "Create new records, Update existing ones, or Delete existing ones (Update/Delete need a Record ID column)."
-        }
         TextKey::TipDelay => {
             "Seconds to wait between rows (0.2–10.0s). Increase if the server rate-limits you."
         }
@@ -247,7 +224,6 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::TipDryRun => {
             "When ticked, nothing is sent — payloads are built and written for inspection only."
         }
-        TextKey::TipChooseExcel => "Choose the Excel file to upload.",
         TextKey::TipValidate => "Check the file offline — no network calls.",
         TextKey::TipStop => "Stop after the row currently being processed.",
         TextKey::TipStartReady => "Start processing the selected file.",
@@ -295,9 +271,6 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::BtnExportCsv => "Export CSV…",
         TextKey::BtnOpenResults => "Open results spreadsheet",
         TextKey::BtnOpenFailedRows => "Open failed rows",
-        TextKey::TipOpenFailedRows => {
-            "Open failed_rows.xlsx containing only failed rows and diagnostic reasons."
-        }
         TextKey::BtnOpenReport => "Open report folder",
         TextKey::CtxCopyCell => "Copy cell",
         TextKey::CtxCopyRow => "Copy row",
@@ -316,16 +289,9 @@ pub fn tr_en(key: TextKey) -> &'static str {
             "The server is busy or temporarily unreachable. Wait a few minutes and press Start again — already-sent rows will be skipped automatically."
         }
         TextKey::MsgRunCancelled => "Run cancelled.",
-        TextKey::LogTokenLow => {
-            "⚠ Login token expires soon — sign in again if your batch is large."
-        }
-        TextKey::LogTokenExpired => "⛔ Login token expired — please sign in again.",
 
         // Run History view
         TextKey::HistoryTitle => "Run History",
-        TextKey::HistorySubtitle => {
-            "Browse dry-run and live runs recorded in the local database (nexa.db)."
-        }
         TextKey::HistoryRefresh => "Refresh",
         TextKey::HistoryFilterAll => "All",
         TextKey::HistoryFilterDryRun => "Dry-run",
@@ -341,8 +307,6 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::HistoryEmptyDesc => "Run a dry-run or live job from any tool to see history here.",
         TextKey::HistoryColTime => "Started",
         TextKey::HistoryColTool => "Tool",
-        TextKey::HistoryColModule => "Module",
-        TextKey::HistoryColMode => "Mode",
         TextKey::HistoryColCounts => "Summary (OK / Failed / Skipped)",
         TextKey::HistoryColActions => "Artifacts",
         TextKey::HistoryBadgeAborted => "Aborted",
@@ -362,7 +326,6 @@ pub fn tr_en(key: TextKey) -> &'static str {
             "Delete mode requires a Record ID column in mapping.update.yaml."
         }
         TextKey::UpdateLink => "Download",
-        TextKey::UpdateDownloadInstall => "Download & install",
         TextKey::UpdateDownloaded => "Update downloaded and verified.",
         TextKey::UpdateVerifyFailed => {
             "The downloaded update failed verification — try again, or download manually."
@@ -372,7 +335,6 @@ pub fn tr_en(key: TextKey) -> &'static str {
         }
         TextKey::UpdateOpenInBrowser => "Open in browser",
         TextKey::UpdateCancel => "Cancel download",
-        TextKey::UpdateInstallWinTitle => "Install update",
         TextKey::UpdateInstallWinConfirm => {
             "The installer will open and this app will close to finish updating.\n\nContinue?"
         }
@@ -401,7 +363,6 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::UpdateDownloadFailedShort => "Download failed",
 
         // Dialogs
-        TextKey::DlgConfirmPushTitle => "Confirm live submission",
         TextKey::MsgConfirmPushCreate => {
             "This will CREATE LIVE medical records on hososuckhoe.com.vn.\n\nProceed?"
         }
@@ -412,19 +373,12 @@ pub fn tr_en(key: TextKey) -> &'static str {
             "This will PERMANENTLY DELETE medical records on hososuckhoe.com.vn.\n\nProceed?"
         }
         TextKey::MsgNotValidatedWarn => "⚠ This file has not been validated yet.\n\n",
-        TextKey::BtnConfirmPush => "Confirm",
         TextKey::BtnCancel => "Cancel",
         TextKey::BtnOk => "OK",
-        TextKey::BtnApply => "Apply",
         TextKey::BtnClose => "Close",
-        TextKey::BtnYes => "Yes",
-        TextKey::BtnNo => "No",
 
-        TextKey::DlgPrefsTitle => "Preferences",
         TextKey::TabGeneral => "General",
-        TextKey::TabRecordDefaults => "Record defaults",
         TextKey::GrpRunDefaults => "Default run settings (loaded at startup)",
-        TextKey::GrpAppSettings => "Application",
         TextKey::LblDelayRows => "Delay between rows (s):",
         TextKey::LblRowLimit => "Row limit (0 = all):",
         TextKey::ChkDryRunDefault => "Dry-run by default (don't send)",
@@ -445,15 +399,12 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::GrpRecordDefaults => "Default record values",
         TextKey::TipFacilityLocked => "Locked to the logged-in account — it cannot be edited here.",
         TextKey::PhNotLoggedIn => "(not logged in)",
-        TextKey::BtnRestoreRunDefaults => "Reset run settings",
         TextKey::BtnRestoreRecordDefaults => "Reset record defaults",
         TextKey::MsgPrefsApplied => "Settings saved.",
-        TextKey::DlgDiscardTitle => "Unsaved changes",
         TextKey::MsgDiscardChanges => "You have unsaved changes in Settings.\nDiscard them?",
         TextKey::BtnDiscard => "Discard changes",
         TextKey::BtnKeepEditing => "Keep editing",
 
-        TextKey::GuideTitle => "Nexa — User Guide",
         TextKey::LegalInfoTitle => "Nexa — Legal & Security",
         TextKey::TabTerms => "Terms of Use",
         TextKey::TabPrivacy => "Privacy Policy",
@@ -495,7 +446,6 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::TooltipForward => "Forward",
         TextKey::TooltipNewTab => "Open tab",
         TextKey::NavGroupHelp => "Help & Legal",
-        TextKey::LblValidatedBadge => "Validated",
         TextKey::BtnLoadAutofilled => "Use autofilled & validate",
 
         // Safety switch & results
@@ -506,7 +456,6 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::TooltipSplitView => "Toggle split logs & table",
         TextKey::TooltipToggleInspector => "Toggle row inspector",
         TextKey::InspectorTitle => "Row details",
-        TextKey::InspectorNoSelection => "Select a row in the table to inspect its full message.",
         TextKey::InspectorDetailHeading => "Full diagnostic message",
         TextKey::InspectorCopyMessage => "Copy message",
         TextKey::InspectorCopyRow => "Copy row",
@@ -518,7 +467,6 @@ pub fn tr_en(key: TextKey) -> &'static str {
 
         // Inline Settings
         TextKey::SettingsTitle => "Settings",
-        TextKey::SettingsSubtitle => "Configure appearance, batch defaults, and legal & support.",
         TextKey::TabBatchDefaults => "Batch defaults",
         TextKey::TabLegalSupport => "Legal & Support",
         TextKey::GrpAppearance => "Appearance & Language",
@@ -538,19 +486,16 @@ pub fn tr_en(key: TextKey) -> &'static str {
 
         // Module config, per-tool guide & unified Guide view
         TextKey::TabModuleConfig => "Config",
-        TextKey::TooltipModuleGuide => "Guide for this tool",
         TextKey::NavGuide => "Guide",
         TextKey::GuideTabCore => "Overview & Safety",
         TextKey::GuideSubtitle => "Shared safety workflow and per-tool documentation",
         TextKey::GuideEmptyTool => "No tool-specific guide is available for this module yet.",
         TextKey::BtnOpenUpdateMapping => "Open update mapping",
-        TextKey::GrpMappingFiles => "Column mapping files",
         TextKey::NoteMappingFiles => {
             "Open this tool's YAML mapping files to match your clinic's Excel columns, or reload after editing."
         }
 
         // Auth page refinements
-        TextKey::LoginSwitchTitle => "Switch HSSK account",
         TextKey::LoginErrEmptyUsername => "Enter your username.",
         TextKey::LoginErrEmptyPassword => "Enter your password.",
         TextKey::LoginErrEmptyOtp => "Enter the OTP code from your SMS.",
@@ -561,7 +506,6 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::BtnConfirmPushDelete => "Delete live records",
         TextKey::BtnPurgeConfirm => "Delete reports",
         TextKey::BtnEnableAutoPurge => "Enable auto-purge",
-        TextKey::BtnInstallAndRestart => "Install & restart",
         TextKey::BtnLater => "Later",
         TextKey::MenuView => "View",
         TextKey::MenuZoomIn => "Zoom In",
@@ -591,7 +535,6 @@ pub fn tr_en(key: TextKey) -> &'static str {
         }
         TextKey::BtnSignInNow => "Sign in…",
         TextKey::BtnSwitchToLive => "Switch to Live mode…",
-        TextKey::BtnLoadFailedRowsRetry => "Load failed rows to retry",
         TextKey::HistoryLoadFailedRows => "Load failed rows",
         TextKey::BtnOpenConfig => "Open config",
         TextKey::ReadyValidationTitle => "Validation passed — ready for dry-run",
@@ -603,7 +546,6 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::ConfirmLblFacility => "Facility",
         TextKey::ConfirmLblCheck => "Check status",
         TextKey::ConfirmValDryRunPassed => "Dry-run passed",
-        TextKey::ConfirmValValidatedOk => "Validated OK",
         TextKey::ConfirmValNotValidated => "Not validated",
         TextKey::InspectorGuidanceHeading => "What to do next",
         TextKey::GrpAdvancedYaml => "Advanced configuration (YAML)",
@@ -651,8 +593,6 @@ pub fn tr_en(key: TextKey) -> &'static str {
         TextKey::ToolMgrValOfflineAndNetwork => "Offline & Network",
         TextKey::ToolMgrLblCli => "CLI command",
         TextKey::ToolMgrTipCopyCli => "Copy CLI command",
-        TextKey::ToolMgrCopiedCli => "CLI command copied.",
-        TextKey::ToolMgrLblWorkflows => "Workflows",
         TextKey::ToolMgrNoWorkflows => "Single-workflow tool",
         TextKey::ToolMgrSecAuth => "Authentication",
         TextKey::ToolMgrLblProvider => "Provider",
@@ -707,7 +647,6 @@ pub fn tr_en(key: TextKey) -> &'static str {
         }
         TextKey::SettingsBtnViewDocuments => "View documents…",
         TextKey::SettingsBtnVersionInfo => "Version info…",
-        TextKey::SettingsDefaultsRestored => "Restored default general settings.",
         TextKey::HsskOpenPortal => "Open hososuckhoe.com.vn",
         TextKey::CfgMappingReloaded => "Reloaded mapping configuration from disk.",
         TextKey::ResultsExportCsvTitle => "Export results to CSV",

@@ -53,10 +53,6 @@ pub enum UpdateState {
     },
 }
 
-/// Backward-compatible type alias preserved for `shell::controllers` re-exports.
-#[allow(dead_code)]
-pub type UpdateBannerState = UpdateState;
-
 /// Events emitted by [`UpdaterController`].
 #[derive(Debug, Clone)]
 pub enum UpdaterEvent {

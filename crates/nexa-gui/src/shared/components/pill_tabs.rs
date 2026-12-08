@@ -1,14 +1,12 @@
-#![allow(dead_code)]
-
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Size, ThemeStyled as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, DefiniteLength, ElementId, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, rems,
+    App, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    rems,
 };
 
 use crate::shared::theme::{SemanticTone, surface_tint, tone_color};
@@ -56,11 +54,6 @@ impl PillTabItem {
         self
     }
 
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-        self
-    }
-
     pub fn warning_dot(mut self, show: bool) -> Self {
         self.warning_dot = show;
         self
@@ -72,7 +65,6 @@ impl PillTabItem {
 #[derive(IntoElement)]
 pub struct PillTabBar {
     items: Vec<PillTabItem>,
-    gap: Option<Pixels>,
     compact: bool,
 }
 
@@ -80,14 +72,8 @@ impl PillTabBar {
     pub fn new(items: Vec<PillTabItem>) -> Self {
         Self {
             items,
-            gap: None,
             compact: false,
         }
-    }
-
-    pub fn gap(mut self, gap: Pixels) -> Self {
-        self.gap = Some(gap);
-        self
     }
 
     /// Compact 24px (1.5rem) height variant (e.g. results sub-bar tabs).
@@ -109,10 +95,6 @@ impl RenderOnce for PillTabBar {
         let warning = theme.warning;
         let radius_md = theme.radius_tokens().md;
         let radius_full = theme.radius_full();
-        let gap: DefiniteLength = self
-            .gap
-            .map(DefiniteLength::from)
-            .unwrap_or_else(|| rems(0.25).into());
 
         let focus_handles: Vec<_> = self
             .items
@@ -156,7 +138,7 @@ impl RenderOnce for PillTabBar {
             .id(container_id)
             .role(Role::TabList)
             .items_center()
-            .gap(gap)
+            .gap(rems(0.25))
             .children(self.items.into_iter().enumerate().map(|(ix, item)| {
                 let active = item.active;
                 let disabled = item.disabled;
@@ -300,11 +282,6 @@ impl SegmentedOption {
 
     pub fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some(icon);
-        self
-    }
-
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
         self
     }
 

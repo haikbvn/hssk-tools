@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tab::{Tab, TabBar};
@@ -120,32 +118,6 @@ pub fn build_guide_tabs(lang: Language, registry: &ToolRegistry) -> Vec<(GuideTa
     tabs
 }
 
-/// Resolve a display label for a [`GuideTab`].
-pub fn guide_tab_label(lang: Language, registry: &ToolRegistry, tab: &GuideTab) -> String {
-    match tab {
-        GuideTab::Core => tr(lang, TextKey::GuideTabCore).to_string(),
-        GuideTab::Tool {
-            tool_id,
-            workflow_id: None,
-        } => registry
-            .get(tool_id)
-            .map(|t| t.display_name(lang).to_string())
-            .unwrap_or_else(|| tool_id.clone()),
-        GuideTab::Tool {
-            tool_id,
-            workflow_id: Some(wf_id),
-        } => registry
-            .get(tool_id)
-            .and_then(|t| {
-                t.workflows(lang)
-                    .into_iter()
-                    .find(|w| w.id == *wf_id)
-                    .map(|w| w.display_name)
-            })
-            .unwrap_or_else(|| wf_id.clone()),
-    }
-}
-
 /// Inline Linear-style User Guide view combining the Nexa Core Guide and dynamic tabs per
 /// registered [`NexaTool`] and its [`WorkflowDescriptor`]s.
 pub struct GuideView {
@@ -178,14 +150,6 @@ impl GuideView {
             cx.emit(GuideEvent::TabChanged);
             cx.notify();
         }
-    }
-
-    pub fn active_tab(&self) -> &GuideTab {
-        &self.active_tab
-    }
-
-    pub fn active_tab_label(&self) -> String {
-        guide_tab_label(self.lang, &self.registry, &self.active_tab)
     }
 
     fn active_sections(&self) -> &'static [GuideSection] {
@@ -390,29 +354,6 @@ mod tests {
                 },
                 "Gộp tài liệu".to_string()
             )
-        );
-
-        assert_eq!(
-            guide_tab_label(
-                Language::En,
-                &registry,
-                &GuideTab::Tool {
-                    tool_id: "pdf-merge".to_string(),
-                    workflow_id: Some("combine".to_string()),
-                }
-            ),
-            "Combine Documents"
-        );
-        assert_eq!(
-            guide_tab_label(
-                Language::En,
-                &registry,
-                &GuideTab::Tool {
-                    tool_id: "unknown".to_string(),
-                    workflow_id: None,
-                }
-            ),
-            "unknown"
         );
     }
 }
