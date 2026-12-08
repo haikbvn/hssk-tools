@@ -48,7 +48,7 @@ impl AppServices {
         tokio_rt: Arc<tokio::runtime::Runtime>,
     ) -> Self {
         let settings = runtime.settings().clone();
-        let gui_tools = Self::build_gui_tools();
+        let gui_tools = GuiToolRegistry::with_builtin_tools();
         Self {
             settings,
             ui_settings: Arc::new(Mutex::new(ui_settings)),
@@ -56,13 +56,6 @@ impl AppServices {
             runtime,
             gui_tools,
         }
-    }
-
-    /// Register all built-in GUI tool plugins in deterministic order.
-    pub fn build_gui_tools() -> GuiToolRegistry {
-        let mut registry = GuiToolRegistry::new();
-        registry.register(Arc::new(crate::tools::hssk::HsskGuiToolPlugin::new()));
-        registry
     }
 
     pub fn registry(&self) -> &ToolRegistry {

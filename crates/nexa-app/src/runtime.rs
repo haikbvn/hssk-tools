@@ -1,6 +1,8 @@
 //! Cross-tool application runtime facade shared by `nexa-cli` and `nexa-gui`.
 
+use std::any::{Any, TypeId};
 use std::borrow::Borrow;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use nexa_platform::config::AppSettings;
@@ -22,7 +24,7 @@ pub struct AppRuntime {
     registry: ToolRegistry,
     tool_manager: ToolManagementService,
     history: HistoryService,
-    hssk: HsskToolRuntime,
+    tool_runtimes: HashMap<TypeId, Arc<dyn Any + Send + Sync>>,
 }
 
 impl AppRuntime {
@@ -82,14 +84,31 @@ impl AppRuntime {
         };
         let tool_manager = ToolManagementService::new(context.clone(), registry.clone());
         let history = HistoryService::new(store);
-        let hssk = HsskToolRuntime::new(context.clone(), hssk_config);
+        let mut tool_runtimes: HashMap<TypeId, Arc<dyn Any + Send + Sync>> = HashMap::new();
+        tool_runtimes.insert(
+            TypeId::of::<HsskToolRuntime>(),
+            Arc::new(HsskToolRuntime::new(context.clone(), hssk_config)),
+        );
         Self {
             context,
             registry,
             tool_manager,
             history,
-            hssk,
+            tool_runtimes,
         }
+    }
+
+    /// Register (or replace) a typed tool runtime handle in [`AppRuntime`].
+    pub fn register_tool_runtime<R: Any + Send + Sync>(&mut self, runtime: R) {
+        self.tool_runtimes
+            .insert(TypeId::of::<R>(), Arc::new(runtime));
+    }
+
+    /// Look up a registered tool runtime handle by concrete type.
+    pub fn tool_runtime<R: Any + Send + Sync>(&self) -> Option<&R> {
+        self.tool_runtimes
+            .get(&TypeId::of::<R>())
+            .and_then(|arc| arc.downcast_ref::<R>())
     }
 
     pub fn settings(&self) -> &AppSettings {
@@ -121,6 +140,65 @@ impl AppRuntime {
     }
 
     pub fn hssk(&self) -> &HsskToolRuntime {
-        &self.hssk
+        self.tool_runtime::<HsskToolRuntime>()
+            .expect("built-in HsskToolRuntime is registered")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use nexa_platform::secrets::InMemorySecretStore;
+    use nexa_platform::storage::SqliteStore;
+    use tempfile::TempDir;
+
+    use super::*;
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct CustomToolRuntime {
+        label: String,
+        limit: usize,
+    }
+
+    #[test]
+    fn register_and_retrieve_custom_tool_runtime_alongside_hssk() {
+        let tmp = TempDir::new().expect("tempdir");
+        let settings = AppSettings::with_dirs(tmp.path().join("data"), tmp.path().join("config"));
+        let store: Arc<dyn StateStore> = Arc::new(SqliteStore::open_in_memory().expect("sqlite"));
+        let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
+        let hssk_config = HsskConfig::from_env(&settings);
+
+        let mut runtime = AppRuntime::with_backends(settings, store, secrets, hssk_config);
+
+        assert!(runtime.tool_runtime::<CustomToolRuntime>().is_none());
+
+        runtime.register_tool_runtime(CustomToolRuntime {
+            label: "pdf-merge".to_string(),
+            limit: 42,
+        });
+
+        let custom = runtime
+            .tool_runtime::<CustomToolRuntime>()
+            .expect("custom runtime should be registered");
+        assert_eq!(custom.label, "pdf-merge");
+        assert_eq!(custom.limit, 42);
+
+        // Built-in HSSK runtime remains accessible via both typed lookup and convenience getter.
+        let hssk_typed = runtime
+            .tool_runtime::<HsskToolRuntime>()
+            .expect("hssk runtime should be registered");
+        assert_eq!(
+            runtime.hssk().config().base_url,
+            hssk_typed.config().base_url
+        );
+
+        // Cloning preserves registered runtimes.
+        let cloned = runtime.clone();
+        assert_eq!(
+            cloned.tool_runtime::<CustomToolRuntime>(),
+            Some(&CustomToolRuntime {
+                label: "pdf-merge".to_string(),
+                limit: 42,
+            })
+        );
     }
 }

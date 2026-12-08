@@ -234,6 +234,13 @@ impl GuiToolRegistry {
         }
     }
 
+    /// Assemble a [`GuiToolRegistry`] pre-populated with all built-in GUI tool plugins.
+    pub fn with_builtin_tools() -> Self {
+        let mut registry = Self::new();
+        registry.register(Arc::new(crate::tools::hssk::HsskGuiToolPlugin::new()));
+        registry
+    }
+
     /// Register (or replace in-place) a [`GuiToolPlugin`] keyed by its [`GuiToolPlugin::tool_id`].
     pub fn register(&mut self, plugin: Arc<dyn GuiToolPlugin>) {
         let id = plugin.tool_id();
