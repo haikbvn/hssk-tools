@@ -2,7 +2,9 @@
 # See https://embarkstudios.github.io/cargo-deny/
 
 [advisories]
-ignore = []
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono is still pulled transitively by gpui-pre and calamine; migrating direct workspace usage to jiff is tracked separately" },
+]
 unmaintained = "workspace"
 yanked = "warn"
 
