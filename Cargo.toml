@@ -25,7 +25,7 @@ calamine = { version = "0.39", features = ["dates"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4", features = ["derive"] }
 csv = "1"
-dirs = "6"
+dirs = "7"
 dotenvy = "0.15"
 fs4 = "1.1"
 gpui-kit = "0.11"
