@@ -34,6 +34,18 @@ cargo run -p nexa-gui                 # launch the GPUI desktop app
 cargo run -p nexa-cli -- --help       # inspect CLI subcommands
 ```
 
+Dev and test builds keep source locations for Nexa backtraces and omit dependency debug
+information. To inspect local variables or step through dependencies, use the full
+`debugging` profile for the affected target. For example,
+
+```bash
+cargo test --profile debugging --locked -p nexa-tabular
+cargo run --profile debugging --locked -p nexa-cli -- --help
+```
+
+The first full-debug build recompiles dependencies in `target/debugging`. Debug assertions, overflow checks,
+incremental compilation and the release profile are unchanged.
+
 ## Before You Push
 
 All workspace checks must pass cleanly:
