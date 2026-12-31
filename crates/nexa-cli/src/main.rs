@@ -50,8 +50,7 @@ enum Commands {
     },
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     let cli = Cli::parse();
     let settings = AppSettings::from_env();
     if let Err(err) = init_logging(&settings) {
@@ -68,7 +67,7 @@ async fn main() -> ExitCode {
         Commands::Hssk { command } => {
             match ensure_tool_enabled(&settings, nexa_tool_hssk::HSSK_TOOL_ID) {
                 Ok(Some(code)) => Ok(code),
-                Ok(None) => tools::hssk::dispatch(&settings, command).await,
+                Ok(None) => tools::hssk::dispatch(&settings, command),
                 Err(err) => Err(err),
             }
         }

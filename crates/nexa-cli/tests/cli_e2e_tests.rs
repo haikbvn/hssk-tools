@@ -47,16 +47,22 @@ impl CliTestEnv {
         self._root.path().join(name)
     }
 
-    fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_nexa"))
-            .args(args)
+    fn command(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_nexa"));
+        command
             .env("NEXA_DATA_DIR", &self.data_dir)
             .env("NEXA_CONFIG_DIR", &self.config_dir)
             .env("NEXA_SECRETS_DIR", &self.secrets_dir)
             .env("NEXA_DISABLE_OS_KEYRING", "1")
             .env("NO_PROXY", "127.0.0.1,localhost")
             .env("NEXA_HSSK_BASE_URL", "http://127.0.0.1:1")
-            .stdin(Stdio::null())
+            .stdin(Stdio::null());
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.command()
+            .args(args)
             .output()
             .expect("spawn nexa binary")
     }
@@ -72,6 +78,31 @@ fn stderr_str(out: &Output) -> String {
 
 fn combined_output(out: &Output) -> String {
     format!("{}\n{}", stdout_str(out), stderr_str(out))
+}
+
+#[test]
+fn local_commands_do_not_start_a_tokio_worker_pool() {
+    let env = CliTestEnv::new();
+    // Tokio rejects a pool with zero workers. Set this only on the child so
+    // constructing the runtime on a synchronous route would fail the test.
+    for args in [
+        &["--version"][..],
+        &["history"],
+        &["tools", "list"],
+        &["hssk", "modules"],
+    ] {
+        let output = env
+            .command()
+            .args(args)
+            .env("TOKIO_WORKER_THREADS", "0")
+            .output()
+            .expect("spawn nexa binary");
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            combined_output(&output)
+        );
+    }
 }
 
 #[test]
