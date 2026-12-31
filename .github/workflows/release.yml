@@ -121,7 +121,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ${{ matrix.label }}-release
-          cache-on-failure: "true"
+          # A failed test run has no release dependencies to reuse yet.
+          cache-on-failure: "false"
 
       - uses: taiki-e/install-action@v2
         with:
