@@ -58,3 +58,18 @@ wiremock = "0.6"
 yaml-edit = "0.3"
 zeroize = { version = "1.9", features = ["derive"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
+
+# Keep source locations in Nexa backtraces without emitting full dependency debug info.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+# Opt in to variable and type inspection with --profile debugging.
+[profile.debugging]
+inherits = "dev"
+debug = true
+
+[profile.debugging.package."*"]
+debug = true
