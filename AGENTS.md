@@ -48,8 +48,10 @@ cargo test --locked -q -p nexa-tool-hssk --test services_tests validation_servic
 Check that the intended tests ran. Expand to affected consumers when changing shared code.
 Use the full checks above before submitting. Keep test failures and their exit status visible.
 
-- Run Cargo commands sharing a target directory in sequence. Combine compatible packages
-  with repeated `-p` flags. Reuse artifacts across iterations with the same profile and features.
+- Within one checkout, run Cargo commands sharing a target directory in sequence. Combine
+  compatible packages with repeated `-p` flags. Reuse artifacts with the same profile and features.
+- Keep separate worktrees on separate target directories. With a shared target, a checkout
+  with older source timestamps can silently run the other checkout's test binary.
 - On a busy machine, try `-j 2` to bound compiler jobs. Cap test parallelism separately
   with `-- --test-threads=2` when needed. Run timing-sensitive smoke tests after compilation.
 - After an interruption, check for a running process and read its last result before restarting.
