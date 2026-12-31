@@ -13,7 +13,7 @@ use nexa_platform::errors::NexaError;
 use nexa_platform::events::{Language, MessageCode, Msg, render_en};
 use nexa_tabular::excel::coerce::{
     RowResult, check_row_facility_mismatch, coerce_cells, coerce_one, coerce_row,
-    extract_row_facility_code,
+    extract_row_facility_code, read_coerced_rows,
 };
 use nexa_tabular::excel::export_writer::{
     ExportFormat, ExportWriter, escape_csv_formula, write_export,
@@ -347,6 +347,57 @@ const TEST_UPDATE_OVERLAY_YAML: &str = r#"
 columns:
   "Mã hồ sơ": { target: medicalRecordId, type: int, required: true }
 "#;
+
+#[test]
+fn direct_validation_matches_full_rows_including_diagnostics_and_extra_cells() {
+    let schema = TestRecordSchema;
+    let mut mapping =
+        parse_mapping_for_schema(TEST_BASE_MAPPING_YAML, None, &schema, "test").unwrap();
+    mapping.columns["Ngày khám"].out_format = "%Y-%m-%d".into();
+    mapping.columns["Giờ kết thúc"].out_format = "%d.%m.%Y %H:%M".into();
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("validation.xlsx");
+    let mut wb = rust_xlsxwriter::Workbook::new();
+    let ws = wb.add_worksheet();
+    for (i, header) in mapping.columns.keys().enumerate() {
+        ws.write_string(0, i as u16, header.as_str()).unwrap();
+    }
+    ws.write_string(0, 12, "Extra").unwrap();
+    ws.write_string(0, 13, OFFICIAL_FACILITY_COLUMN_HEADER)
+        .unwrap();
+    ws.write_string(1, 0, "001").unwrap();
+    ws.write_string(1, 1, "18/06/2026").unwrap();
+    ws.write_string(1, 2, "17/06/2026").unwrap();
+    ws.write_string(1, 5, "invalid").unwrap();
+    ws.write_number(1, 7, 250.0).unwrap();
+    ws.write_boolean(1, 12, true).unwrap();
+    ws.write_string(1, 13, "ABC").unwrap();
+    ws.write_string(3, 0, "002").unwrap();
+    wb.save(&path).unwrap();
+
+    let mut expected_warnings = Vec::new();
+    let raw = read_rows(&path, &mapping, Some(|m| expected_warnings.push(m))).unwrap();
+    let expected: Vec<_> = raw
+        .iter()
+        .map(|r| coerce_row(r, &mapping, &schema))
+        .collect();
+    let mut warnings = Vec::new();
+    let rows = read_coerced_rows(&path, &mapping, &schema, Some(|m| warnings.push(m))).unwrap();
+    assert_eq!(rows, expected);
+    assert_eq!(warnings, expected_warnings);
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1].row_index, 4);
+    assert_eq!(rows[0].raw["Extra"], CellValue::Bool(true));
+    assert_eq!(
+        extract_row_facility_code(&rows[0], None).as_deref(),
+        Some("ABC")
+    );
+    assert_eq!(rows[0].errors.len(), 2);
+    assert_eq!(rows[0].errors[0].code, MessageCode::CoerceCannotParse);
+    assert_eq!(rows[0].errors[1].code, MessageCode::CoerceDateBefore);
+    assert_eq!(rows[0].warnings[0].code, MessageCode::CoerceRange);
+}
 
 #[test]
 fn coercion_handles_vn_decimals_dates_money_booleans_and_soft_ranges() {
@@ -3714,6 +3765,27 @@ fn facility_code_extraction_and_mismatch_guard_cases() {
     assert_eq!(mapped_mismatch.code, MessageCode::RowFacilityMismatch);
     assert_eq!(mapped_mismatch.str_param("excel"), "88888");
     assert_eq!(mapped_mismatch.str_param("account"), "27084");
+
+    // Multiple display aliases still use the first nonblank value in sheet order.
+    let aliases = make_row(
+        BTreeMap::new(),
+        IndexMap::from([
+            (
+                "Mã Cơ sở KCB  thực hiện khám*".into(),
+                CellValue::String("  ".into()),
+            ),
+            (
+                "Ma\u{0303}\tCơ sở KCB thực hiện khám*".into(),
+                CellValue::String(" 001 ".into()),
+            ),
+            (
+                OFFICIAL_FACILITY_COLUMN_HEADER.into(),
+                CellValue::String("002".into()),
+            ),
+        ]),
+    );
+    let mismatch = check_row_facility_mismatch(&aliases, Some("002"), None).unwrap();
+    assert_eq!(mismatch.str_param("excel"), "001");
 }
 
 #[test]

@@ -6,9 +6,8 @@ use nexa_batch::operation::BatchMode;
 use nexa_platform::errors::NexaError;
 use nexa_platform::events::Msg;
 use nexa_tabular::excel::coerce::{
-    RowResult as CoercedRow, check_row_facility_mismatch, coerce_row,
+    RowResult as CoercedRow, check_row_facility_mismatch, read_coerced_rows,
 };
-use nexa_tabular::excel::reader;
 use nexa_tabular::mapping::{MappingConfig, validate_mapping};
 
 use crate::services::mapping::HsskMappingService;
@@ -70,9 +69,10 @@ impl HsskValidationService {
         validate_mapping(mapping, module.schema())?;
 
         let mut header_warnings = Vec::new();
-        let raw_rows = reader::read_rows(
+        let mut rows = read_coerced_rows(
             input_path,
             mapping,
+            module.schema(),
             Some(|msg: Msg| header_warnings.push(msg)),
         )?;
 
@@ -81,12 +81,10 @@ impl HsskValidationService {
         let mut error_count = 0usize;
         let mut warning_count = 0usize;
         let mut rows_with_warnings = 0usize;
-        let mut rows = Vec::with_capacity(raw_rows.len());
 
-        for raw in &raw_rows {
-            let mut coerced = coerce_row(raw, mapping, module.schema());
+        for coerced in &mut rows {
             if let Some(mismatch_msg) = check_row_facility_mismatch(
-                &coerced,
+                coerced,
                 expected_facility_id,
                 Some("healthfacilitiesId"),
             ) {
@@ -102,12 +100,11 @@ impl HsskValidationService {
                 rows_with_warnings += 1;
                 warning_count += coerced.warnings.len();
             }
-            rows.push(coerced);
         }
 
         Ok(ValidationReport {
             module_id: module.id().to_string(),
-            total_rows: raw_rows.len(),
+            total_rows: rows.len(),
             valid_rows,
             invalid_rows,
             error_count,

@@ -5,7 +5,8 @@
 //! integers, booleans, `str_num`, `list` splitting, BMI auto-calculation, soft out-of-range
 //! warnings, and `finishExaminationDate < examinationDate` validation.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::LazyLock;
 
 use chrono::{Duration, NaiveDate, NaiveDateTime, NaiveTime};
@@ -13,10 +14,12 @@ use indexmap::IndexMap;
 use regex::Regex;
 use serde_json::{Number, Value};
 
+use nexa_platform::errors::NexaError;
 use nexa_platform::events::{MessageCode, Msg, format_py_repr_str};
 
 use crate::excel::reader::{
-    CellValue, OFFICIAL_FACILITY_COLUMN_HEADER, RawRow, make_dedup_key, normalize_header_key,
+    CellValue, OFFICIAL_FACILITY_COLUMN_HEADER, RawRow, make_dedup_key, map_rows,
+    normalize_header_key,
 };
 use crate::mapping::{ColumnSpec, ColumnType, MappingConfig};
 use crate::schema::{FieldKind, FieldMeta, RecordSchema, find_field};
@@ -444,6 +447,22 @@ pub fn coerce_row(raw: &RawRow, mapping: &MappingConfig, schema: &dyn RecordSche
     coerce_cells(&raw.raw, raw.row_index, mapping, schema)
 }
 
+/// Validate rows directly from the worksheet without allocating a second set of
+/// headers and display strings for each row. Preserve all typed cells in the result.
+pub fn read_coerced_rows<F>(
+    path: &Path,
+    mapping: &MappingConfig,
+    schema: &dyn RecordSchema,
+    on_warning: Option<F>,
+) -> Result<Vec<RowResult>, NexaError>
+where
+    F: FnMut(Msg),
+{
+    map_rows(path, mapping, None, on_warning, |index, _, cells| {
+        coerce_owned_cells(cells, index, mapping, schema)
+    })
+}
+
 /// Coerce and validate raw cell values against `mapping` and `schema`.
 pub fn coerce_cells(
     raw: &IndexMap<String, CellValue>,
@@ -451,16 +470,25 @@ pub fn coerce_cells(
     mapping: &MappingConfig,
     schema: &dyn RecordSchema,
 ) -> RowResult {
+    coerce_owned_cells(raw.clone(), row_index, mapping, schema)
+}
+
+fn coerce_owned_cells(
+    raw: IndexMap<String, CellValue>,
+    row_index: usize,
+    mapping: &MappingConfig,
+    schema: &dyn RecordSchema,
+) -> RowResult {
     let mut result = RowResult {
         row_index,
-        raw: raw.clone(),
+        raw,
         values: BTreeMap::new(),
         errors: Vec::new(),
         warnings: Vec::new(),
     };
 
     for (column, spec) in &mapping.columns {
-        let value = raw.get(column).unwrap_or(&CellValue::Empty);
+        let value = result.raw.get(column).unwrap_or(&CellValue::Empty);
         if value.is_blank() {
             if spec.required {
                 result.errors.push(
@@ -564,13 +592,6 @@ fn parse_with_out_format(value: &str, fmt: &str) -> Option<NaiveDateTime> {
 }
 
 fn check_dates(result: &mut RowResult, mapping: &MappingConfig) {
-    let formats: HashMap<&str, &str> = mapping
-        .columns
-        .values()
-        .filter(|spec| spec.col_type == ColumnType::Datetime)
-        .map(|spec| (spec.target.as_str(), spec.out_format.as_str()))
-        .collect();
-
     let Some(start) = result.values.get("examinationDate").and_then(Value::as_str) else {
         return;
     };
@@ -582,18 +603,18 @@ fn check_dates(result: &mut RowResult, mapping: &MappingConfig) {
         return;
     };
 
-    let start_fmt = formats
-        .get("examinationDate")
-        .copied()
-        .unwrap_or("%d/%m/%Y %H:%M:%S");
-    let finish_fmt = formats
-        .get("finishExaminationDate")
-        .copied()
-        .unwrap_or("%d/%m/%Y %H:%M:%S");
+    // The last datetime mapping for a target determines its display format.
+    let format_for = |target: &str| {
+        mapping
+            .columns
+            .values()
+            .rfind(|spec| spec.col_type == ColumnType::Datetime && spec.target == target)
+            .map_or("%d/%m/%Y %H:%M:%S", |spec| spec.out_format.as_str())
+    };
 
     let (Some(s), Some(f)) = (
-        parse_with_out_format(start, start_fmt),
-        parse_with_out_format(finish, finish_fmt),
+        parse_with_out_format(start, format_for("examinationDate")),
+        parse_with_out_format(finish, format_for("finishExaminationDate")),
     ) else {
         return;
     };
@@ -624,14 +645,14 @@ pub fn extract_row_facility_code(row: &RowResult, facility_target: Option<&str>)
         }
     }
 
-    let target_norm = normalize_header_key(OFFICIAL_FACILITY_COLUMN_HEADER);
+    static FACILITY_HEADER: LazyLock<String> =
+        LazyLock::new(|| normalize_header_key(OFFICIAL_FACILITY_COLUMN_HEADER));
     for (col, cell) in &row.raw {
-        if normalize_header_key(col) == target_norm {
-            let s = cell.to_raw_string();
-            let trimmed = s.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_string());
-            }
+        if cell.is_blank() {
+            continue;
+        }
+        if col == OFFICIAL_FACILITY_COLUMN_HEADER || normalize_header_key(col) == *FACILITY_HEADER {
+            return Some(cell.to_raw_string().trim().to_string());
         }
     }
 

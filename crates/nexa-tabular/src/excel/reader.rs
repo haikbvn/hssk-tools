@@ -968,35 +968,46 @@ pub fn read_rows_from_range<F>(
 where
     F: FnMut(Msg),
 {
-    read_rows_from_range_with_limit(path_label, range, mapping, None, on_warning)
+    map_rows_from_range(path_label, range, mapping, None, on_warning, make_raw_row)
 }
 
-fn read_rows_from_range_with_limit<F>(
+fn make_raw_row(
+    row_index: usize,
+    headers: &[String],
+    cells: IndexMap<String, CellValue>,
+) -> RawRow {
+    RawRow::new(row_index, headers.to_vec(), cells)
+}
+
+fn map_rows_from_range<F, T>(
     path_label: &Path,
     range: &Range<Data>,
     mapping: &MappingConfig,
     limit: Option<usize>,
     mut on_warning: Option<F>,
-) -> Result<Vec<RawRow>, NexaError>
+    mut make_row: impl FnMut(usize, &[String], IndexMap<String, CellValue>) -> T,
+) -> Result<Vec<T>, NexaError>
 where
     F: FnMut(Msg),
 {
     let effective_header_row = resolve_header_row(range, mapping);
     let start_row = range.start().map(|(r, _)| r as usize).unwrap_or(0);
-    let mut headers: Vec<String> = Vec::new();
-    let mut ordered_headers: Vec<String> = Vec::new();
-    let mut found_header = false;
-    let mut rows: Vec<RawRow> = Vec::new();
+    let headers = resolve_headers_at_row(range, effective_header_row, mapping);
+    if headers.is_empty() {
+        return Err(NexaError::Config(format!(
+            "No header row found at row {} in {}",
+            effective_header_row,
+            path_label.display()
+        )));
+    }
+    // Check the schema before passing any cells to a consumer.
+    check_columns(&headers, mapping, path_label)?;
+    let ordered_headers: Vec<_> = headers.iter().filter(|h| !h.is_empty()).cloned().collect();
+    let mut rows = Vec::new();
 
     for (offset, row_cells) in range.rows().enumerate() {
         let r_idx = start_row + offset + 1; // 1-based Excel row index
-        if r_idx < effective_header_row {
-            continue;
-        }
-        if r_idx == effective_header_row {
-            headers = resolve_headers_at_row(range, effective_header_row, mapping);
-            ordered_headers = headers.iter().filter(|h| !h.is_empty()).cloned().collect();
-            found_header = true;
+        if r_idx <= effective_header_row {
             continue;
         }
         // Count the same nonblank data rows as truncating the finished vector.
@@ -1020,18 +1031,8 @@ where
                 raw.insert(h.clone(), v);
             }
         }
-        rows.push(RawRow::new(r_idx, ordered_headers.clone(), raw));
+        rows.push(make_row(r_idx, &ordered_headers, raw));
     }
-
-    if !found_header || headers.is_empty() {
-        return Err(NexaError::Config(format!(
-            "No header row found at row {} in {}",
-            effective_header_row,
-            path_label.display()
-        )));
-    }
-
-    check_columns(&headers, mapping, path_label)?;
 
     if let Some(cb) = on_warning.as_mut() {
         for warning in check_headers(&headers, mapping) {
@@ -1065,6 +1066,21 @@ pub fn read_rows_with_limit<F>(
     limit: Option<usize>,
     on_warning: Option<F>,
 ) -> Result<Vec<RawRow>, NexaError>
+where
+    F: FnMut(Msg),
+{
+    map_rows(path, mapping, limit, on_warning, make_raw_row)
+}
+
+/// Share sheet selection, header checks and row filtering with validation.
+/// Only callers that need reports or deduplication build the display strings.
+pub(super) fn map_rows<F, T>(
+    path: &Path,
+    mapping: &MappingConfig,
+    limit: Option<usize>,
+    on_warning: Option<F>,
+    make_row: impl FnMut(usize, &[String], IndexMap<String, CellValue>) -> T,
+) -> Result<Vec<T>, NexaError>
 where
     F: FnMut(Msg),
 {
@@ -1106,7 +1122,7 @@ where
         ))
     })?;
 
-    read_rows_from_range_with_limit(path, &range, mapping, limit, on_warning)
+    map_rows_from_range(path, &range, mapping, limit, on_warning, make_row)
 }
 
 #[cfg(test)]
