@@ -57,10 +57,11 @@ jobs:
           toolchain: "1.100.0"
           components: rustfmt, clippy
 
+      # An early lint failure would reserve the cache key without the test dependencies.
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: linux-ci
-          cache-on-failure: "true"
+          cache-on-failure: "false"
 
       - uses: taiki-e/install-action@v2
         with:
@@ -105,8 +106,11 @@ jobs:
         include:
           - os: windows-latest
             label: windows
+            # Retire the partial cache saved before the Windows tests could compile.
+            cache_key: windows-ci-v2
           - os: macos-15
             label: macos-arm64
+            cache_key: macos-arm64-ci
     steps:
       - uses: actions/checkout@v7
 
@@ -117,8 +121,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ${{ matrix.label }}-ci
-          cache-on-failure: "true"
+          shared-key: ${{ matrix.cache_key }}
+          cache-on-failure: "false"
 
       - uses: taiki-e/install-action@v2
         with:
