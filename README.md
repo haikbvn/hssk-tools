@@ -172,7 +172,7 @@ To add a new **offline utility** or **external portal tool**:
 4. Implement `GuiToolPlugin` + `GuiToolInstance` under `crates/nexa-gui/src/tools/<name>/` and
    register it in `AppServices::build_gui_tools()` (`crates/nexa-gui/src/shell/root.rs`).
 
-See [`AGENTS.md`](AGENTS.md) and [`CONTRIBUTING.md`](CONTRIBUTING.md) for detailed dependency
+See the [engineering reference](AGENT_REFERENCE.md) and [contributing guide](CONTRIBUTING.md) for detailed dependency
 boundaries and contributor workflows.
 
 ## Packaging (macOS DMG + Windows Installer)
