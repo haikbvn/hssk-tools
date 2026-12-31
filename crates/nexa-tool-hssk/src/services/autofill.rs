@@ -405,11 +405,14 @@ impl HsskAutofillService {
             &header_info.raw_headers,
             header_info.effective_header_row,
         );
-        let mut raw_rows = reader::read_rows_from_range(
+        // The output writer uses target_range. Lookup rows only need the slim mapping
+        // and every spelling of the facility column, even if it is not mapped.
+        let facility_header = normalize_header_key(reader::OFFICIAL_FACILITY_COLUMN_HEADER);
+        let mut raw_rows = reader::read_lookup_rows_from_range(
             input_path,
             &target_range,
             &slim_mapping,
-            None::<fn(nexa_platform::events::Msg)>,
+            |header| normalize_header_key(header) == facility_header,
         )?;
         if header_info.has_hint_row {
             let hint_row_1based = header_info.effective_header_row + 1;
@@ -1677,6 +1680,48 @@ mod tests {
         fn is_cancelled(&self) -> bool {
             false
         }
+    }
+
+    #[test]
+    fn autofill_lookup_keeps_normalized_facility_context_and_omits_irrelevant_columns() {
+        let dir = tempdir().unwrap();
+        let settings = AppSettings::with_dirs(dir.path().join("data"), dir.path().join("config"));
+        let mappings = HsskMappingService::new(settings).with_workspace_config_dir(None);
+        let module = HealthCheckupModule;
+        let mapping = mappings
+            .load_for_mode(&module, BatchMode::Update, None)
+            .unwrap();
+        let svc = HsskAutofillService::new(
+            Arc::new(SqliteStore::open_in_memory().unwrap()),
+            mappings,
+            HsskConfig::default(),
+        );
+        let path = dir.path().join("lookup.xlsx");
+        let mut wb = Workbook::new();
+        let ws = wb.add_worksheet();
+        ws.write_string(0, 0, "Số CCCD/Mã định danh công dân*")
+            .unwrap();
+        ws.write_string(0, 1, "Notes").unwrap();
+        ws.write_string(0, 2, "Mã hồ sơ").unwrap();
+        ws.write_string(0, 3, "Ma\u{0303}\tCơ sở KCB  thực hiện khám*")
+            .unwrap();
+        ws.write_string(1, 0, "SYNTHETIC").unwrap();
+        ws.write_string(1, 1, "Unrelated").unwrap();
+        ws.write_string(1, 3, " FAC-01 ").unwrap();
+        wb.save(&path).unwrap();
+
+        let pass = svc
+            .run_offline_pass(&module, &path, None, &mapping)
+            .unwrap();
+        assert_eq!(pass.raw_rows.len(), 1);
+        let row = &pass.raw_rows[0];
+        assert!(!row.raw.contains_key("Notes"));
+        let coerced = coerce_row(row, &pass.slim_mapping, module.schema());
+        let facility = nexa_tabular::excel::coerce::extract_row_facility_code(
+            &coerced,
+            Some("healthfacilitiesId"),
+        );
+        assert_eq!(facility.as_deref(), Some("FAC-01"));
     }
 
     #[test]
