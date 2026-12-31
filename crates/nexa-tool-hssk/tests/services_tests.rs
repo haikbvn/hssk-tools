@@ -3277,6 +3277,25 @@ async fn run_batch_auto_heals_cached_profile_missing_facility_and_blocks_persist
         cancel: CancellationToken::new(),
     };
 
+    // The missing-profile guard must examine exactly the rows the runner will process.
+    // This path uses an inert transport and cannot send a patient request.
+    let mut no_network = nexa_tool_hssk::NoopTransport;
+    let mut limited = make_live_req();
+    limited.limit = Some(0);
+    let empty = svc
+        .run_batch_with_transport(limited, &mut no_network, Callbacks::default())
+        .await
+        .unwrap();
+    assert_eq!(empty.summary.total, 0);
+
+    let mut limited = make_live_req();
+    limited.limit = Some(1);
+    let rejected = svc
+        .run_batch_with_transport(limited, &mut no_network, Callbacks::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(rejected, NexaError::Config(msg) if msg.contains("Column DC")));
+
     // 1. When sys-users still returns healthfacilitiesId: null, Live Create fails closed.
     Mock::given(method("GET"))
         .and(path("/api/v1/resource/sys-users/"))

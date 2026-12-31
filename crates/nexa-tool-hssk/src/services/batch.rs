@@ -805,10 +805,7 @@ fn workbook_has_populated_facility_column(
     module: &dyn ClinicalModule,
     limit: Option<usize>,
 ) -> Result<bool, NexaError> {
-    let mut rows = reader::read_rows::<fn(Msg)>(input_path, mapping, None)?;
-    if let Some(lim) = limit {
-        rows.truncate(lim);
-    }
+    let rows = reader::read_rows_with_limit::<fn(Msg)>(input_path, mapping, limit, None)?;
     let schema = module.schema();
     Ok(rows.iter().any(|raw| {
         let coerced = coerce_row(raw, mapping, schema);

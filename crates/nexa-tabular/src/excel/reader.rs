@@ -963,6 +963,19 @@ pub fn read_rows_from_range<F>(
     path_label: &Path,
     range: &Range<Data>,
     mapping: &MappingConfig,
+    on_warning: Option<F>,
+) -> Result<Vec<RawRow>, NexaError>
+where
+    F: FnMut(Msg),
+{
+    read_rows_from_range_with_limit(path_label, range, mapping, None, on_warning)
+}
+
+fn read_rows_from_range_with_limit<F>(
+    path_label: &Path,
+    range: &Range<Data>,
+    mapping: &MappingConfig,
+    limit: Option<usize>,
     mut on_warning: Option<F>,
 ) -> Result<Vec<RawRow>, NexaError>
 where
@@ -985,6 +998,11 @@ where
             ordered_headers = headers.iter().filter(|h| !h.is_empty()).cloned().collect();
             found_header = true;
             continue;
+        }
+        // Count the same nonblank data rows as truncating the finished vector.
+        // Even a zero limit must still check headers and emit diagnostics below.
+        if limit == Some(rows.len()) {
+            break;
         }
         if effective_header_row >= 2
             && r_idx == effective_header_row + 1
@@ -1036,6 +1054,20 @@ pub fn read_rows<F>(
 where
     F: FnMut(Msg),
 {
+    read_rows_with_limit(path, mapping, None, on_warning)
+}
+
+/// Read at most `limit` data rows, skipping blanks and template hints.
+/// Calamine loads the sheet range, but only selected rows become owned [`RawRow`]s.
+pub fn read_rows_with_limit<F>(
+    path: &Path,
+    mapping: &MappingConfig,
+    limit: Option<usize>,
+    on_warning: Option<F>,
+) -> Result<Vec<RawRow>, NexaError>
+where
+    F: FnMut(Msg),
+{
     if !path.exists() {
         return Err(NexaError::Config(format!(
             "Excel file not found: {}",
@@ -1074,7 +1106,7 @@ where
         ))
     })?;
 
-    read_rows_from_range(path, &range, mapping, on_warning)
+    read_rows_from_range_with_limit(path, &range, mapping, limit, on_warning)
 }
 
 #[cfg(test)]
@@ -1223,6 +1255,85 @@ mod tests {
         assert_eq!(rows[0].row_index, 4);
         assert_eq!(rows[0].cell_str("Mã định danh"), Some("027148003240"));
         assert_eq!(rows[0].cell_str("Mạch"), Some("80"));
+    }
+
+    #[test]
+    fn limited_reads_count_only_data_and_preserve_indices_cells_and_warnings() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("limited.xlsx");
+        let mut wb = Workbook::new();
+        let ws = wb.add_worksheet();
+        ws.write_string(0, 0, "Section").unwrap();
+        for (col, header) in [
+            "Mã định danh",
+            "Ngày khám",
+            "Mạch",
+            OFFICIAL_FACILITY_COLUMN_HEADER,
+            "Extra",
+        ]
+        .iter()
+        .enumerate()
+        {
+            ws.write_string(1, col as u16, *header).unwrap();
+        }
+        ws.write_string(2, 0, "CCCD\n(bắt buộc)").unwrap();
+        ws.write_string(3, 0, "  ").unwrap();
+        ws.write_string(4, 0, "001").unwrap();
+        ws.write_number(4, 2, 70.0).unwrap();
+        ws.write_string(4, 3, "facility-a").unwrap();
+        // The next physical row is empty. A row missing a required value still counts.
+        ws.write_string(6, 3, "facility-b").unwrap();
+        ws.write_string(7, 0, "003").unwrap();
+        wb.save(&path).unwrap();
+
+        let mapping = sample_mapping();
+        let mut warnings = Vec::new();
+        let all = read_rows(&path, &mapping, Some(|m| warnings.push(m))).unwrap();
+        assert_eq!(
+            all.iter().map(|r| r.row_index).collect::<Vec<_>>(),
+            [5, 7, 8]
+        );
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(
+            all[1].cell_str(OFFICIAL_FACILITY_COLUMN_HEADER),
+            Some("facility-b")
+        );
+        for limit in [0, 1, 2, 3, usize::MAX] {
+            let mut actual_warnings = Vec::new();
+            let rows = read_rows_with_limit(
+                &path,
+                &mapping,
+                Some(limit),
+                Some(|m| actual_warnings.push(m)),
+            )
+            .unwrap();
+            assert_eq!(rows, all[..limit.min(all.len())]);
+            assert_eq!(actual_warnings, warnings);
+        }
+    }
+
+    #[test]
+    fn zero_limit_still_rejects_missing_and_duplicate_headers() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("bad-headers.xlsx");
+        for (last, expected) in [
+            (None, MessageCode::FileMissingColumns),
+            (Some("Mạch"), MessageCode::FileDuplicateColumns),
+        ] {
+            let mut wb = Workbook::new();
+            let ws = wb.add_worksheet();
+            ws.write_string(0, 0, "Mã định danh").unwrap();
+            ws.write_string(0, 1, "Ngày khám").unwrap();
+            if let Some(name) = last {
+                ws.write_string(0, 2, name).unwrap();
+                ws.write_string(0, 3, name).unwrap();
+            }
+            ws.write_string(1, 0, "001").unwrap();
+            wb.save(&path).unwrap();
+            let err = read_rows_with_limit::<fn(Msg)>(&path, &sample_mapping(), Some(0), None)
+                .unwrap_err();
+            assert_eq!(err.msg().unwrap().code, expected);
+        }
     }
 
     #[test]
