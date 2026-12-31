@@ -458,14 +458,12 @@ impl BatchRunner {
             });
         }
 
-        let mut raw_rows = reader::read_rows(
+        let raw_rows = reader::read_rows_with_limit(
             &opts.input_path,
             &opts.mapping,
+            opts.limit,
             Some(|m: Msg| log_warn(callbacks, m)),
         )?;
-        if let Some(lim) = opts.limit {
-            raw_rows.truncate(lim);
-        }
         let total = raw_rows.len();
         let dry_run = opts.mode.is_dry_run();
         op.set_execution_mode(dry_run);
