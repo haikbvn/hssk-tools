@@ -247,9 +247,15 @@ fn non_blank_portal_id(value: &str) -> Result<String, &'static str> {
     }
 }
 
-pub async fn dispatch(settings: &AppSettings, command: HsskCommand) -> Result<ExitCode> {
+// Only commands that await I/O need Tokio. Keep the multithreaded runtime for
+// signal handling while a batch performs synchronous workbook or report work.
+fn run_async(command: impl Future<Output = Result<ExitCode>>) -> Result<ExitCode> {
+    tokio::runtime::Runtime::new()?.block_on(command)
+}
+
+pub fn dispatch(settings: &AppSettings, command: HsskCommand) -> Result<ExitCode> {
     match command {
-        HsskCommand::Login { username } => cmd_login(settings, username).await,
+        HsskCommand::Login { username } => run_async(cmd_login(settings, username)),
         HsskCommand::Logout => cmd_logout(settings),
         HsskCommand::Modules => cmd_modules(),
         HsskCommand::Template {
@@ -262,21 +268,18 @@ pub async fn dispatch(settings: &AppSettings, command: HsskCommand) -> Result<Ex
             refresh_catalogs,
             offline,
             module,
-        } => {
-            cmd_template(
-                settings,
-                &module,
-                output,
-                mapping,
-                no_examples,
-                no_protect,
-                update,
-                delete,
-                refresh_catalogs,
-                offline,
-            )
-            .await
-        }
+        } => run_async(cmd_template(
+            settings,
+            &module,
+            output,
+            mapping,
+            no_examples,
+            no_protect,
+            update,
+            delete,
+            refresh_catalogs,
+            offline,
+        )),
         HsskCommand::Validate {
             input,
             mapping,
@@ -290,22 +293,19 @@ pub async fn dispatch(settings: &AppSettings, command: HsskCommand) -> Result<Ex
             online,
             delay,
             module,
-        } => {
-            cmd_autofill(
-                settings,
-                AutofillArgs {
-                    module,
-                    input,
-                    output,
-                    mapping,
-                    online,
-                    delay,
-                },
-            )
-            .await
-        }
+        } => run_async(cmd_autofill(
+            settings,
+            AutofillArgs {
+                module,
+                input,
+                output,
+                mapping,
+                online,
+                delay,
+            },
+        )),
         HsskCommand::Pending { action } => match action {
-            PendingCommand::List(args) => cmd_pending_list(settings, args).await,
+            PendingCommand::List(args) => run_async(cmd_pending_list(settings, args)),
             PendingCommand::Resolve(args) => {
                 let stdin = io::stdin();
                 cmd_pending_resolve(settings, args, stdin.is_terminal(), &mut stdin.lock())
@@ -321,24 +321,21 @@ pub async fn dispatch(settings: &AppSettings, command: HsskCommand) -> Result<Ex
             retry_pending,
             yes,
             module,
-        } => {
-            cmd_batch(
-                settings,
-                BatchArgs {
-                    module,
-                    input,
-                    mapping,
-                    commit,
-                    limit,
-                    delay,
-                    yes,
-                },
-                BatchMode::Create,
-                reset_ledger,
-                retry_pending,
-            )
-            .await
-        }
+        } => run_async(cmd_batch(
+            settings,
+            BatchArgs {
+                module,
+                input,
+                mapping,
+                commit,
+                limit,
+                delay,
+                yes,
+            },
+            BatchMode::Create,
+            reset_ledger,
+            retry_pending,
+        )),
         HsskCommand::Update {
             input,
             mapping,
@@ -347,24 +344,21 @@ pub async fn dispatch(settings: &AppSettings, command: HsskCommand) -> Result<Ex
             delay,
             yes,
             module,
-        } => {
-            cmd_batch(
-                settings,
-                BatchArgs {
-                    module,
-                    input,
-                    mapping,
-                    commit,
-                    limit,
-                    delay,
-                    yes,
-                },
-                BatchMode::Update,
-                false,
-                false,
-            )
-            .await
-        }
+        } => run_async(cmd_batch(
+            settings,
+            BatchArgs {
+                module,
+                input,
+                mapping,
+                commit,
+                limit,
+                delay,
+                yes,
+            },
+            BatchMode::Update,
+            false,
+            false,
+        )),
         HsskCommand::Delete {
             input,
             mapping,
@@ -373,24 +367,21 @@ pub async fn dispatch(settings: &AppSettings, command: HsskCommand) -> Result<Ex
             delay,
             yes,
             module,
-        } => {
-            cmd_batch(
-                settings,
-                BatchArgs {
-                    module,
-                    input,
-                    mapping,
-                    commit,
-                    limit,
-                    delay,
-                    yes,
-                },
-                BatchMode::Delete,
-                false,
-                false,
-            )
-            .await
-        }
+        } => run_async(cmd_batch(
+            settings,
+            BatchArgs {
+                module,
+                input,
+                mapping,
+                commit,
+                limit,
+                delay,
+                yes,
+            },
+            BatchMode::Delete,
+            false,
+            false,
+        )),
     }
 }
 
