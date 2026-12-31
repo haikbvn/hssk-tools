@@ -1362,6 +1362,12 @@ fn autofill_service_offline_health_checkup_from_sqlite() {
         .unwrap();
     ws.write_string(0, 1, "Ngày khám*").unwrap();
     ws.write_string(0, 2, "Mã hồ sơ").unwrap();
+    ws.write_string(0, 3, "Notes").unwrap();
+    ws.write_string(0, 4, OFFICIAL_FACILITY_COLUMN_HEADER)
+        .unwrap();
+    ws.write_string(1, 3, "keep this note").unwrap();
+    ws.write_string(1, 4, "FAC-1").unwrap();
+    ws.write_number(2, 3, 42.0).unwrap();
     // Row 2: blank Mã hồ sơ -> matched offline 88001
     ws.write_string(1, 0, "079090001234").unwrap();
     ws.write_string(1, 1, "17/06/2026").unwrap();
@@ -1392,6 +1398,9 @@ fn autofill_service_offline_health_checkup_from_sqlite() {
     assert_eq!(rows[1][2], Data::Float(88001.0));
     assert_eq!(rows[2][2], Data::Float(77777.0));
     assert_eq!(rows[3][2], Data::Empty);
+    assert_eq!(rows[1][3], Data::String("keep this note".into()));
+    assert_eq!(rows[1][4], Data::String("FAC-1".into()));
+    assert_eq!(rows[2][3], Data::Float(42.0));
 }
 
 #[tokio::test]

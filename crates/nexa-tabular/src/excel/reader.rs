@@ -968,7 +968,35 @@ pub fn read_rows_from_range<F>(
 where
     F: FnMut(Msg),
 {
-    map_rows_from_range(path_label, range, mapping, None, on_warning, make_raw_row)
+    map_rows_from_range(
+        path_label,
+        range,
+        mapping,
+        None,
+        on_warning,
+        |_| true,
+        make_raw_row,
+    )
+}
+
+/// Retain only mapped cells and caller-selected context columns for lookups.
+/// Check headers, hint rows and blank rows against the entire original range.
+/// Use the original range, not these projected rows, to write a workbook copy.
+pub fn read_lookup_rows_from_range(
+    path_label: &Path,
+    range: &Range<Data>,
+    mapping: &MappingConfig,
+    keep_context: impl Fn(&str) -> bool,
+) -> Result<Vec<RawRow>, NexaError> {
+    map_rows_from_range(
+        path_label,
+        range,
+        mapping,
+        None,
+        None::<fn(Msg)>,
+        |header| mapping.columns.contains_key(header) || keep_context(header),
+        make_raw_row,
+    )
 }
 
 fn make_raw_row(
@@ -985,6 +1013,7 @@ fn map_rows_from_range<F, T>(
     mapping: &MappingConfig,
     limit: Option<usize>,
     mut on_warning: Option<F>,
+    keep_header: impl Fn(&str) -> bool,
     mut make_row: impl FnMut(usize, &[String], IndexMap<String, CellValue>) -> T,
 ) -> Result<Vec<T>, NexaError>
 where
@@ -1002,7 +1031,12 @@ where
     }
     // Check the schema before passing any cells to a consumer.
     check_columns(&headers, mapping, path_label)?;
-    let ordered_headers: Vec<_> = headers.iter().filter(|h| !h.is_empty()).cloned().collect();
+    // Keep the original indices, including gaps. Evaluate the projection once per sheet.
+    let selected: Vec<_> = headers
+        .iter()
+        .map(|h| (!h.is_empty() && keep_header(h)).then_some(h))
+        .collect();
+    let ordered_headers: Vec<_> = selected.iter().filter_map(|h| h.cloned()).collect();
     let mut rows = Vec::new();
 
     for (offset, row_cells) in range.rows().enumerate() {
@@ -1026,9 +1060,9 @@ where
             continue;
         }
         let mut raw: IndexMap<String, CellValue> = IndexMap::with_capacity(ordered_headers.len());
-        for (h, v) in headers.iter().zip(values) {
-            if !h.is_empty() {
-                raw.insert(h.clone(), v);
+        for (header, value) in selected.iter().copied().zip(values) {
+            if let Some(header) = header {
+                raw.insert(header.clone(), value);
             }
         }
         rows.push(make_row(r_idx, &ordered_headers, raw));
@@ -1122,7 +1156,7 @@ where
         ))
     })?;
 
-    map_rows_from_range(path, &range, mapping, limit, on_warning, make_row)
+    map_rows_from_range(path, &range, mapping, limit, on_warning, |_| true, make_row)
 }
 
 #[cfg(test)]
@@ -1395,6 +1429,56 @@ mod tests {
             Data::String("Số nguyên\n30–220".to_string()),
         ];
         assert!(is_template_hint_row(&hint_row, &headers, &mapping));
+    }
+
+    #[test]
+    fn lookup_rows_keep_indices_context_and_rows_populated_only_outside_the_mapping() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("lookup.xlsx");
+        let mut wb = Workbook::new();
+        let ws = wb.add_worksheet();
+        for (col, h) in [
+            "Notes",
+            "Mã định danh",
+            "Extra",
+            "Ngày khám",
+            "Mạch",
+            "Context",
+        ]
+        .iter()
+        .enumerate()
+        {
+            ws.write_string(0, col as u16, *h).unwrap();
+        }
+        ws.write_string(1, 0, "nonblank outside lookup").unwrap();
+        ws.write_string(2, 2, "  ").unwrap();
+        ws.write_string(3, 1, "001").unwrap();
+        ws.write_string(3, 3, "17/06/2026").unwrap();
+        ws.write_number(3, 4, 75.0).unwrap();
+        ws.write_string(3, 5, "FAC-1").unwrap();
+        wb.save(&path).unwrap();
+        let mapping = sample_mapping();
+        let mut workbook = open_workbook_auto(&path).unwrap();
+        let range = workbook.worksheet_range_at(0).unwrap().unwrap();
+        let rows =
+            read_lookup_rows_from_range(&path, &range, &mapping, |h| h == "Context").unwrap();
+        let all = read_rows_from_range::<fn(Msg)>(&path, &range, &mapping, None).unwrap();
+        assert_eq!(rows.iter().map(|r| r.row_index).collect::<Vec<_>>(), [2, 4]);
+        assert_eq!(rows.len(), all.len());
+        for (row, full) in rows.iter().zip(&all) {
+            assert_eq!(
+                row.headers,
+                ["Mã định danh", "Ngày khám", "Mạch", "Context"]
+            );
+            assert_eq!(row.raw.len(), 4);
+            assert_eq!(row.raw_strings.len(), 4);
+            assert_eq!(row.dedup_key(&mapping), full.dedup_key(&mapping));
+            for name in &row.headers {
+                assert_eq!(row.raw[name], full.raw[name]);
+                assert_eq!(row.cell_str(name), full.cell_str(name));
+            }
+        }
+        assert_eq!(rows[1].cell_str("Context"), Some("FAC-1"));
     }
 
     #[test]
