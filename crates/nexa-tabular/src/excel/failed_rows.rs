@@ -54,23 +54,27 @@ pub struct FailedRowsOptions<'a> {
     pub brand_label: Option<&'a str>,
 }
 
-fn collect_ordered_headers(entries: &[FailedRowEntry<'_>]) -> Vec<String> {
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut headers: Vec<String> = Vec::new();
+fn collect_ordered_headers<'a>(entries: &[FailedRowEntry<'a>]) -> Vec<&'a str> {
+    // Headers usually recur in all three collections and across every failed row.
+    // Borrow their names while preserving first appearance, even for sparse rows.
+    let mut seen = HashSet::new();
+    let mut headers = Vec::new();
     for entry in entries {
-        for h in &entry.raw_row.headers {
-            if h != ERROR_COLUMN_HEADER && seen.insert(h.clone()) {
-                headers.push(h.clone());
+        let row = entry.raw_row;
+        for (index, name) in row
+            .headers
+            .iter()
+            .enumerate()
+            .chain(row.raw.keys().enumerate())
+            .chain(row.raw_strings.keys().enumerate())
+        {
+            let name = name.as_str();
+            // Rows from one sheet normally have the same columns in the same order.
+            if headers.get(index).copied() == Some(name) {
+                continue;
             }
-        }
-        for k in entry.raw_row.raw.keys() {
-            if k != ERROR_COLUMN_HEADER && seen.insert(k.clone()) {
-                headers.push(k.clone());
-            }
-        }
-        for k in entry.raw_row.raw_strings.keys() {
-            if k != ERROR_COLUMN_HEADER && seen.insert(k.clone()) {
-                headers.push(k.clone());
+            if name != ERROR_COLUMN_HEADER && seen.insert(name) {
+                headers.push(name);
             }
         }
     }
@@ -182,12 +186,9 @@ fn extract_identifier_label(raw_row: &RawRow) -> String {
         }
         let norm_candidate = normalize_header_key(candidate);
         if let Some(val) = raw_row.raw_strings.iter().find_map(|(header, value)| {
-            if normalize_header_key(header) == norm_candidate {
-                let trimmed = value.trim();
-                (!trimmed.is_empty()).then_some(trimmed)
-            } else {
-                None
-            }
+            let trimmed = value.trim();
+            (!trimmed.is_empty() && normalize_header_key(header) == norm_candidate)
+                .then_some(trimmed)
         }) {
             return val.to_string();
         }
@@ -445,7 +446,7 @@ pub fn write_failed_rows_with_options(
 
     ws.set_row_height(hdr_row, 28.0)
         .map_err(|e| NexaError::Excel(format!("Failed to set header row height: {e}")))?;
-    for (c_idx, h) in headers.iter().enumerate() {
+    for (c_idx, &h) in headers.iter().enumerate() {
         ws.write_string_with_format(hdr_row, c_idx as u16, h, &fmt_data_hdr)
             .map_err(|e| NexaError::Excel(format!("Failed to write header: {e}")))?;
     }
@@ -534,6 +535,51 @@ mod tests {
     use calamine::{Data, Reader, open_workbook_auto};
     use indexmap::IndexMap;
     use tempfile::tempdir;
+
+    #[test]
+    fn sparse_failed_rows_merge_all_header_sources_in_first_seen_order() {
+        let mut first = RawRow::new(
+            9,
+            vec![
+                "B".into(),
+                ERROR_COLUMN_HEADER.into(),
+                "A".into(),
+                "B".into(),
+            ],
+            IndexMap::from([
+                ("A".into(), CellValue::Int(1)),
+                ("C".into(), CellValue::Int(2)),
+            ]),
+        );
+        first.raw_strings.insert("D".into(), "text".into());
+        let second = RawRow::from_strings(
+            3,
+            IndexMap::from([
+                ("C".into(), "other".into()),
+                ("E".into(), "last".into()),
+                (ERROR_COLUMN_HEADER.into(), "old diagnostic".into()),
+            ]),
+        );
+        let entries = [&first, &second].map(|raw_row| FailedRowEntry {
+            raw_row,
+            diagnostic: "new diagnostic".into(),
+        });
+        assert_eq!(collect_ordered_headers(&entries), ["B", "A", "C", "D", "E"]);
+    }
+
+    #[test]
+    fn identifier_alias_lookup_skips_blanks_and_respects_candidate_order() {
+        let row = RawRow::from_strings(
+            9,
+            IndexMap::from([
+                ("Mã định danh".into(), "  ".into()),
+                ("identifier".into(), "later candidate".into()),
+                ("MÃ  ĐỊNH DANH".into(), " 001 ".into()),
+                ("Mã\tđịnh danh".into(), "002".into()),
+            ]),
+        );
+        assert_eq!(extract_identifier_label(&row), "001");
+    }
 
     #[test]
     fn failed_rows_creates_summary_sheet_with_grouped_counts_and_jump_links() {
